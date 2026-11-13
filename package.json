@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "npm@10.9.2",
   "scripts": {
     "dev": "node --import tsx scripts/dev.ts",
     "build": "node --import tsx scripts/build.ts",
@@ -10,7 +11,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "demo": "node --import tsx scripts/demo.ts",
-    "smoke:real": "node --import tsx scripts/real-smoke.ts"
+    "smoke:real": "node --import tsx scripts/real-smoke.ts",
+    "demo:m2": "node --import tsx scripts/m2-demo.ts",
+    "smoke:m2-real": "node --import tsx scripts/m2-real-smoke.ts",
+    "smoke:m2-ui": "node --import tsx scripts/m2-ui-smoke.ts"
   },
   "dependencies": {
     "react": "19.3.1",

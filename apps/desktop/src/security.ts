@@ -22,6 +22,12 @@ function config(value: unknown): value is AgentConfig {
   return ['fake', 'codex', 'claude'].includes(String(v.provider)) &&
     (v.model === undefined || text(v.model, 200)) && (v.effort === undefined || text(v.effort, 100));
 }
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 100 && value.every(item => text(item, 200) && item.trim() === item && item.trim().length > 0) && new Set(value).size === value.length;
+}
+function limit(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 32;
+}
 
 /** Validate the narrow desktop command surface before it reaches the runtime. */
 export function validateCommand(value: unknown): asserts value is AppCommand {
@@ -51,12 +57,26 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     if (!config(v.configuration)) throw new Error('Invalid agent configuration.');
     return;
   }
+  if (v.type === 'updateScheduling') {
+    const limits = v.providerLimits;
+    if (!limit(v.projectLimit) || !limit(v.globalLimit) || !limits || typeof limits !== 'object' || Array.isArray(limits) ||
+      !Object.entries(limits).every(([provider, value]) => ['fake', 'codex', 'claude'].includes(provider) && limit(value)))
+      throw new Error('Concurrency limits must be whole numbers between 1 and 32 for supported agents.');
+    return;
+  }
   if (v.type === 'createTask') {
     if (!text(v.description) || typeof v.start !== 'boolean' ||
-      (v.configuration !== undefined && !config(v.configuration))) throw new Error('Invalid task.');
+      (v.configuration !== undefined && !config(v.configuration)) ||
+      (v.dependsOn !== undefined && !stringList(v.dependsOn)) ||
+      (v.resources !== undefined && !stringList(v.resources))) throw new Error('Invalid task or scheduling choices.');
     return;
   }
   if (!text(v.taskId, 200)) throw new Error('Missing task.');
+  if (v.type === 'updateTaskScheduling') {
+    if (!stringList(v.dependsOn) || !stringList(v.resources) || v.dependsOn.includes(v.taskId))
+      throw new Error('Choose unique dependencies and resource keys. A task cannot depend on itself.');
+    return;
+  }
   if (['startTask', 'retryTask', 'cancelTask'].includes(v.type)) return;
   if (v.type === 'complete' || v.type === 'approve') {
     if (!text(v.resultId, 200)) throw new Error('Choose a stable result first.');

@@ -3,6 +3,7 @@ import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ManagedProviderProcess } from '../../processes/src/index.js';
 
 export async function findExecutable(name: string): Promise<string | undefined> {
   const candidates = (process.env.PATH ?? '').split(':').filter(Boolean).map(path => join(path, name));
@@ -41,7 +42,7 @@ export async function command(command: string, args: string[], options: { cwd?: 
 }
 
 export interface RpcMessage { id?: number | string; method?: string; params?: Record<string, any>; result?: any; error?: { code?: number; message?: string } }
-export interface RpcOptions { executable: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number }
+export interface RpcOptions { executable: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; managed?: ManagedProviderProcess }
 
 /** One owned app-server process per run. No global daemon or shared session mutation. */
 export class StdioRpc {
@@ -56,8 +57,8 @@ export class StdioRpc {
   onFailure?: (error: Error) => void;
 
   constructor(private options: RpcOptions) {
-    this.child = spawn(options.executable, options.args, { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
-    this.closePromise = new Promise(resolve => this.child.once('close', () => resolve()));
+    this.child = options.managed?.child ?? spawn(options.executable, options.args, { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    this.closePromise = this.child.exitCode !== null || this.child.signalCode !== null ? Promise.resolve() : new Promise(resolve => this.child.once('close', () => resolve()));
     this.child.stdout.setEncoding('utf8');
     this.child.stderr.setEncoding('utf8');
     this.child.stdout.on('data', (chunk: string) => {
@@ -114,6 +115,7 @@ export class StdioRpc {
     if (this.closed) return this.closePromise;
     this.closed = true;
     this.fail(new Error('Codex connection closed.'));
+    if (this.options.managed) { await this.options.managed.stop(); return; }
     this.signal('SIGTERM');
     const timer = setTimeout(() => this.signal('SIGKILL'), 1500);
     await this.closePromise;

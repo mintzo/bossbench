@@ -30,7 +30,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     for (let n = 0; n < 2; n++) send({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread', tokenUsage: { total: { inputTokens: 12, outputTokens: 4, totalTokens: 16 } } } });
-    finish(mode === 'invalid' ? 'not valid json' : JSON.stringify({ summary: 'ok', sandbox: message.params.sandboxPolicy.type }));
+    finish(mode === 'invalid' ? 'not valid json' : mode === 'resources' ? JSON.stringify({ roots: message.params.sandboxPolicy.writableRoots, runId: process.env.BOSSBENCH_RUN_ID, temp: process.env.TMPDIR }) : JSON.stringify({ summary: 'ok', sandbox: message.params.sandboxPolicy.type }));
   }
   if (message.id === approval && message.result) finish(JSON.stringify({ decision: message.result.decision }));
   if (message.method === 'turn/interrupt') {

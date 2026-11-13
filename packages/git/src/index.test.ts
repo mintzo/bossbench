@@ -89,4 +89,43 @@ describe('RepositoryService real Git workflows', () => {
     await expect(service.importCandidate(repo, workspace, base, 'refs/bossbench/candidates/first')).rejects.toMatchObject({ code: 'REFERENCE_CONFLICT' });
     await expect(service.importCandidate(repo, workspace, head, 'refs/heads/main')).rejects.toMatchObject({ code: 'INVALID_REFERENCE' });
   });
+  it('validates the exact accepted change on an advanced primary without losing independent work', async () => {
+    const source = await candidate();
+    await writeFile(path.join(repo, 'external.txt'), 'Another accepted ticket\n');
+    await git(repo, ['add', 'external.txt']); await git(repo, ['-c', 'commit.gpgSign=false', 'commit', '-m', 'Independent integration']);
+    const currentBase = await service.head(repo);
+    const integrated = await service.createWorkspace(repo, path.join(directory, 'integration'), currentBase);
+    await service.importCandidate(integrated, source.workspace, source.head, 'refs/bossbench/source');
+    await writeFile(path.join(integrated, 'result.txt'), 'Accepted result\n');
+    await git(integrated, ['add', 'result.txt']); await git(integrated, ['commit', '-m', 'Apply accepted result']);
+    const head = await service.head(integrated);
+    expect((await service.verifyAcceptedCandidate(integrated, head, currentBase, base, source.head)).changedPaths).toEqual(['result.txt']);
+    expect(await service.changed(integrated)).toBe(false);
+    await service.importCandidate(repo, integrated, head, 'refs/bossbench/verified');
+    await service.publish(repo, 'main', currentBase, head);
+    expect(await readFile(path.join(repo, 'external.txt'), 'utf8')).toBe('Another accepted ticket\n');
+    expect(await readFile(path.join(repo, 'result.txt'), 'utf8')).toBe('Accepted result\n');
+  });
+  it('rejects an integration candidate that includes an unaccepted extra file', async () => {
+    const source = await candidate();
+    const integrated = await service.createWorkspace(repo, path.join(directory, 'integration'), base);
+    await service.importCandidate(integrated, source.workspace, source.head, 'refs/bossbench/source');
+    await writeFile(path.join(integrated, 'result.txt'), 'Accepted result\n');
+    await writeFile(path.join(integrated, 'unaccepted.txt'), 'This was not accepted\n');
+    await git(integrated, ['add', '.']); await git(integrated, ['commit', '-m', 'Incorrect candidate']);
+    await expect(service.verifyAcceptedCandidate(integrated, await service.head(integrated), base, base, source.head)).rejects.toMatchObject({ code: 'ACCEPTED_CHANGE_MISMATCH' });
+    expect(await service.head(repo)).toBe(base);
+  });
+  it('rejects guessed conflict resolution even if an integration worker committed it', async () => {
+    const source = await candidate('README.md', 'Selected behavior\n');
+    await writeFile(path.join(repo, 'README.md'), 'Different behavior on primary\n');
+    await git(repo, ['add', '.']); await git(repo, ['-c', 'commit.gpgSign=false', 'commit', '-m', 'Different product choice']);
+    const currentBase = await service.head(repo);
+    const integrated = await service.createWorkspace(repo, path.join(directory, 'integration'), currentBase);
+    await service.importCandidate(integrated, source.workspace, source.head, 'refs/bossbench/source');
+    await writeFile(path.join(integrated, 'README.md'), 'Selected behavior\n');
+    await git(integrated, ['add', '.']); await git(integrated, ['commit', '-m', 'Guessed conflict resolution']);
+    await expect(service.verifyAcceptedCandidate(integrated, await service.head(integrated), currentBase, base, source.head)).rejects.toMatchObject({ code: 'ACCEPTED_CHANGE_CONFLICT' });
+    expect(await service.head(repo)).toBe(currentBase);
+  });
 });

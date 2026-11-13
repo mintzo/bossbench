@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../contracts/src/index';
-import { canComplete, columnFor } from './model';
+import { canComplete, canEditTaskScheduling, columnFor, latestUpdate, parseResourceKeys, taskStatus } from './model';
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
@@ -16,5 +16,23 @@ describe('result acceptance controls', () => {
     const applying = { ...ready, stage: 'applying' as const, integration: 'applying' as const };
     expect(columnFor(applying)).toBe('progress');
     expect(canComplete(applying)).toBe(false);
+  });
+});
+
+describe('dependency and queue presentation', () => {
+  it('distinguishes dependency waits, queue waits, and user questions', () => {
+    expect(taskStatus({ ...ready, stage: 'execution', execution: 'waiting' })).toBe('Waiting');
+    expect(taskStatus({ ...ready, stage: 'applying', execution: 'queued' })).toBe('Queued');
+    expect(taskStatus({ ...ready, execution: 'waiting', intervention: { id: 'q', kind: 'question', prompt: 'Choose a color', choices: [], createdAt: '' } })).toBe('Needs your answer');
+  });
+  it('allows timing changes only before the first run starts', () => {
+    const waiting = { ...ready, stage: 'ready' as const, execution: 'waiting' as const, runs: [] };
+    expect(canEditTaskScheduling(waiting)).toBe(true);
+    expect(canEditTaskScheduling({ ...waiting, runs: [{ id: 'started-run' }] as Task['runs'] })).toBe(false);
+    expect(canEditTaskScheduling({ ...waiting, execution: 'running' })).toBe(false);
+  });
+  it('presents the actual wait reason before an older progress update', () => {
+    expect(latestUpdate({ ...ready, waitingReason: 'Waiting for the design task to complete', history: [{ id: 'h', at: '', message: 'Worker started' }] })).toBe('Waiting for the design task to complete');
+    expect(parseResourceKeys('shared-db, shared-db, test-account\npreview-data')).toEqual(['shared-db', 'test-account', 'preview-data']);
   });
 });

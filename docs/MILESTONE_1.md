@@ -10,6 +10,6 @@ Desktop verification opened the actual generated result after completion. Empty 
 
 The deterministic acceptance suite additionally exercises backlog without dispatch, replayed answers without duplicate workers, primary unchanged before acceptance, dirty index and untracked-file preservation, retry of the same completion operation, written-only completion without a code commit, cancellation, and recovery when a commit is applied before its receipt is recorded.
 
-Reproduce with `pnpm demo`, `pnpm smoke:real`, and the desktop smoke scripts listed in the README. Real smoke consumes provider account usage; ordinary tests do not. Local reports and screenshots are in `.bossbench-local/` and are intentionally excluded from source control.
+Reproduce with `npm run demo`, `npm run smoke:real`, and the desktop smoke scripts listed in the README. Real smoke consumes provider account usage; ordinary tests do not. Local reports and screenshots are in `.bossbench-local/` and are intentionally excluded from source control.
 
 This evidence establishes the first workflow. It does not establish Claude parity, automatic conflict resolution, dependency scheduling, archive/export, binary retention, or signed distribution.

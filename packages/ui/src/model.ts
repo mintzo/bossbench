@@ -26,8 +26,24 @@ export function needsAnswer(task: Task): boolean { return !!task.intervention; }
 export function needsRecovery(task: Task): boolean {
   return ['failed', 'interrupted', 'blocked'].includes(task.execution) || task.integration === 'failed';
 }
+export function isWaiting(task: Task): boolean {
+  return task.execution === 'queued' || task.execution === 'waiting';
+}
+export function taskStatus(task: Task): string {
+  if (task.intervention?.kind === 'question' || task.intervention?.kind === 'permission') return 'Needs your answer';
+  if (needsRecovery(task) || task.intervention?.kind === 'recovery') return 'Needs attention';
+  if (task.execution === 'waiting') return 'Waiting';
+  if (task.execution === 'queued') return 'Queued';
+  return stageNames[task.stage];
+}
+export function canEditTaskScheduling(task: Task): boolean {
+  return task.runs.length === 0 && (task.stage === 'backlog' || isWaiting(task));
+}
+export function parseResourceKeys(value: string): string[] {
+  return [...new Set(value.split(/[,\n]/).map(key => key.trim()).filter(Boolean))];
+}
 export function latestUpdate(task: Task): string {
-  return task.intervention?.prompt || task.operation?.error || task.history.at(-1)?.message || task.plan?.summary || task.description;
+  return task.intervention?.prompt || task.waitingReason || task.operation?.error || task.history.at(-1)?.message || task.plan?.summary || task.description;
 }
 export function timeLabel(value: string): string {
   const date = new Date(value);

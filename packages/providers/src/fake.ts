@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentAdapter, AgentRunRequest, AgentRunResponse, BossPlan, ProviderStatus } from '../../contracts/src/index.js';
 import { abortError, command } from './process.js';
+import { validateProviderResources } from '../../processes/src/index.js';
 
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]!));
 const hash = (value: unknown, field: string) => { if (typeof value !== 'string' || !/^[a-f0-9]{40,64}$/i.test(value)) throw new Error(`Missing or invalid ${field}.`); return value; };
@@ -13,11 +14,18 @@ export class FakeAdapter implements AgentAdapter {
   async detect(): Promise<ProviderStatus> { return { id: this.id, installed: true, ready: true, version: '1', message: 'Deterministic sample provider. No model usage or account balance is available.' }; }
   async run(request: AgentRunRequest): Promise<AgentRunResponse> {
     if (request.signal?.aborted) throw abortError();
+    validateProviderResources(request.env, request.writableRoots);
     request.onEvent?.({ type: 'progress', text: `Sample ${request.role} started.` });
     const context = request.context ?? {};
     const description = typeof context.description === 'string' ? context.description : request.prompt;
     const answers = Array.isArray(context.answers) ? context.answers : [];
+    const parallel = /parallel demo:\s*(alpha|beta|combined)\b/i.exec(description)?.[1]?.toLowerCase();
+    const demoContents: Record<string, string> = { alpha: 'Alpha result\n', beta: 'Beta result\n', combined: 'Alpha result\nBeta result\n' };
     if (request.role === 'boss') {
+      if (parallel) {
+        const plan = { title: `Parallel demo: ${parallel}`, summary: `Prepare ${parallel}.txt in an isolated workspace.`, acceptanceCriteria: [`${parallel}.txt contains the verified ${parallel} result.`, ...(parallel === 'combined' ? ['The combined result includes the accepted alpha and beta outputs.'] : [])], steps: ['Inspect the assigned workspace.', ...(parallel === 'combined' ? ['Read alpha.txt and beta.txt.'] : []), `Write and check ${parallel}.txt.`, 'Commit the scoped result.'], question: null };
+        return { text: JSON.stringify(plan), structured: plan, usage: { status: 'unavailable' } };
+      }
       const needsColor = /accent|colou?r|ask me|clarif/i.test(description) && answers.length === 0 && !/\b(blue|green|purple|orange|red|teal)\b/i.test(description);
       if (/written report|nonvisual/i.test(description)) {
         const plan = { title: description.slice(0, 72), summary: 'Prepare a written assessment of the sample project.', acceptanceCriteria: ['The report explains the sample purpose and its limits.'], steps: ['Inspect the project.', 'Write the assessment.'], question: null };
@@ -27,6 +35,12 @@ export class FakeAdapter implements AgentAdapter {
       return { text: JSON.stringify({ ...plan, question: plan.question ?? null }), structured: { ...plan, question: plan.question ?? null }, usage: { status: 'unavailable' } };
     }
     if (request.role === 'reviewer') {
+      if (parallel) {
+        let passed = false;
+        try { passed = (await readFile(join(request.cwd, `${parallel}.txt`), 'utf8')) === demoContents[parallel]; } catch { /* Missing output is a failed review. */ }
+        const structured = { passed, summary: passed ? `${parallel}.txt matches its expected content.` : `${parallel}.txt is missing or contains an incorrect result.` };
+        return { text: structured.summary, structured, usage: { status: 'unavailable' } };
+      }
       if (/written report|nonvisual/i.test(description) || (context.plan && /written assessment/i.test(JSON.stringify(context.plan)))) {
         const structured = { passed: true, summary: 'The sample report explains the purpose and limitations without changing project files.' };
         return { text: structured.summary, structured, usage: { status: 'unavailable' } };
@@ -40,6 +54,24 @@ export class FakeAdapter implements AgentAdapter {
     const git = (args: string[], input?: string) => command('git', args, { cwd: request.cwd, input, signal: request.signal });
     if ((await git(['status', '--porcelain'])).trim()) throw new Error('The assigned sample workspace is not clean. Preserve its changes and retry with a clean isolated workspace.');
     if (request.role === 'worker') {
+      if (parallel) {
+        await new Promise<void>((accept, reject) => {
+          const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+          const timer = setTimeout(() => { request.signal?.removeEventListener('abort', onAbort); accept(); }, 2000);
+          request.signal?.addEventListener('abort', onAbort, { once: true }); if (request.signal?.aborted) onAbort();
+        });
+        let content = demoContents[parallel]!;
+        if (parallel === 'combined') {
+          const alpha = await readFile(join(request.cwd, 'alpha.txt'), 'utf8'); const beta = await readFile(join(request.cwd, 'beta.txt'), 'utf8');
+          if (alpha !== demoContents.alpha || beta !== demoContents.beta) throw new Error('The combined demo requires verified alpha and beta files from accepted dependencies.');
+          content = alpha + beta;
+        }
+        await writeFile(join(request.cwd, `${parallel}.txt`), content);
+        await git(['add', '--', `${parallel}.txt`]);
+        if ((await git(['diff', '--cached', '--name-only'])).trim()) await git([...gitIdentity, 'commit', '-m', `Prepare parallel demo ${parallel}`]);
+        const structured = { summary: `${parallel}.txt is ready.`, writtenResult: `Prepared ${parallel}.txt with verified content${parallel === 'combined' ? ' by combining the accepted alpha and beta files' : ''}.`, commit: (await git(['rev-parse', 'HEAD'])).trim() };
+        return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
+      }
       if (/written report|nonvisual/i.test(description)) {
         const structured = { summary: 'Sample project assessment is ready.', writtenResult: 'This sample is a local static web project served by Node.js. It demonstrates the Bossbench plan, delegated execution, evidence, and completion workflow. It has no production authentication or backend storage. The configured checks validate its page structure; browser behavior requires separate inspection.' };
         return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexAdapter, FakeAdapter } from '../src/index.js';
 import { command } from '../src/process.js';
 import type { AgentRunRequest } from '../../contracts/src/index.js';
+import { ProcessResources } from '../../processes/src/index.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/app-server.mjs', import.meta.url));
 const dirs: string[] = [];
@@ -24,6 +25,19 @@ describe('Codex adapter protocol', () => {
   });
   it('runs the independent reviewer with the read-only sandbox', async () => {
     expect((await mock().run(request({ role: 'reviewer' }))).structured).toMatchObject({ sandbox: 'readOnly' });
+  });
+  it('injects only registered execution resources and records the owned provider process', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bossbench-provider-resources-')); dirs.push(root);
+    const manager = new ProcessResources({ directory: root }); await manager.initialize();
+    const lease = await manager.allocate({ projectId: 'project', taskId: 'task', attemptId: 'attempt' });
+    try {
+      const result = await mock('resources').run(request({ role: 'worker', env: lease.env, writableRoots: lease.writableRoots }));
+      expect(result.structured).toEqual({ roots: [tmpdir(), join(tmpdir(), '.git'), lease.root], runId: lease.id, temp: lease.env.TMPDIR });
+      const files = await readdir(join(root, 'manifests'));
+      const record = JSON.parse(await readFile(join(root, 'manifests', files.find(file => file.endsWith('.json'))!), 'utf8'));
+      expect(record).toMatchObject({ kind: 'provider', state: 'exited', projectId: 'project', taskId: 'task', leaseId: lease.id });
+      await expect(mock().run(request({ role: 'worker', env: lease.env, writableRoots: ['/'] }))).rejects.toThrow('assigned');
+    } finally { await manager.shutdown(); }
   });
   it('denies provider escalation instead of granting broad access', async () => {
     expect((await mock('approval').run(request())).structured).toEqual({ decision: 'decline' });

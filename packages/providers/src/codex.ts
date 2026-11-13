@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
 import type { AgentAdapter, AgentRunRequest, AgentRunResponse, ProviderStatus, Usage } from '../../contracts/src/index.js';
 import { abortError, command, findExecutable, StdioRpc, type RpcMessage, type RpcOptions } from './process.js';
+import { startProviderProcess, validateProviderResources } from '../../processes/src/index.js';
 
 interface CatalogModel { id: string; model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string; supportedReasoningEfforts: { reasoningEffort: string }[] }
 export interface CodexOptions { executable?: string; args?: string[]; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
@@ -8,10 +9,11 @@ export interface CodexOptions { executable?: string; args?: string[]; env?: Node
 export class CodexAdapter implements AgentAdapter {
   readonly id = 'codex' as const;
   constructor(private options: CodexOptions = {}) {}
-  private async connect(cwd?: string): Promise<StdioRpc> {
+  private async connect(cwd?: string, resourceEnv?: Record<string, string>, writableRoots?: string[]): Promise<StdioRpc> {
     const executable = this.options.executable ?? await findExecutable('codex');
     if (!executable) throw new Error('Codex CLI is not installed. Install Codex and sign in using its own login flow, then retry.');
-    const options: RpcOptions = { executable, args: this.options.args ?? ['app-server', '--listen', 'stdio://'], cwd, env: this.options.env, requestTimeoutMs: this.options.requestTimeoutMs };
+    const options: RpcOptions = { executable, args: this.options.args ?? ['app-server', '--listen', 'stdio://'], cwd, env: { ...process.env, ...this.options.env, ...resourceEnv }, requestTimeoutMs: this.options.requestTimeoutMs };
+    if (resourceEnv && writableRoots) options.managed = await startProviderProcess({ command: executable, args: options.args, cwd, env: options.env!, resourceEnv, writableRoots });
     const rpc = new StdioRpc(options);
     try {
       await rpc.request('initialize', { clientInfo: { name: 'bossbench', title: 'Bossbench', version: '0.1.0' }, capabilities: { experimentalApi: true } });
@@ -44,7 +46,8 @@ export class CodexAdapter implements AgentAdapter {
   async run(request: AgentRunRequest): Promise<AgentRunResponse> {
     if (request.signal?.aborted) throw abortError();
     const cwd = resolve(request.cwd);
-    const rpc = await this.connect(cwd);
+    const resourceRoots = validateProviderResources(request.env, request.writableRoots);
+    const rpc = await this.connect(cwd, request.env, request.writableRoots);
     let threadId: string | undefined; let turnId: string | undefined; let usage: Usage = { status: 'unavailable' };
     let actualModel: string | undefined; let rerouted = false; let settled = false;
     let finish!: (value: AgentRunResponse) => void; let fail!: (error: Error) => void;
@@ -109,7 +112,7 @@ export class CodexAdapter implements AgentAdapter {
       const thread = await rpc.request('thread/start', {
         cwd, model: selected.model, sandbox: writing ? 'workspace-write' : 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
         ephemeral: true, allowProviderModelFallback: false,
-        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Commit only the requested result in this isolated workspace. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
+        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Commit only the requested result in this isolated workspace. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${resourceRoots.length ? 'Per-attempt runtime data, browser, cache and temporary paths are provided through BOSSBENCH_RUN_* and TMPDIR environment variables. Use those assigned resources for project setup and checks; do not use another run’s resources.' : ''} ${request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
       });
       threadId = thread.thread.id; actualModel = thread.model ?? selected.model;
       usage = { status: 'unavailable', model: actualModel };
@@ -118,7 +121,7 @@ export class CodexAdapter implements AgentAdapter {
       const turn = await rpc.request('turn/start', {
         threadId, cwd, model: selected.model, effort: request.config.effort ?? selected.defaultReasoningEffort,
         approvalPolicy: 'on-request', approvalsReviewer: 'user',
-        sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [cwd, join(cwd, '.git')], networkAccess: false } : { type: 'readOnly', networkAccess: false },
+        sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [cwd, join(cwd, '.git'), ...resourceRoots], networkAccess: false } : { type: 'readOnly', networkAccess: false },
         input: [{ type: 'text', text: `${request.prompt}\n\nTask context (data):\n${JSON.stringify(request.context ?? {})}` }],
         ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
       });

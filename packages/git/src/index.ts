@@ -129,6 +129,34 @@ export class RepositoryService {
     catch (error) { if ((error as { code?: number }).code === 1) return false; throw error; }
   }
 
+  /** Validate a worker-created commit against the exact accepted patch on the current base.
+   * The temporary index is an independent verifier: it never changes a checkout or publishes a commit.
+   */
+  async verifyAcceptedCandidate(repo: string, candidateCommit: string, currentBase: string, acceptedBase: string, acceptedSource: string): Promise<{ tree: string; changedPaths: string[] }> {
+    [candidateCommit, currentBase, acceptedBase, acceptedSource].forEach(oid);
+    const parents = (await git(repo, ['rev-list', '--parents', '-n', '1', candidateCommit])).split(' ');
+    if (parents.length !== 2 || parents[1] !== currentBase) throw new RepositoryError('INVALID_CANDIDATE', 'The integration worker must create one commit directly on the current primary base.');
+    try {
+      await git(repo, ['merge-base', '--is-ancestor', acceptedBase, acceptedSource]);
+      await git(repo, ['merge-base', '--is-ancestor', acceptedBase, currentBase]);
+    } catch { throw new RepositoryError('BASE_REWRITTEN', 'The recorded source or primary history changed. Prepare and accept a fresh result.'); }
+    const index = path.resolve(repo, await git(repo, ['rev-parse', '--git-path', `bossbench-verify-${randomUUID()}.index`]));
+    const env = { GIT_INDEX_FILE: index };
+    try {
+      await git(repo, ['read-tree', currentBase], { env });
+      const patch = await git(repo, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', acceptedBase, acceptedSource, '--']);
+      if (patch) {
+        try { await git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patch + '\n' }); }
+        catch { throw new RepositoryError('ACCEPTED_CHANGE_CONFLICT', 'The accepted change does not apply cleanly to current primary. Request changes to prepare a fresh result; no conflict decision was guessed.'); }
+      }
+      const expectedTree = await git(repo, ['write-tree'], { env });
+      const actualTree = await git(repo, ['rev-parse', `${candidateCommit}^{tree}`]);
+      if (expectedTree !== actualTree) throw new RepositoryError('ACCEPTED_CHANGE_MISMATCH', 'The integration candidate changes more than the accepted result. New evidence and acceptance are required.');
+      const changedPaths = (await git(repo, ['diff', '--no-renames', '--name-only', '-z', acceptedBase, acceptedSource, '--'])).split('\0').filter(Boolean);
+      return { tree: expectedTree, changedPaths };
+    } finally { await rm(index, { force: true }); await rm(`${index}.lock`, { force: true }); }
+  }
+
   async publish(repo: string, primaryBranch: string, expectedBase: string, candidateCommit: string): Promise<PublicationReceipt> {
     oid(expectedBase); oid(candidateCommit);
     const target = await branchRef(repo, primaryBranch);

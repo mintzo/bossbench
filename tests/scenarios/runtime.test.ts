@@ -215,16 +215,18 @@ describe('M1 complete outcome acceptance', () => {
     expect(await git(project.repositoryPath, ['rev-list', '--count', 'main'])).toBe('1');
   }, 60000);
 
-  it('reworks an accepted result after primary advances and preserves the external commit', async () => {
+  it('reworks a conflicting accepted result after primary advances and preserves the external commit', async () => {
     const prepared = await resultReady();
     await writeFile(path.join(project.repositoryPath, 'external-notes.txt'), 'An external contributor committed this independently.\n');
-    await git(project.repositoryPath, ['add', 'external-notes.txt']);
+    const page = path.join(project.repositoryPath, 'index.html');
+    await writeFile(page, (await readFile(page, 'utf8')).replace('Good ideas deserve', 'External ideas deserve'));
+    await git(project.repositoryPath, ['add', 'external-notes.txt', 'index.html']);
     await git(project.repositoryPath, ['-c', 'user.name=External Contributor', '-c', 'user.email=external@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'Add independent external notes']);
     const external = await git(project.repositoryPath, ['rev-parse', 'main']);
     const blocked = await complete(prepared);
     expect(blocked.stage).toBe('applying');
     expect(blocked.execution).toBe('blocked');
-    expect(blocked.intervention?.prompt).toMatch(/primary branch advanced/i);
+    expect(blocked.intervention?.prompt).toMatch(/conflict|patch failed|does not apply|apply failed|fresh result/i);
     expect(await git(project.repositoryPath, ['rev-parse', 'main'])).toBe(external);
     expect(await readFile(path.join(project.repositoryPath, 'index.html'), 'utf8')).not.toContain('bossbench-signup');
     await send({ type: 'requestChanges', projectId: project.id, taskId: prepared.id, feedback: 'Prepare the signup on the current primary branch and preserve the independent external notes.' });
