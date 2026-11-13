@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CodexAdapter, FakeAdapter } from '../src/index.js';
+import { command } from '../src/process.js';
+import type { AgentRunRequest } from '../../contracts/src/index.js';
+
+const fixture = fileURLToPath(new URL('./fixtures/app-server.mjs', import.meta.url));
+const dirs: string[] = [];
+afterEach(async () => { await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+const request = (extra: Partial<AgentRunRequest> = {}): AgentRunRequest => ({ id: 'test', role: 'boss', cwd: tmpdir(), config: { provider: 'codex' }, prompt: 'Return the result.', outputSchema: { type: 'object' }, ...extra });
+const mock = (mode = 'success') => new CodexAdapter({ executable: process.execPath, args: [fixture, mode], requestTimeoutMs: 2000, runTimeoutMs: 5000 });
+
+describe('Codex adapter protocol', () => {
+  it('uses discovered models, keeps Boss read-only, and does not sum repeated usage totals', async () => {
+    const result = await mock().run(request());
+    expect(result.structured).toEqual({ summary: 'ok', sandbox: 'readOnly' });
+    expect(result.usage).toEqual({ status: 'measured', inputTokens: 12, outputTokens: 4, totalTokens: 16, model: 'test-model' });
+  });
+  it('confines a worker to the assigned workspace sandbox', async () => {
+    expect((await mock().run(request({ role: 'worker' }))).structured).toMatchObject({ sandbox: 'workspaceWrite' });
+  });
+  it('runs the independent reviewer with the read-only sandbox', async () => {
+    expect((await mock().run(request({ role: 'reviewer' }))).structured).toMatchObject({ sandbox: 'readOnly' });
+  });
+  it('denies provider escalation instead of granting broad access', async () => {
+    expect((await mock('approval').run(request())).structured).toEqual({ decision: 'decline' });
+  });
+  it('rejects incompatible configuration and malformed structured output', async () => {
+    await expect(mock().run(request({ config: { provider: 'codex', model: 'unknown' } }))).rejects.toThrow('not in the installed provider catalog');
+    await expect(mock().run(request({ config: { provider: 'codex', effort: 'unsupported' } }))).rejects.toThrow('not supported');
+    await expect(mock('invalid').run(request())).rejects.toThrow('invalid structured result');
+  });
+  it('terminates the owned process before an interrupted run returns', async () => {
+    const controller = new AbortController();
+    let processId: number | undefined;
+    const running = mock('hang').run(request({ signal: controller.signal, onEvent(event) { if (event.text?.startsWith('waiting:')) { processId = Number(event.text.split(':')[1]); controller.abort(); } } }));
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' });
+    expect(processId).toBeGreaterThan(0);
+    expect(() => process.kill(processId!, 0)).toThrow();
+  });
+});
+
+describe('deterministic sample provider', () => {
+  it('asks a real planning question then produces a plan from the durable answer', async () => {
+    const provider = new FakeAdapter();
+    const first = await provider.run(request({ config: { provider: 'fake' }, context: { description: 'Choose an accent color for signup.' } }));
+    expect(first.structured).toMatchObject({ question: { choices: ['Blue', 'Green', 'Purple'] } });
+    const answered = await provider.run(request({ config: { provider: 'fake' }, context: { description: 'Choose an accent color for signup.', answers: [{ question: 'Color?', answer: 'Green' }] } }));
+    expect(answered.structured).toMatchObject({ question: null });
+  });
+  it('creates an actual source commit and integrates the accepted delta into a separate candidate', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bossbench-provider-')); dirs.push(root);
+    const source = join(root, 'source'); const candidate = join(root, 'candidate');
+    await command('git', ['init', '-b', 'main', source]);
+    await writeFile(join(source, 'index.html'), '<!doctype html><html><head><title>Sample</title></head><body><h1>Sample</h1></body></html>');
+    const git = (args: string[]) => command('git', args, { cwd: source });
+    await git(['add', 'index.html']);
+    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Initial']);
+    const base = (await git(['rev-parse', 'HEAD'])).trim();
+    const provider = new FakeAdapter();
+    const result = await provider.run(request({ role: 'worker', cwd: source, config: { provider: 'fake' }, context: { sampleProject: true, description: 'Add newsletter signup.', answers: [{ answer: 'Green' }] } }));
+    const revision = (result.structured as { commit: string }).commit;
+    expect(revision).not.toBe(base);
+    expect(await readFile(join(source, 'index.html'), 'utf8')).toContain('aria-live="polite"');
+    await command('git', ['clone', '--no-hardlinks', source, candidate]);
+    await command('git', ['checkout', '--detach', base], { cwd: candidate });
+    const applied = await provider.run(request({ role: 'integrator', cwd: candidate, config: { provider: 'fake' }, context: { sampleProject: true, sourceCommit: revision, baseCommit: base, operationId: 'op-1' } }));
+    expect((applied.structured as { commit: string }).commit).not.toBe(base);
+    expect(await command('git', ['log', '-1', '--format=%B'], { cwd: candidate })).toContain('Bossbench-Operation: op-1');
+    expect(await command('git', ['diff', revision, 'HEAD', '--exit-code'], { cwd: candidate })).toBe('');
+  });
+  it('refuses writes outside explicit sample projects', async () => {
+    await expect(new FakeAdapter().run(request({ role: 'worker' }))).rejects.toThrow('explicit Bossbench sample project');
+  });
+});

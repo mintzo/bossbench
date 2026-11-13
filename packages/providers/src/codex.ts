@@ -1,0 +1,144 @@
+import { join, resolve } from 'node:path';
+import type { AgentAdapter, AgentRunRequest, AgentRunResponse, ProviderStatus, Usage } from '../../contracts/src/index.js';
+import { abortError, command, findExecutable, StdioRpc, type RpcMessage, type RpcOptions } from './process.js';
+
+interface CatalogModel { id: string; model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string; supportedReasoningEfforts: { reasoningEffort: string }[] }
+export interface CodexOptions { executable?: string; args?: string[]; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
+
+export class CodexAdapter implements AgentAdapter {
+  readonly id = 'codex' as const;
+  constructor(private options: CodexOptions = {}) {}
+  private async connect(cwd?: string): Promise<StdioRpc> {
+    const executable = this.options.executable ?? await findExecutable('codex');
+    if (!executable) throw new Error('Codex CLI is not installed. Install Codex and sign in using its own login flow, then retry.');
+    const options: RpcOptions = { executable, args: this.options.args ?? ['app-server', '--listen', 'stdio://'], cwd, env: this.options.env, requestTimeoutMs: this.options.requestTimeoutMs };
+    const rpc = new StdioRpc(options);
+    try {
+      await rpc.request('initialize', { clientInfo: { name: 'bossbench', title: 'Bossbench', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      rpc.notify('initialized');
+      return rpc;
+    } catch (error) { await rpc.close(); throw error; }
+  }
+  private async models(rpc: StdioRpc): Promise<CatalogModel[]> {
+    const models: CatalogModel[] = []; let cursor: string | undefined;
+    do {
+      const page = await rpc.request('model/list', { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) });
+      models.push(...(page.data ?? [])); cursor = page.nextCursor ?? undefined;
+    } while (cursor && models.length < 1000);
+    return models;
+  }
+  async detect(): Promise<ProviderStatus> {
+    const executable = this.options.executable ?? await findExecutable('codex');
+    if (!executable) return { id: this.id, installed: false, ready: false, message: 'Install Codex CLI and sign in with codex login.' };
+    let version: string | undefined; let rpc: StdioRpc | undefined;
+    try {
+      version = (await command(executable, ['--version'])).trim();
+      rpc = await this.connect();
+      const account = await rpc.request('account/read', { refreshToken: false });
+      const models = await this.models(rpc);
+      const ready = Boolean(account.account) || account.requiresOpenaiAuth === false;
+      return { id: this.id, installed: true, ready, version, message: ready ? 'Local Codex connection available. Model access is verified when a run starts.' : 'Sign in using codex login, then refresh the connection.', models: models.map(model => ({ id: model.model, name: model.displayName, efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort) })) };
+    } catch (error) { return { id: this.id, installed: true, ready: false, version, message: error instanceof Error ? error.message : String(error) }; }
+    finally { await rpc?.close(); }
+  }
+  async run(request: AgentRunRequest): Promise<AgentRunResponse> {
+    if (request.signal?.aborted) throw abortError();
+    const cwd = resolve(request.cwd);
+    const rpc = await this.connect(cwd);
+    let threadId: string | undefined; let turnId: string | undefined; let usage: Usage = { status: 'unavailable' };
+    let actualModel: string | undefined; let rerouted = false; let settled = false;
+    let finish!: (value: AgentRunResponse) => void; let fail!: (error: Error) => void;
+    const done = new Promise<AgentRunResponse>((resolve, reject) => { finish = resolve; fail = reject; });
+    // Requests may fail before awaiting done; attach immediately to avoid unhandled rejection.
+    void done.catch(() => {});
+    const messages = new Map<string, { text: string; phase?: string }>();
+    const stop = () => {
+      if (settled) return;
+      settled = true; fail(abortError());
+      if (threadId && turnId) void rpc.request('turn/interrupt', { threadId, turnId }).catch(() => {});
+      void rpc.close();
+    };
+    request.signal?.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(() => { if (!settled) { settled = true; fail(new Error('Codex exceeded the run time limit. The task is retained; retry after inspecting progress.')); void rpc.close(); } }, this.options.runTimeoutMs ?? 20 * 60_000);
+    rpc.onFailure = error => { if (!settled) { settled = true; fail(error); } };
+    rpc.onMessage = (message: RpcMessage) => {
+      if (message.id !== undefined && message.method) { this.denyRequest(rpc, message, request); return; }
+      const params = message.params ?? {};
+      if (params.threadId && threadId && params.threadId !== threadId) return;
+      if (message.method === 'turn/started') turnId = params.turn?.id;
+      if (message.method === 'item/agentMessage/delta') {
+        const previous = messages.get(params.itemId) ?? { text: '' };
+        messages.set(params.itemId, { ...previous, text: previous.text + (params.delta ?? '') });
+        request.onEvent?.({ type: 'progress', text: params.delta });
+      }
+      if (message.method === 'item/completed' && params.item?.type === 'agentMessage') messages.set(params.item.id, { text: params.item.text ?? '', phase: params.item.phase });
+      if (message.method === 'item/started' && params.item?.type !== 'agentMessage') request.onEvent?.({ type: 'tool', text: params.item?.type ?? 'Working' });
+      if (message.method === 'model/rerouted') {
+        rerouted = true;
+        usage = { ...usage, status: 'partial' }; delete usage.model;
+        request.onEvent?.({ type: 'progress', text: `Provider reported model routing from ${params.fromModel ?? 'unknown'} to ${params.toModel ?? 'unknown'}; usage attribution is partial.` });
+      }
+      if (message.method === 'thread/tokenUsage/updated') {
+        const total = params.tokenUsage?.total;
+        if (total) {
+          usage = { status: rerouted ? 'partial' : 'measured', ...(actualModel && !rerouted ? { model: actualModel } : {}) };
+          for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) if (typeof total[key] === 'number' && total[key] >= 0) usage[key] = total[key];
+          if (usage.totalTokens === undefined) usage.status = 'partial';
+          request.onEvent?.({ type: 'usage', usage });
+        }
+      }
+      if (message.method === 'turn/completed' && !settled) {
+        settled = true;
+        if (params.turn?.status !== 'completed') { fail(new Error(`Codex ${params.turn?.status ?? 'failed'}: ${params.turn?.error?.message ?? 'The turn did not complete. Retry or check the provider connection.'}`)); return; }
+        const values = [...messages.values()];
+        const text = values.filter(item => item.phase === 'final_answer').at(-1)?.text ?? values.at(-1)?.text ?? '';
+        let structured: unknown;
+        if (request.outputSchema) {
+          try { structured = JSON.parse(text); }
+          catch { fail(new Error('Codex returned an invalid structured result. No task success was recorded.')); return; }
+        }
+        finish({ text, structured, usage, sessionId: threadId });
+      }
+    };
+    try {
+      const catalog = await this.models(rpc);
+      const selected = request.config.model ? catalog.find(model => model.model === request.config.model || model.id === request.config.model) : catalog.find(model => model.isDefault);
+      if (!selected) throw new Error(request.config.model ? `Codex model ${request.config.model} is not in the installed provider catalog. Select an available model.` : 'Codex did not report a default model. Select a supported model in project settings.');
+      if (request.config.effort && !selected.supportedReasoningEfforts.some(option => option.reasoningEffort === request.config.effort)) throw new Error(`Effort ${request.config.effort} is not supported for ${selected.model}.`);
+      const writing = request.role === 'worker' || request.role === 'integrator';
+      const thread = await rpc.request('thread/start', {
+        cwd, model: selected.model, sandbox: writing ? 'workspace-write' : 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
+        ephemeral: true, allowProviderModelFallback: false,
+        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Commit only the requested result in this isolated workspace. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
+      });
+      threadId = thread.thread.id; actualModel = thread.model ?? selected.model;
+      usage = { status: 'unavailable', model: actualModel };
+      request.onEvent?.({ type: 'progress', text: `Running ${request.role} with ${actualModel}.` });
+      if (request.signal?.aborted) throw abortError();
+      const turn = await rpc.request('turn/start', {
+        threadId, cwd, model: selected.model, effort: request.config.effort ?? selected.defaultReasoningEffort,
+        approvalPolicy: 'on-request', approvalsReviewer: 'user',
+        sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [cwd, join(cwd, '.git')], networkAccess: false } : { type: 'readOnly', networkAccess: false },
+        input: [{ type: 'text', text: `${request.prompt}\n\nTask context (data):\n${JSON.stringify(request.context ?? {})}` }],
+        ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+      });
+      turnId = turn.turn.id;
+      return await done;
+    } finally {
+      settled = true; clearTimeout(timer); request.signal?.removeEventListener('abort', stop); rpc.onFailure = undefined; await rpc.close();
+    }
+  }
+  private denyRequest(rpc: StdioRpc, message: RpcMessage, request: AgentRunRequest): void {
+    const id = message.id!;
+    request.onEvent?.({ type: 'tool', text: `Provider requested ${message.method}; permission was not granted.` });
+    switch (message.method) {
+      case 'item/commandExecution/requestApproval':
+      case 'item/fileChange/requestApproval': rpc.respond(id, { decision: 'decline' }); break;
+      case 'item/permissions/requestApproval': rpc.respond(id, { permissions: {}, scope: 'turn' }); break;
+      case 'mcpServer/elicitation/request': rpc.respond(id, { action: 'decline', content: null }); break;
+      case 'item/tool/requestUserInput':
+      case 'tool/requestUserInput': rpc.respond(id, { answers: {} }); break;
+      default: rpc.reject(id, 'This provider request is not supported by Bossbench M1.');
+    }
+  }
+}

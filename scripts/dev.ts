@@ -1,0 +1,12 @@
+import { spawn } from 'node:child_process';
+import { createServer } from 'vite';
+import { build } from 'esbuild';
+import electron from 'electron';
+await build({ entryPoints: ['apps/desktop/src/main.ts', 'apps/desktop/src/preload.ts', 'apps/desktop/src/runtime-host.ts'], outdir: 'dist/desktop', outExtension: { '.js': '.cjs' }, platform: 'node', format: 'cjs', bundle: true, external: ['electron'], sourcemap: true, target: 'node22' });
+const server = await createServer();
+await server.listen();
+const child = spawn(electron as unknown as string, ['dist/desktop/main.cjs'], { stdio: 'inherit', env: { ...process.env, VITE_DEV_SERVER_URL: 'http://127.0.0.1:5173' } });
+const close = async () => { child.kill('SIGTERM'); await server.close(); };
+process.on('SIGINT', () => void close());
+process.on('SIGTERM', () => void close());
+child.on('exit', async code => { await server.close(); process.exit(code ?? 0); });

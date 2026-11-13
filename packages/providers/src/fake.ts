@@ -1,0 +1,72 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { AgentAdapter, AgentRunRequest, AgentRunResponse, BossPlan, ProviderStatus } from '../../contracts/src/index.js';
+import { abortError, command } from './process.js';
+
+const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]!));
+const hash = (value: unknown, field: string) => { if (typeof value !== 'string' || !/^[a-f0-9]{40,64}$/i.test(value)) throw new Error(`Missing or invalid ${field}.`); return value; };
+const gitIdentity = ['-c', 'user.name=Bossbench Sample Worker', '-c', 'user.email=sample-worker@bossbench.local', '-c', 'commit.gpgsign=false'];
+
+/** An explicit sample adapter: deterministic behavior with real filesystem and Git effects. */
+export class FakeAdapter implements AgentAdapter {
+  readonly id = 'fake' as const;
+  async detect(): Promise<ProviderStatus> { return { id: this.id, installed: true, ready: true, version: '1', message: 'Deterministic sample provider. No model usage or account balance is available.' }; }
+  async run(request: AgentRunRequest): Promise<AgentRunResponse> {
+    if (request.signal?.aborted) throw abortError();
+    request.onEvent?.({ type: 'progress', text: `Sample ${request.role} started.` });
+    const context = request.context ?? {};
+    const description = typeof context.description === 'string' ? context.description : request.prompt;
+    const answers = Array.isArray(context.answers) ? context.answers : [];
+    if (request.role === 'boss') {
+      const needsColor = /accent|colou?r|ask me|clarif/i.test(description) && answers.length === 0 && !/\b(blue|green|purple|orange|red|teal)\b/i.test(description);
+      if (/written report|nonvisual/i.test(description)) {
+        const plan = { title: description.slice(0, 72), summary: 'Prepare a written assessment of the sample project.', acceptanceCriteria: ['The report explains the sample purpose and its limits.'], steps: ['Inspect the project.', 'Write the assessment.'], question: null };
+        return { text: JSON.stringify(plan), structured: plan, usage: { status: 'unavailable' } };
+      }
+      const plan: BossPlan = { title: description.slice(0, 72), summary: 'Add a working newsletter signup to the sample web page.', acceptanceCriteria: ['Visitors can enter an email address and subscribe.', 'The page confirms a submitted subscription locally.', 'The sample checks pass.'], steps: ['Inspect the sample page.', 'Implement the signup form and selected accent.', 'Run checks and prepare a written result.'], ...(needsColor ? { question: { prompt: 'Which accent color should the signup form use?', choices: ['Blue', 'Green', 'Purple'] } } : {}) };
+      return { text: JSON.stringify({ ...plan, question: plan.question ?? null }), structured: { ...plan, question: plan.question ?? null }, usage: { status: 'unavailable' } };
+    }
+    if (request.role === 'reviewer') {
+      if (/written report|nonvisual/i.test(description) || (context.plan && /written assessment/i.test(JSON.stringify(context.plan)))) {
+        const structured = { passed: true, summary: 'The sample report explains the purpose and limitations without changing project files.' };
+        return { text: structured.summary, structured, usage: { status: 'unavailable' } };
+      }
+      const html = await readFile(join(request.cwd, 'index.html'), 'utf8');
+      const passed = html.includes('data-bossbench-result') && html.includes('type="email"') && html.includes('addEventListener');
+      const structured = { passed, summary: passed ? 'The sample signup form includes validation and submission feedback.' : 'The expected sample signup result is missing.' };
+      return { text: structured.summary, structured, usage: { status: 'unavailable' } };
+    }
+    if (context.sampleProject !== true) throw new Error('The deterministic provider can write only to an explicit Bossbench sample project.');
+    const git = (args: string[], input?: string) => command('git', args, { cwd: request.cwd, input, signal: request.signal });
+    if ((await git(['status', '--porcelain'])).trim()) throw new Error('The assigned sample workspace is not clean. Preserve its changes and retry with a clean isolated workspace.');
+    if (request.role === 'worker') {
+      if (/written report|nonvisual/i.test(description)) {
+        const structured = { summary: 'Sample project assessment is ready.', writtenResult: 'This sample is a local static web project served by Node.js. It demonstrates the Bossbench plan, delegated execution, evidence, and completion workflow. It has no production authentication or backend storage. The configured checks validate its page structure; browser behavior requires separate inspection.' };
+        return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
+      }
+      const path = join(request.cwd, 'index.html');
+      const html = await readFile(path, 'utf8');
+      const selected = answers.map(answer => String(answer?.answer ?? '')).join(' ') + ' ' + description;
+      const accent = /green/i.test(selected) ? '#16794b' : /purple/i.test(selected) ? '#7245b5' : '#2563eb';
+      const section = `<section data-bossbench-result style="padding:2rem;border-radius:16px;background:#f4f7fb;margin:2rem 0"><h2>${escape('Stay in the loop')}</h2><p>${escape('Subscribe for updates from our team.')}</p><form id="bossbench-signup"><label for="bossbench-email">Email address</label><input id="bossbench-email" type="email" required placeholder="you@example.com" style="padding:.75rem;margin:.5rem"><button type="submit" style="padding:.75rem 1rem;background:${accent};color:white;border:0;border-radius:6px">Subscribe</button><p id="bossbench-confirmation" role="status" aria-live="polite"></p></form></section><script data-bossbench-result>document.querySelector('#bossbench-signup').addEventListener('submit',event=>{event.preventDefault();document.querySelector('#bossbench-confirmation').textContent='Thanks for subscribing!';});</script>`;
+      const original = html.replace(/<section data-bossbench-result[\s\S]*?<\/section><script data-bossbench-result>[\s\S]*?<\/script>/g, '');
+      await writeFile(path, original.includes('</body>') ? original.replace('</body>', `${section}\n</body>`) : original + section);
+      await git(['add', '--', 'index.html']);
+      if ((await git(['diff', '--cached', '--name-only'])).trim()) await git([...gitIdentity, 'commit', '-m', 'Add sample newsletter signup']);
+      const commit = (await git(['rev-parse', 'HEAD'])).trim();
+      const structured = { summary: 'Newsletter signup is ready.', writtenResult: 'Added an accessible email form with browser validation and local confirmation. This sample does not send email or store subscriber data on a server.', commit };
+      return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
+    }
+    const source = hash(context.sourceCommit, 'sourceCommit'); const base = hash(context.baseCommit, 'baseCommit');
+    const operation = context.operationId;
+    if (typeof operation !== 'string' || !/^[A-Za-z0-9_-]+$/.test(operation)) throw new Error('Missing or invalid completion operation ID.');
+    const patch = await git(['diff', '--binary', base, source, '--']);
+    if (patch) {
+      await git(['apply', '--index', '--binary', '-'], patch);
+      await git([...gitIdentity, 'commit', '-m', `Apply accepted sample result\n\nBossbench-Operation: ${operation}\nBossbench-Source: ${source}`]);
+    }
+    const commit = (await git(['rev-parse', 'HEAD'])).trim();
+    const structured = { summary: 'Accepted result integrated in the isolated candidate.', commit };
+    return { text: structured.summary, structured, usage: { status: 'unavailable' } };
+  }
+}
