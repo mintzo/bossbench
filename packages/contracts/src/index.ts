@@ -1,9 +1,11 @@
 export type ProviderId = 'fake' | 'codex' | 'claude';
 export interface AgentConfig { provider: ProviderId; model?: string; effort?: string }
 export interface CommandSpec { command: string; args: string[] }
-export interface ProjectRecipe { prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec }
-export interface ProviderStatus { id: ProviderId; installed: boolean; ready: boolean; version?: string; message?: string; models?: { id: string; name: string; efforts: string[] }[] }
-export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string }
+export interface ProjectRecipe { prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec; capture?: CommandSpec[]; artifacts?: string[]; inspection?: string }
+export interface ProviderStatus { id: ProviderId; installed: boolean; ready: boolean; version?: string; message?: string; defaultModel?: string; models?: { id: string; name: string; efforts: string[]; isDefault?: boolean; defaultEffort?: string }[] }
+export interface ModelUsage { model: string; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteInputTokens?: number; reasoningOutputTokens?: number; totalTokens?: number; cost?: number }
+export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string; source?: string; measuredAt?: string; costKind?: 'estimated' | 'reported'; currency?: string; models?: ModelUsage[]; measurementId?: string }
+export interface ProviderAllowance { provider: ProviderId; status: 'available' | 'stale' | 'unavailable'; scope: 'account'; windows: { id: string; label: string; usedPercent?: number; remainingPercent?: number; resetsAt?: string; windowMinutes?: number }[]; updatedAt?: string; refreshedAt: string; message?: string }
 export interface AgentEvent { type: 'progress' | 'tool' | 'usage'; text?: string; usage?: Usage }
 export type RunRole = 'boss' | 'worker' | 'reviewer' | 'integrator';
 export interface AgentRunRequest {
@@ -13,20 +15,22 @@ export interface AgentRunRequest {
   env?: Record<string, string>; writableRoots?: string[];
   signal?: AbortSignal; onEvent?: (event: AgentEvent) => void;
 }
-export interface AgentRunResponse { text: string; structured?: unknown; usage?: Usage; sessionId?: string }
-export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse> }
+export interface AgentRunResponse { text: string; structured?: unknown; usage?: Usage; sessionId?: string; actualConfiguration?: AgentConfig; providerVersion?: string }
+export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
-export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string }
-export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] } }
+export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration' }
+export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
+export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[] }
 export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number }
-export interface Artifact { path: string; sha256: string; mediaType: string; size: number }
+export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
 export interface ResultManifest {
   id: string; taskId: string; ticketId: string; runId: string; sourceCommit: string; baseCommit: string;
   summary: string; writtenResult: string; checks: CheckResult[]; artifacts: Artifact[];
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
+  kind?: 'ticket' | 'combined' | 'reconciliation'; includedResults?: {taskId:string;resultId:string;sourceCommit:string;baseCommit:string}[]; supersedesResultId?: string; primaryBaseCommit?: string;
 }
-export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
+export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
 export interface IntegrationOperation {
   id: string; resultId: string; sourceCommit: string; expectedBase: string; candidateCommit?: string;
   appliedCommit?: string; workerRunId?: string; epoch: number; status: 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
@@ -47,12 +51,17 @@ export interface Task {
   feedback?: string; acceptedResultId?: string;
   /** Task IDs identify the one accountable ticket in each outcome for M2. */
   dependsOn?: string[]; resources?: string[]; waitingReason?: string;
+  parentTaskId?: string; childTaskIds?: string[]; configurationMode?: 'inherit' | 'override'; archiveState?: 'active' | 'archiving' | 'failed';
+  resultHistory?: ResultManifest[]; feedbackHistory?: {resultId:string;text:string;at:string}[]; acceptanceHistory?: {resultId:string;action:'approve'|'complete';at:string}[]; operationHistory?: IntegrationOperation[];
 }
-export interface ProjectRecord { schemaVersion: 1; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
-export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean }
-export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus }
+export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
+export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
+export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string }
+export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
+export interface ArtifactContent { filename: string; mediaType: string; base64: string }
 export type AppCommand =
   | { type: 'connectProject'; commandId: string; path: string; provider: ProviderId; name?: string; recipe?: ProjectRecipe }
+  | { type: 'refreshProviders'; commandId: string }
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
   | { type: 'startTask' | 'retryTask' | 'cancelTask'; commandId: string; projectId: string; taskId: string }
@@ -60,6 +69,9 @@ export type AppCommand =
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }
   | { type: 'requestChanges'; commandId: string; projectId: string; taskId: string; feedback: string }
   | { type: 'updateDefaults'; commandId: string; projectId: string; configuration: AgentConfig }
+  | { type: 'updateTaskConfiguration'; commandId: string; projectId: string; taskId: string; configuration?: AgentConfig }
+  | { type: 'updateRecipe'; commandId: string; projectId: string; recipe: ProjectRecipe }
+  | { type: 'prepareCombinedResult' | 'archiveTask' | 'restoreTask'; commandId: string; projectId: string; taskId: string }
   | { type: 'updateTaskScheduling'; commandId: string; projectId: string; taskId: string; dependsOn: string[]; resources: string[] }
   | { type: 'updateScheduling'; commandId: string; projectId: string; projectLimit: number; globalLimit: number; providerLimits: Partial<Record<ProviderId, number>> };
 export interface BossbenchAPI {
@@ -67,9 +79,18 @@ export interface BossbenchAPI {
   command(command: AppCommand): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   chooseDirectory(): Promise<string | null>;
-  openPreview(projectId: string, taskId: string): Promise<void>;
+  openPreview(projectId: string, taskId: string, resultId?: string): Promise<void>;
+  exportProject?(projectId: string): Promise<void>;
+  importProject?(): Promise<Snapshot | null>;
+  openArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
+  saveArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
 }
-export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question'], properties: {
+export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question', 'tickets'], properties: {
   title: { type: 'string' }, summary: { type: 'string' }, acceptanceCriteria: { type: 'array', items: { type: 'string' } }, steps: { type: 'array', items: { type: 'string' } },
-  question: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: ['prompt', 'choices'], properties: { prompt: { type: 'string' }, choices: { type: 'array', items: { type: 'string' } } } }] }
+  question: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: ['prompt', 'choices'], properties: { prompt: { type: 'string' }, choices: { type: 'array', items: { type: 'string' } } } }] },
+  tickets: { anyOf: [{ type:'null' }, { type:'array', maxItems:12, items: {
+    type:'object', additionalProperties:false, required:['key','title','description','acceptanceCriteria','steps','dependsOn','resources'], properties: {
+      key:{type:'string'}, title:{type:'string'}, description:{type:'string'}, acceptanceCriteria:{type:'array',items:{type:'string'}}, steps:{type:'array',items:{type:'string'}}, dependsOn:{type:'array',items:{type:'string'}}, resources:{type:'array',items:{type:'string'}}
+    }
+  } }] }
 } };

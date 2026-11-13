@@ -1,7 +1,23 @@
 import { z } from 'zod';
 import type { BossPlan, Task } from '../../contracts/src/index.js';
-const planSchema = z.object({ title: z.string().min(1).max(200), summary: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), question: z.object({ prompt: z.string().min(1), choices: z.array(z.string()) }).nullable().optional() });
-export function parsePlan(value: unknown): BossPlan { const plan = planSchema.parse(value); return { ...plan, question: plan.question ?? undefined }; }
+const ticketSchema = z.object({ key: z.string().min(1).max(100), title: z.string().min(1).max(200), description: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), dependsOn: z.array(z.string().min(1)).max(12), resources: z.array(z.string().trim().min(1).max(200)).max(100).optional() });
+const planSchema = z.object({ title: z.string().min(1).max(200), summary: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), question: z.object({ prompt: z.string().min(1), choices: z.array(z.string()) }).nullable().optional(), tickets: z.array(ticketSchema).min(1).max(12).nullable().optional() });
+export function parsePlan(value: unknown): BossPlan {
+  const plan = planSchema.parse(value); const tickets = plan.tickets ?? undefined;
+  if (tickets) {
+    const byKey = new Map(tickets.map(ticket => [ticket.key, ticket]));
+    if (byKey.size !== tickets.length) throw new Error('Delegated ticket keys must be unique.');
+    const visiting = new Set<string>(); const visited = new Set<string>();
+    const visit = (key: string): void => {
+      if (visiting.has(key)) throw new Error('Delegated tickets contain a dependency cycle.');
+      if (visited.has(key)) return;
+      const ticket = byKey.get(key); if (!ticket) throw new Error('A delegated dependency is missing.');
+      visiting.add(key); for (const dependency of ticket.dependsOn) visit(dependency); visiting.delete(key); visited.add(key);
+    };
+    for (const ticket of tickets) { if (new Set(ticket.dependsOn).size !== ticket.dependsOn.length) throw new Error('Delegated dependencies must be unique.'); visit(ticket.key); }
+  }
+  return { ...plan, question: plan.question ?? undefined, tickets };
+}
 export function structuredOutput(response: { structured?: unknown; text: string }): unknown {
   if (response.structured !== undefined) return response.structured;
   const text = response.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');

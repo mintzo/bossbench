@@ -1,18 +1,20 @@
 import { join, resolve } from 'node:path';
-import type { AgentAdapter, AgentRunRequest, AgentRunResponse, ProviderStatus, Usage } from '../../contracts/src/index.js';
+import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentRunResponse, ProviderAllowance, ProviderStatus, Usage } from '../../contracts/src/index.js';
 import { abortError, command, findExecutable, StdioRpc, type RpcMessage, type RpcOptions } from './process.js';
 import { startProviderProcess, validateProviderResources } from '../../processes/src/index.js';
+import { codexUsage } from './usage.js';
 
 interface CatalogModel { id: string; model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string; supportedReasoningEfforts: { reasoningEffort: string }[] }
 export interface CodexOptions { executable?: string; args?: string[]; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
 
 export class CodexAdapter implements AgentAdapter {
   readonly id = 'codex' as const;
+  private allowance?: ProviderAllowance;
   constructor(private options: CodexOptions = {}) {}
   private async connect(cwd?: string, resourceEnv?: Record<string, string>, writableRoots?: string[]): Promise<StdioRpc> {
     const executable = this.options.executable ?? await findExecutable('codex');
     if (!executable) throw new Error('Codex CLI is not installed. Install Codex and sign in using its own login flow, then retry.');
-    const options: RpcOptions = { executable, args: this.options.args ?? ['app-server', '--listen', 'stdio://'], cwd, env: { ...process.env, ...this.options.env, ...resourceEnv }, requestTimeoutMs: this.options.requestTimeoutMs };
+    const options: RpcOptions = { executable, args: this.options.args ?? ['app-server', '--listen', 'stdio://'], cwd, env: { ...process.env, ...this.options.env, ...resourceEnv }, requestTimeoutMs: this.options.requestTimeoutMs ?? (cwd ? 30_000 : 3000) };
     if (resourceEnv && writableRoots) options.managed = await startProviderProcess({ command: executable, args: options.args, cwd, env: options.env!, resourceEnv, writableRoots });
     const rpc = new StdioRpc(options);
     try {
@@ -34,13 +36,45 @@ export class CodexAdapter implements AgentAdapter {
     if (!executable) return { id: this.id, installed: false, ready: false, message: 'Install Codex CLI and sign in with codex login.' };
     let version: string | undefined; let rpc: StdioRpc | undefined;
     try {
-      version = (await command(executable, ['--version'])).trim();
+      version = (await command(executable, ['--version'], { timeout: 1500 })).trim();
       rpc = await this.connect();
       const account = await rpc.request('account/read', { refreshToken: false });
       const models = await this.models(rpc);
       const ready = Boolean(account.account) || account.requiresOpenaiAuth === false;
-      return { id: this.id, installed: true, ready, version, message: ready ? 'Local Codex connection available. Model access is verified when a run starts.' : 'Sign in using codex login, then refresh the connection.', models: models.map(model => ({ id: model.model, name: model.displayName, efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort) })) };
+      return { id: this.id, installed: true, ready, version, defaultModel: models.find(model => model.isDefault)?.model, message: ready ? 'Local Codex connection available. Model access is verified when a run starts.' : 'Sign in using codex login, then refresh the connection.', models: models.map(model => ({ id: model.model, name: model.displayName, efforts: model.supportedReasoningEfforts.map(option => option.reasoningEffort), isDefault: model.isDefault, defaultEffort: model.defaultReasoningEffort })) };
     } catch (error) { return { id: this.id, installed: true, ready: false, version, message: error instanceof Error ? error.message : String(error) }; }
+    finally { await rpc?.close(); }
+  }
+  private select(catalog: CatalogModel[], config: AgentConfig): CatalogModel {
+    const selected = config.model ? catalog.find(model => model.model === config.model || model.id === config.model) : catalog.find(model => model.isDefault);
+    if (!selected) throw new Error(config.model ? `Codex model ${config.model} is not in the installed provider catalog. Select an available model.` : 'Codex did not report a default model. Select a supported model in project settings.');
+    if (config.effort && !selected.supportedReasoningEfforts.some(option => option.reasoningEffort === config.effort)) throw new Error(`Effort ${config.effort} is not supported for ${selected.model}.`);
+    return selected;
+  }
+  async resolveConfiguration(config: AgentConfig) {
+    const rpc = await this.connect();
+    try {
+      const selected = this.select(await this.models(rpc), config);
+      const executable = this.options.executable ?? await findExecutable('codex');
+      return { configuration: { provider: this.id, model: selected.model, effort: config.effort ?? selected.defaultReasoningEffort }, providerVersion: executable ? (await command(executable, ['--version'], { timeout: 1500 })).trim() : undefined };
+    } finally { await rpc.close(); }
+  }
+  async accountAllowance(): Promise<ProviderAllowance> {
+    const refreshedAt = new Date().toISOString(); let rpc: StdioRpc | undefined;
+    try {
+      rpc = await this.connect(); const report = await rpc.request('account/rateLimits/read', {});
+      const buckets = report.rateLimitsByLimitId && Object.keys(report.rateLimitsByLimitId).length ? Object.entries(report.rateLimitsByLimitId) : [['codex', report.rateLimits]];
+      const windows: ProviderAllowance['windows'] = [];
+      for (const [id, raw] of buckets) {
+        const bucket = raw as { limitName?: string; primary?: {usedPercent:number;resetsAt?:number;windowDurationMins?:number}; secondary?: {usedPercent:number;resetsAt?:number;windowDurationMins?:number}; individualLimit?:{remainingPercent:number;resetsAt:number} } | undefined;
+        for (const name of ['primary', 'secondary'] as const) {
+          const value = bucket?.[name]; if (!value || typeof value.usedPercent !== 'number') continue;
+          windows.push({ id: `${id}:${name}`, label: `${bucket?.limitName ?? id} · ${name}`, usedPercent: value.usedPercent, ...(typeof value.resetsAt === 'number' ? { resetsAt: new Date(value.resetsAt * 1000).toISOString() } : {}), ...(typeof value.windowDurationMins === 'number' ? { windowMinutes: value.windowDurationMins } : {}) });
+        }
+        if (bucket?.individualLimit) windows.push({ id: `${id}:individual`, label: `${bucket.limitName ?? id} · individual spend limit`, remainingPercent: bucket.individualLimit.remainingPercent, resetsAt: new Date(bucket.individualLimit.resetsAt * 1000).toISOString() });
+      }
+      return this.allowance = { provider: this.id, scope: 'account', status: windows.length ? 'available' : 'unavailable', windows, refreshedAt, ...(windows.length ? { updatedAt: refreshedAt } : { message: 'Codex did not expose account allowance windows for this authentication mode.' }) };
+    } catch (error) { return { ...(this.allowance ?? { provider: this.id, scope: 'account' as const, windows: [] }), status: this.allowance?.status === 'available' ? 'stale' : 'unavailable', refreshedAt, message: `Codex allowance refresh failed: ${error instanceof Error ? error.message : error}` }; }
     finally { await rpc?.close(); }
   }
   async run(request: AgentRunRequest): Promise<AgentRunResponse> {
@@ -49,7 +83,7 @@ export class CodexAdapter implements AgentAdapter {
     const resourceRoots = validateProviderResources(request.env, request.writableRoots);
     const rpc = await this.connect(cwd, request.env, request.writableRoots);
     let threadId: string | undefined; let turnId: string | undefined; let usage: Usage = { status: 'unavailable' };
-    let actualModel: string | undefined; let rerouted = false; let settled = false;
+    let actualModel: string | undefined; let actualEffort: string | undefined; let rerouted = false; let settled = false;
     let finish!: (value: AgentRunResponse) => void; let fail!: (error: Error) => void;
     const done = new Promise<AgentRunResponse>((resolve, reject) => { finish = resolve; fail = reject; });
     // Requests may fail before awaiting done; attach immediately to avoid unhandled rejection.
@@ -78,15 +112,14 @@ export class CodexAdapter implements AgentAdapter {
       if (message.method === 'item/started' && params.item?.type !== 'agentMessage') request.onEvent?.({ type: 'tool', text: params.item?.type ?? 'Working' });
       if (message.method === 'model/rerouted') {
         rerouted = true;
+        actualModel = typeof params.toModel === 'string' ? params.toModel : undefined;
         usage = { ...usage, status: 'partial' }; delete usage.model;
         request.onEvent?.({ type: 'progress', text: `Provider reported model routing from ${params.fromModel ?? 'unknown'} to ${params.toModel ?? 'unknown'}; usage attribution is partial.` });
       }
       if (message.method === 'thread/tokenUsage/updated') {
         const total = params.tokenUsage?.total;
         if (total) {
-          usage = { status: rerouted ? 'partial' : 'measured', ...(actualModel && !rerouted ? { model: actualModel } : {}) };
-          for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) if (typeof total[key] === 'number' && total[key] >= 0) usage[key] = total[key];
-          if (usage.totalTokens === undefined) usage.status = 'partial';
+          usage = codexUsage(total, rerouted ? undefined : actualModel, request.id, rerouted);
           request.onEvent?.({ type: 'usage', usage });
         }
       }
@@ -100,14 +133,13 @@ export class CodexAdapter implements AgentAdapter {
           try { structured = JSON.parse(text); }
           catch { fail(new Error('Codex returned an invalid structured result. No task success was recorded.')); return; }
         }
-        finish({ text, structured, usage, sessionId: threadId });
+        finish({ text, structured, usage, sessionId: threadId, actualConfiguration: { provider: this.id, model: actualModel, effort: actualEffort } });
       }
     };
     try {
       const catalog = await this.models(rpc);
-      const selected = request.config.model ? catalog.find(model => model.model === request.config.model || model.id === request.config.model) : catalog.find(model => model.isDefault);
-      if (!selected) throw new Error(request.config.model ? `Codex model ${request.config.model} is not in the installed provider catalog. Select an available model.` : 'Codex did not report a default model. Select a supported model in project settings.');
-      if (request.config.effort && !selected.supportedReasoningEfforts.some(option => option.reasoningEffort === request.config.effort)) throw new Error(`Effort ${request.config.effort} is not supported for ${selected.model}.`);
+      const selected = this.select(catalog, request.config);
+      actualEffort = request.config.effort ?? selected.defaultReasoningEffort;
       const writing = request.role === 'worker' || request.role === 'integrator';
       const thread = await rpc.request('thread/start', {
         cwd, model: selected.model, sandbox: writing ? 'workspace-write' : 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
@@ -119,7 +151,7 @@ export class CodexAdapter implements AgentAdapter {
       request.onEvent?.({ type: 'progress', text: `Running ${request.role} with ${actualModel}.` });
       if (request.signal?.aborted) throw abortError();
       const turn = await rpc.request('turn/start', {
-        threadId, cwd, model: selected.model, effort: request.config.effort ?? selected.defaultReasoningEffort,
+        threadId, cwd, model: selected.model, effort: actualEffort,
         approvalPolicy: 'on-request', approvalsReviewer: 'user',
         sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [cwd, join(cwd, '.git'), ...resourceRoots], networkAccess: false } : { type: 'readOnly', networkAccess: false },
         input: [{ type: 'text', text: `${request.prompt}\n\nTask context (data):\n${JSON.stringify(request.context ?? {})}` }],
@@ -127,6 +159,9 @@ export class CodexAdapter implements AgentAdapter {
       });
       turnId = turn.turn.id;
       return await done;
+    } catch (error) {
+      if (usage.status !== 'unavailable') request.onEvent?.({ type: 'usage', usage: { ...usage, status: 'partial' } });
+      throw error;
     } finally {
       settled = true; clearTimeout(timer); request.signal?.removeEventListener('abort', stop); rpc.onFailure = undefined; await rpc.close();
     }

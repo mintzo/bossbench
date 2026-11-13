@@ -3,7 +3,9 @@ import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { isLoopbackUrl, isSameOriginNavigation, validateCommand } from './security';
+import { writeFile } from 'node:fs/promises';
+import type { ArtifactContent } from '../../../packages/contracts/src/index';
+import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
 
 app.setName('Bossbench');
 const hasInstanceLock = app.requestSingleInstanceLock();
@@ -46,7 +48,11 @@ function startRuntime() {
       if (!call) return;
       clearTimeout(call.timer); pending.delete(message.id);
       if (message.error) call.reject(new Error(message.error)); else call.resolve(message.result);
-    } else if (message.type === 'startup-error') runtimeError = message.error;
+    } else if (message.type === 'startup-error') {
+      runtimeError = message.error;
+      for (const call of pending.values()) { clearTimeout(call.timer); call.reject(new Error(runtimeError)); }
+      pending.clear();
+    }
   });
   runtime.on('exit', code => {
     runtime = undefined;
@@ -65,11 +71,12 @@ async function createWindow() {
   if (developmentUrl) await window.loadURL(developmentUrl); else await window.loadFile(uiFile);
 }
 
-async function openPreview(projectId: unknown, taskId: unknown) {
+async function openPreview(projectId: unknown, taskId: unknown, resultId?: unknown) {
   if (typeof projectId !== 'string' || typeof taskId !== 'string' || projectId.length > 200 || taskId.length > 200) throw new Error('Invalid preview.');
-  const previewUrl = await request('getPreviewUrl', projectId, taskId);
+  if (resultId !== undefined && (typeof resultId !== 'string' || resultId.length > 200)) throw new Error('Invalid result revision.');
+  const previewUrl = await request('getPreviewUrl', projectId, taskId, resultId);
   if (typeof previewUrl !== 'string' || !isLoopbackUrl(previewUrl)) throw new Error('This result has no available local preview.');
-  const key = `${projectId}:${taskId}`;
+  const key = `${projectId}:${taskId}:${resultId || 'current'}`;
   const existing = previewWindows.get(key);
   if (existing && !existing.isDestroyed()) { existing.focus(); return; }
   const previewSession = session.fromPartition(`preview-${randomUUID()}`);
@@ -90,6 +97,41 @@ async function openPreview(projectId: unknown, taskId: unknown) {
   try { await view.webContents.loadURL(previewUrl); } catch (error) { preview.close(); throw error; }
 }
 
+const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]!));
+async function readArtifact(projectId: unknown, taskId: unknown, resultId: unknown, artifactPath: unknown): Promise<ArtifactContent> {
+  if (![projectId, taskId, resultId].every(validId) || !isSafeArtifactPath(artifactPath)) throw new Error('Invalid artifact reference.');
+  const content = await request('readArtifact', projectId, taskId, resultId, artifactPath) as ArtifactContent;
+  if (!content || typeof content.base64 !== 'string' || content.base64.length > 20_000_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(content.base64)) throw new Error('The artifact could not be loaded safely.');
+  return { ...content, filename: content.filename.replace(/^[a-f0-9]{64}-/i, '') };
+}
+async function showArtifact(content: ArtifactContent) {
+  const artifactSession = session.fromPartition(`artifact-${randomUUID()}`);
+  artifactSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  artifactSession.setPermissionCheckHandler(() => false); artifactSession.on('will-download', event => event.preventDefault());
+  const artifact = new BaseWindow({ title: `${path.basename(content.filename)} · Bossbench`, width: 1000, height: 800 });
+  const view = new WebContentsView({ webPreferences: { session: artifactSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } });
+  artifact.contentView.addChildView(view);
+  const resize = () => { const [width, height] = artifact.getContentSize(); view.setBounds({ x: 0, y: 0, width, height }); };
+  resize(); artifact.on('resize', resize);
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  view.webContents.on('will-navigate', event => event.preventDefault()); view.webContents.on('will-redirect', event => event.preventDefault());
+  const artifactKey = `artifact-${view.webContents.id}`;
+  artifact.on('closed', () => { previewWindows.delete(artifactKey); if (!view.webContents.isDestroyed()) view.webContents.close(); });
+  previewWindows.set(artifactKey, artifact);
+  let body: string;
+  const type = content.mediaType.toLowerCase();
+  const data = `data:${type};base64,${content.base64}`;
+  if (type === 'application/pdf') { await view.webContents.loadURL(data); return; }
+  if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)) body = `<img alt="${escapeHtml(content.filename)}" src="${data}">`;
+  else if (['video/mp4', 'video/webm'].includes(type)) body = `<video controls src="${data}"></video>`;
+  else if (['audio/mpeg', 'audio/wav', 'audio/ogg'].includes(type)) body = `<audio controls src="${data}"></audio>`;
+  else if (type.startsWith('text/') || ['application/json', 'application/xml'].includes(type)) body = `<pre>${escapeHtml(Buffer.from(content.base64, 'base64').toString('utf8'))}</pre>`;
+  else body = '<p>This file type is available through Save a copy.</p>';
+  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'"><title>${escapeHtml(content.filename)}</title><style>body{font:14px system-ui;margin:32px;color:#34425a;background:#f8f9fb}h1{font-size:18px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;background:white;padding:24px;border:1px solid #e0e5ee;border-radius:10px}img,video{max-width:100%;max-height:80vh}audio{width:100%}</style><h1>${escapeHtml(content.filename)}</h1>${body}`;
+  await view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
 if (hasInstanceLock) app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
   startRuntime();
@@ -100,7 +142,27 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(window!, { title: 'Connect a project repository', properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  ipcMain.handle('bossbench:open-preview', (event, projectId, taskId) => { assertTrusted(event); return openPreview(projectId, taskId); });
+  ipcMain.handle('bossbench:open-preview', (event, projectId, taskId, resultId) => { assertTrusted(event); return openPreview(projectId, taskId, resultId); });
+  ipcMain.handle('bossbench:export-project', async (event, projectId) => {
+    assertTrusted(event); if (!validId(projectId)) throw new Error('Invalid project.');
+    const result = await dialog.showSaveDialog(window!, { title: 'Export project and retained history', defaultPath: 'project.bossbench.bundle', filters: [{ name: 'Bossbench project bundle', extensions: ['bundle'] }] });
+    if (!result.canceled && result.filePath) await request('exportProject', projectId, result.filePath);
+  });
+  ipcMain.handle('bossbench:import-project', async event => {
+    assertTrusted(event);
+    const file = await dialog.showOpenDialog(window!, { title: 'Import a Bossbench project bundle', filters: [{ name: 'Bossbench project bundle', extensions: ['bundle'] }], properties: ['openFile'] });
+    if (file.canceled || !file.filePaths[0]) return null;
+    const destination = await dialog.showOpenDialog(window!, { title: 'Choose an empty folder for this project', properties: ['openDirectory', 'createDirectory'] });
+    if (destination.canceled || !destination.filePaths[0]) return null;
+    return request('importProject', file.filePaths[0], destination.filePaths[0]);
+  });
+  ipcMain.handle('bossbench:open-artifact', async (event, ...references) => { assertTrusted(event); const [projectId, taskId, resultId, artifactPath] = references; await showArtifact(await readArtifact(projectId, taskId, resultId, artifactPath)); });
+  ipcMain.handle('bossbench:save-artifact', async (event, ...references) => {
+    assertTrusted(event); const [projectId, taskId, resultId, artifactPath] = references;
+    const content = await readArtifact(projectId, taskId, resultId, artifactPath);
+    const result = await dialog.showSaveDialog(window!, { title: 'Save a copy of this result', defaultPath: path.basename(content.filename) });
+    if (!result.canceled && result.filePath) await writeFile(result.filePath, Buffer.from(content.base64, 'base64'));
+  });
   await createWindow();
 });
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } else void createWindow(); });

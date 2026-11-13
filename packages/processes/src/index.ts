@@ -32,7 +32,7 @@ export function validateProviderResources(env?: Record<string, string>, roots?: 
   return [...entry.lease.writableRoots];
 }
 
-export async function startProviderProcess(options: { command: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv; resourceEnv: Record<string, string>; writableRoots: string[] }): Promise<ManagedProviderProcess> {
+export async function startProviderProcess(options: { command: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv; resourceEnv: Record<string, string>; writableRoots: string[]; preserveNativeCache?: boolean }): Promise<ManagedProviderProcess> {
   validateProviderResources(options.resourceEnv, options.writableRoots);
   const entry = registry.get(options.resourceEnv.BOSSBENCH_RUN_ID)!;
   return entry.manager.providerProcess(entry.lease, options);
@@ -107,14 +107,16 @@ export class ProcessResources {
     const snapshot = structuredClone(owned.record);
     owned.write = owned.write.catch(() => undefined).then(() => this.writeRecord(snapshot)); return owned.write;
   }
-  private async start(lease: ResourceLease, command: CommandSpec, cwd: string, kind: ProcessRecord['kind'], details: { key?: string; port?: number; env?: NodeJS.ProcessEnv } = {}): Promise<Owned> {
+  private async start(lease: ResourceLease, command: CommandSpec, cwd: string, kind: ProcessRecord['kind'], details: { key?: string; port?: number; env?: NodeJS.ProcessEnv; nativeCache?: NodeJS.ProcessEnv } = {}): Promise<Owned> {
     if (this.closed) throw new Error('Process resources are shutting down.'); this.assertLease(lease);
     const record: ProcessRecord = { schemaVersion: 1, id: randomUUID(), leaseId: lease.id, ...this.identities.get(lease.id), managerId: this.managerId, launchToken: randomUUID(), kind, key: details.key, port: details.port, cwd: resolve(cwd), command: command.command, startedAt: new Date().toISOString(), parentPid: process.pid, state: 'starting' };
     // Persist launch intent before creating the child, including the unknown-PID crash window.
     await this.writeRecord(record);
     if (this.closed || this.releasing.has(lease.id) || !this.leases.has(lease.id)) { record.state = 'failed'; record.message = 'Shutdown or resource release prevented process launch.'; await this.writeRecord(record); throw new Error(record.message); }
     const isNode = command.command === 'node';
-    const child = spawn(isNode ? process.execPath : command.command, command.args, { cwd, env: { ...process.env, ...details.env, ...lease.env, BOSSBENCH_LAUNCH_TOKEN: record.launchToken, ...(isNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    // Provider transports supply their complete environment; re-merging the host
+    // would resurrect credentials/backends they intentionally removed.
+    const child = spawn(isNode ? process.execPath : command.command, command.args, { cwd, env: { ...(kind === 'provider' ? {} : process.env), ...details.env, ...lease.env, ...details.nativeCache, BOSSBENCH_LAUNCH_TOKEN: record.launchToken, ...(isNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     let closed!: () => void;
     const owned: Owned = { record, child, closed: new Promise(accept => { closed = accept; }), write: Promise.resolve() };
     this.owned.set(record.id, owned);
@@ -153,8 +155,9 @@ export class ProcessResources {
       await this.save(owned); this.owned.delete(owned.record.id);
     })(); return owned.stopPromise;
   }
-  async providerProcess(lease: ResourceLease, options: { command: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv }): Promise<ManagedProviderProcess> {
-    const owned = await this.start(lease, { command: options.command, args: options.args }, options.cwd ?? lease.root, 'provider', { env: options.env });
+  async providerProcess(lease: ResourceLease, options: { command: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv; preserveNativeCache?: boolean }): Promise<ManagedProviderProcess> {
+    const nativeCache = options.preserveNativeCache ? Object.fromEntries(['TMPDIR','TMP','TEMP','XDG_CACHE_HOME'].map(key => [key, options.env[key]])) : undefined;
+    const owned = await this.start(lease, { command: options.command, args: options.args }, options.cwd ?? lease.root, 'provider', { env: options.env, nativeCache });
     return { child: owned.child, stop: () => this.stop(owned) };
   }
   async run(options: RunOptions): Promise<string> {

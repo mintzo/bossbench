@@ -14,9 +14,16 @@
     "smoke:real": "node --import tsx scripts/real-smoke.ts",
     "demo:m2": "node --import tsx scripts/m2-demo.ts",
     "smoke:m2-real": "node --import tsx scripts/m2-real-smoke.ts",
-    "smoke:m2-ui": "node --import tsx scripts/m2-ui-smoke.ts"
+    "smoke:m2-ui": "node --import tsx scripts/m2-ui-smoke.ts",
+    "demo:milestones": "node --import tsx scripts/milestones-demo.ts",
+    "smoke:feature-real": "node --import tsx scripts/real-feature-smoke.ts",
+    "smoke:claude-real": "node --import tsx packages/providers/test/real-claude-runtime.ts",
+    "smoke:claude-permissions": "node --import tsx packages/providers/test/native-claude-permissions.ts",
+    "smoke:m3-ui": "node --import tsx scripts/m3-ui-smoke.ts",
+    "smoke:m5-ui": "node --import tsx scripts/m5-ui-smoke.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.325",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "4.6.7"

@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { AppCommand, Task } from '../packages/contracts/src/index.js';
+import { BossbenchRuntime } from '../packages/runtime/src/index.js';
+import { FakeAdapter } from '../packages/providers/src/index.js';
+import { git } from '../packages/git/src/index.js';
+
+const root=await mkdtemp('/private/tmp/bossbench-milestones-');const dataDirectory=join(root,'original-installation');
+let runtime=new BossbenchRuntime({dataDirectory,adapters:[new FakeAdapter()]});
+let last='';const observe=()=>runtime.subscribe(snapshot=>{const text=snapshot.projects[0]?.tasks.map(task=>`${task.title}: ${task.stage}/${task.execution}`).join('\n')??'';if(text&&text!==last){console.log(text);last=text;}});observe();
+const send=(command:Record<string,unknown>)=>runtime.command({...command,commandId:randomUUID()} as AppCommand);
+let projectId='';
+const current=async(taskId:string):Promise<Task>=>(await runtime.snapshot()).projects.find(project=>project.id===projectId)!.tasks.find(task=>task.id===taskId)!;
+const evidence=async(task:Task)=>{
+  const artifact=task.result!.artifacts[0]!;assert(artifact,'Result must retain an artifact');
+  return JSON.parse(Buffer.from((await runtime.readArtifact(projectId,task.id,task.result!.id,artifact.path)).base64,'base64').toString('utf8')) as Record<string,string>;
+};
+try{
+  await runtime.initialize();let project=(await send({type:'createSample',provider:'fake'})).projects[0]!;projectId=project.id;
+  const capture="const fs=require('node:fs'); const files={}; for(const name of ['alpha.txt','beta.txt','combined.txt'])if(fs.existsSync(name))files[name]=fs.readFileSync(name,'utf8'); fs.writeFileSync('evidence.json',JSON.stringify(files,null,2));";
+  await send({type:'updateRecipe',projectId,recipe:{check:[{command:'node',args:['verify.mjs']}],preview:{command:'node',args:['server.mjs']},capture:[{command:'node',args:['-e',capture]}],artifacts:['evidence.json'],inspection:'Read the retained evidence to inspect the exact combined file contents.'}});
+  const created=await send({type:'createTask',projectId,description:'Delegated demo: prepare alpha, beta, and their combined output.',start:true});const parentId=created.projects[0]!.tasks[0]!.id;
+  await runtime.waitForIdle();let parent=await current(parentId);assert.equal(parent.stage,'results',parent.intervention?.prompt ?? 'The combined outcome did not reach the expected state.');assert.equal(parent.childTaskIds?.length,3);assert.equal(parent.result?.kind,'combined');
+  const children=await Promise.all(parent.childTaskIds!.map(current));const alpha=children.find(task=>task.description==='Parallel demo: alpha')!,beta=children.find(task=>task.description==='Parallel demo: beta')!,combined=children.find(task=>task.description==='Parallel demo: combined')!;
+  assert.equal(await git(project.repositoryPath,['rev-list','--count','main']),'1');
+  const firstParentResult=parent.result!.id;
+  await send({type:'requestChanges',projectId,taskId:alpha.id,feedback:'Prepare a fresh verified alpha result with the same exact format, and explain its limitations.'});await runtime.waitForIdle();
+  parent=await current(parentId);assert.equal(parent.stage,'results',parent.intervention?.prompt ?? 'The combined outcome did not reach the expected state.');assert.notEqual(parent.result!.id,firstParentResult);
+  assert.notEqual((await current(alpha.id)).result!.id,alpha.result!.id);assert.notEqual((await current(combined.id)).result!.id,combined.result!.id);assert.equal((await current(beta.id)).result!.id,beta.result!.id);
+  assert(parent.resultHistory?.some(result=>result.id===firstParentResult));assert.equal((await evidence(parent))['combined.txt'],'Alpha result\nBeta result\n');
+  await send({type:'approve',projectId,taskId:parentId,resultId:parent.result!.id});assert.equal(await git(project.repositoryPath,['rev-list','--count','main']),'1');
+  await send({type:'complete',projectId,taskId:parentId,resultId:parent.result!.id});await runtime.waitForIdle();parent=await current(parentId);assert.equal(parent.stage,'complete',parent.intervention?.prompt ?? 'The combined outcome did not reach the expected state.');
+  for(const id of parent.childTaskIds!)assert.equal((await current(id)).stage,'complete');assert.equal(await git(project.repositoryPath,['rev-list','--count','main']),'2');
+  const snapshot=await send({type:'createTask',projectId,description:'Prepare a nonvisual written report.',start:true});const reportId=snapshot.projects[0]!.tasks.at(-1)!.id;await runtime.waitForIdle();let report=await current(reportId);const firstReport=report.result!.id;
+  await send({type:'requestChanges',projectId,taskId:reportId,feedback:'Explain the sample limitations more clearly.'});await runtime.waitForIdle();report=await current(reportId);assert.notEqual(report.result!.id,firstReport);
+  await assert.rejects(send({type:'complete',projectId,taskId:reportId,resultId:firstReport}),/current stable/);
+  await send({type:'complete',projectId,taskId:reportId,resultId:report.result!.id});await runtime.waitForIdle();assert.equal((await current(reportId)).stage,'complete');
+  await send({type:'archiveTask',projectId,taskId:parentId});project=(await runtime.snapshot()).projects[0]!;assert.equal(project.archives?.length,4);assert(project.archivedRuns?.length);assert.equal(project.tasks.length,1);
+  const bundle=join(root,'project.bossbench.bundle');await runtime.exportProject(projectId,bundle);await runtime.shutdown();await rm(dataDirectory,{recursive:true,force:true});
+  runtime=new BossbenchRuntime({dataDirectory:join(root,'fresh-installation'),adapters:[new FakeAdapter()]});observe();await runtime.initialize();await runtime.importProject(bundle,join(root,'restored-project'));
+  project=(await runtime.snapshot()).projects[0]!;projectId=project.id;assert.equal(project.archives?.length,4);await send({type:'restoreTask',projectId,taskId:parentId});
+  parent=await current(parentId);assert.equal(parent.stage,'complete');assert.equal((await evidence(parent))['combined.txt'],'Alpha result\nBeta result\n');
+  assert.equal(await readFile(join(project.repositoryPath,'combined.txt'),'utf8'),'Alpha result\nBeta result\n');
+  const preview=await runtime.getPreviewUrl(projectId,parentId,parent.result!.id);assert((await fetch(preview)).ok);
+  await runtime.shutdown();runtime=new BossbenchRuntime({dataDirectory:join(root,'fresh-installation'),adapters:[new FakeAdapter()]});await runtime.initialize();const restored=await runtime.snapshot();assert(restored.projects[0]!.tasks.every(task=>task.stage==='complete'));
+  const checks=['Boss creates three delegated tickets','Internal dependent result built before any publication','Combined evidence contains exact inputs and output','Feedback regenerates downstream evidence and invalidates old acceptance','One accepted combined integration applies whole family','Written feedback retains revisions and rejects stale acceptance','Archive commits deletion and retains usage/artifacts','Bundle restores after original repository and local data deletion','Restored artifacts pass integrity checks','Recorded preview reopens and all completions survive restart'];
+  await mkdir('.bossbench-local',{recursive:true});const file=resolve('.bossbench-local/milestones-workflow.json');await writeFile(file,JSON.stringify({status:'passed',root,bundle,repository:project.repositoryPath,checks,tasks:restored.projects[0]!.tasks},null,2));console.log(`PASS: remaining milestone workflow\nReport: ${file}`);
+}finally{await runtime.shutdown();}

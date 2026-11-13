@@ -30,6 +30,12 @@ export class FairScheduler {
   enqueue(job: ScheduledJob): void { this.pending.set(job.key, { ...job, resources: [...new Set(job.resources)].sort() }); }
   /** Unknown previous processes retain capacity and resource ownership until reconciled. */
   hold(job: ScheduledJob): void { this.active.set(job.key, { ...job, resources: [...job.resources] }); }
+  changeProvider(key: string, provider: ProviderId): void {
+    const current=this.active.get(key);if(!current || current.provider===provider)return;
+    const limit=this.limits.providerLimits[provider];
+    if(limit!==undefined && [...this.active.values()].filter(job=>job.key!==key && job.provider===provider).length>=limit) throw new Error('The newly selected provider has no available slot. Retry after its current work settles.');
+    this.active.set(key,{...current,provider});
+  }
   remove(key: string): void { this.pending.delete(key); }
   finish(key: string): void { this.active.delete(key); }
   isActive(key: string): boolean { return this.active.has(key); }

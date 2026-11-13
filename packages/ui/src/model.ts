@@ -22,7 +22,7 @@ export function canComplete(task: Task): boolean {
   return task.stage === 'results' && task.evidence === 'ready' && !!task.result &&
     !['running', 'queued'].includes(task.execution) && !['queued', 'preparing', 'applying', 'applied'].includes(task.integration);
 }
-export function needsAnswer(task: Task): boolean { return !!task.intervention; }
+export function needsAnswer(task: Task): boolean { return task.intervention?.kind === 'question' || task.intervention?.kind === 'permission'; }
 export function needsRecovery(task: Task): boolean {
   return ['failed', 'interrupted', 'blocked'].includes(task.execution) || task.integration === 'failed';
 }
@@ -30,7 +30,8 @@ export function isWaiting(task: Task): boolean {
   return task.execution === 'queued' || task.execution === 'waiting';
 }
 export function taskStatus(task: Task): string {
-  if (task.intervention?.kind === 'question' || task.intervention?.kind === 'permission') return 'Needs your answer';
+  if (task.intervention?.kind === 'permission') return 'Permission needed';
+  if (task.intervention?.kind === 'question') return 'Needs your answer';
   if (needsRecovery(task) || task.intervention?.kind === 'recovery') return 'Needs attention';
   if (task.execution === 'waiting') return 'Waiting';
   if (task.execution === 'queued') return 'Queued';

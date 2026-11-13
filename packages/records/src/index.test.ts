@@ -15,7 +15,7 @@ describe('RecordsStore portable milestones', () => {
     await writeFile(path.join(repo, 'app.txt'), 'Application\n'); await git(repo, ['add', 'app.txt']);
     await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-m', 'Initial']);
     store = new RecordsStore(repo, path.join(directory, 'local'));
-    record = { schemaVersion: 1, id: 'project_1', name: 'Sample', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [], revision: 1, commandIds: [], createdAt: new Date().toISOString() };
+    record = { schemaVersion: 2, id: 'project_1', name: 'Sample', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [], revision: 1, commandIds: [], createdAt: new Date().toISOString() };
   });
   afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
   function task(): Task {

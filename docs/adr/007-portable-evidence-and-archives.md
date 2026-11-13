@@ -1,0 +1,23 @@
+# ADR 007: Portable evidence, archives, and project bundles
+
+Date: 13 November 2026. Status: implemented.
+
+Schema version 2 keeps canonical task and project JSON on `bossbench/state`, with readable briefs, plans, results, and one immutable manifest per result revision. Version 1 records remain readable and migrate on their next write. Existing execution settings become explicit overrides during migration so opening an older project cannot silently change its chosen provider or model. Unknown future versions are rejected.
+
+Result IDs identify immutable content. Feedback creates a new result and retains the previous manifest, user feedback, acceptance, runs, and integration lineage. Live preview URLs and process state do not define result identity. The metadata writer rejects silent history deletion, altered result content under the same ID, conflicting duplicate revisions, and generic task removal.
+
+Configured evidence paths are relative ordinary files in the assigned workspace. Capture commands may produce untracked evidence, but cannot change the verified tracked source or its commit. Files are limited to 10 MiB each and 50 MiB of distinct retained content per task across revisions. Oversized evidence produces a visible retry condition; existing bytes remain retained. Symlinks, traversal, Git metadata, missing files, and inconsistent hashes are rejected.
+
+Evidence bytes become Git blobs and are added to the same state-branch commit as the result manifest. Each artifact records its portable path, SHA-256 hash, byte size, media type, and Git object ID. Opening or saving an artifact rechecks size and hash. A hash without retained bytes is never advertised as durable evidence. The desktop treats HTML and scripts as text, and displays supported media in an isolated surface with no application bridge.
+
+Archival first revokes dispatch and waits for owned processes to settle. Unknown ownership blocks deletion. The writer secures a restore commit and pins retained code revisions, then atomically commits deletion of the task's active folder and a small `.boss/archive/TASK-ID.json` marker. An outcome and its delegated ticket family archive together. A failure before deletion leaves active records; a failure after publication is reconciled from the authoritative state branch. Archived records retain result history, settings, usage, source revisions, and evidence. Archival does not erase Git history.
+
+Restoration reads the retained commit, restores the family and artifacts, and removes the active archive marker. Complete results remain Complete; interrupted work requires explicit retry. Completed archived prerequisites still satisfy dependency checks when their applied commits remain ancestors of primary. Project usage includes archived runs and reports a partial state if an archive cannot be read.
+
+A `.bossbench.bundle` is a self-contained Git bundle containing the configured primary branch, state history, and retained Bossbench source/integration/archive refs. It contains committed project files and retained evidence, not local provider credentials, live processes, SQLite indexes, or uncommitted checkout edits. Export verifies retained objects and refuses to replace an existing destination file. Import verifies the bundle and evidence in a staging repository before placing it in an empty destination. It never overwrites an existing project and configures no remote or push.
+
+Reconnect an existing repository to rebuild local indexes from its state branch; use a bundle to move that state and retained refs to another installation. An ordinary clone of primary alone is not an export of the complete Bossbench project. Git's bundle format provides the transferable object and reference container. [Git bundle documentation](https://git-scm.com/docs/git-bundle).
+
+Connecting imported records uses the same recovery checks as startup. Active imported work becomes Interrupted with explicit Retry, retaining its candidate, configuration, evidence, and partial usage; saved product questions remain answerable. A verified candidate already on primary recovers its receipt. An existing local registration can relocate only when its previous repository path is missing; a live duplicate remains protected. SQLite registration commits before the new connection becomes visible.
+
+The storage tests verify exact binary recovery after removing local data, archive deletion and restoration with a dirty checkout untouched, immutable history, version migration, interrupted deletion, rejection of stale resurrection, and import after deleting the original repository and worker workspace.

@@ -106,6 +106,22 @@ describe('RepositoryService real Git workflows', () => {
     expect(await readFile(path.join(repo, 'external.txt'), 'utf8')).toBe('Another accepted ticket\n');
     expect(await readFile(path.join(repo, 'result.txt'), 'utf8')).toBe('Accepted result\n');
   });
+  it('verifies a clean three-way reconciliation when current edits changed patch context', async () => {
+    const original='First\nMiddle one\nMiddle two\nLast\n';
+    await writeFile(path.join(repo,'README.md'),original);await git(repo,['add','README.md']);await git(repo,['-c','commit.gpgSign=false','commit','-m','Prepare context fixture']);base=await service.head(repo);
+    const source=await candidate('README.md',original.replace('First','Accepted first'));
+    await writeFile(path.join(repo,'README.md'),original.replace('Last','External last'));await git(repo,['add','README.md']);await git(repo,['-c','commit.gpgSign=false','commit','-m','External context edit']);const current=await service.head(repo);
+    const integrated=await service.createWorkspace(repo,path.join(directory,'integration'),current);await service.importCandidate(integrated,source.workspace,source.head,'refs/bossbench/source');
+    await writeFile(path.join(integrated,'README.md'),original.replace('First','Accepted first').replace('Last','External last'));await git(integrated,['add','README.md']);await git(integrated,['commit','-m','Worker clean reconciliation']);
+    expect((await service.verifyAcceptedCandidate(integrated,await service.head(integrated),current,base,source.head)).changedPaths).toEqual(['README.md']);expect(await service.changed(integrated)).toBe(false);expect(await service.head(repo)).toBe(current);
+  });
+  it('accepts an unchanged candidate only when the exact accepted change is already committed', async () => {
+    const source=await candidate();
+    await expect(service.verifyAcceptedCandidate(repo,base,base,base,source.head)).rejects.toMatchObject({code:'ACCEPTED_CHANGE_MISMATCH'});
+    await service.publish(repo,'main',base,source.head);
+    expect((await service.verifyAcceptedCandidate(repo,source.head,source.head,base,source.head)).tree).toBe(await git(repo,['rev-parse',`${source.head}^{tree}`]));
+    expect(await git(repo,['rev-list','--count','main'])).toBe('2');
+  });
   it('rejects an integration candidate that includes an unaccepted extra file', async () => {
     const source = await candidate();
     const integrated = await service.createWorkspace(repo, path.join(directory, 'integration'), base);

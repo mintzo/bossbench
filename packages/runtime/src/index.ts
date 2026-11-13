@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import type { AgentAdapter, AgentConfig, AgentRunRequest, AppCommand, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
+import type { AgentAdapter, AgentConfig, AgentRunRequest, AppCommand, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
 import { PLAN_SCHEMA } from '../../contracts/src/index.js';
 import { assertTask, parsePlan, structuredOutput } from '../../domain/src/index.js';
-import { RepositoryService, git as repositoryCommand } from '../../git/src/index.js';
+import { RepositoryError, RepositoryService, git as repositoryCommand } from '../../git/src/index.js';
 import { RecordsStore } from '../../records/src/index.js';
 import { createAdapters } from '../../providers/src/index.js';
 import { createSampleRepository } from './sample.js';
@@ -17,7 +17,7 @@ const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
 const configSchema = z.object({ provider: z.enum(['fake', 'codex', 'claude']), model: z.string().min(1).optional(), effort: z.string().min(1).optional() }).strict();
 const commandSpec = z.object({ command: z.string().min(1), args: z.array(z.string()) }).strict();
-const recipeSchema = z.object({ prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), preview: commandSpec.optional() }).strict();
+const recipeSchema = z.object({ prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), preview: commandSpec.optional(), capture: z.array(commandSpec).optional(), artifacts: z.array(z.string().min(1)).optional(), inspection: z.string().optional() }).strict();
 const common = { commandId: z.string().min(1).max(200) };
 const taskCommand = { ...common, projectId: z.string(), taskId: z.string() };
 const schedulingList = z.array(z.string().trim().min(1).max(200)).max(100).refine(items => new Set(items).size === items.length, 'Entries must be unique.');
@@ -25,22 +25,26 @@ const concurrency = z.number().int().min(1).max(32);
 const providerLimitsSchema = z.object({ fake: concurrency.optional(), codex: concurrency.optional(), claude: concurrency.optional() }).strict();
 const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('connectProject'), ...common, path: z.string().min(1), provider: configSchema.shape.provider, name: z.string().optional(), recipe: recipeSchema.optional() }).strict(),
+  z.object({ type: z.literal('refreshProviders'), ...common }).strict(),
   z.object({ type: z.literal('createSample'), ...common, provider: configSchema.shape.provider }).strict(),
   z.object({ type: z.literal('createTask'), ...common, projectId: z.string(), description: z.string().min(1).max(20000), start: z.boolean(), configuration: configSchema.optional(), dependsOn: schedulingList.optional(), resources: schedulingList.optional() }).strict(),
-  ...(['startTask', 'retryTask', 'cancelTask'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand }).strict()),
+  ...(['startTask', 'retryTask', 'cancelTask', 'prepareCombinedResult', 'archiveTask', 'restoreTask'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand }).strict()),
   z.object({ type: z.literal('answer'), ...taskCommand, interventionId: z.string(), answer: z.string().min(1).max(20000) }).strict(),
   ...(['complete', 'approve'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand, resultId: z.string() }).strict()),
   z.object({ type: z.literal('requestChanges'), ...taskCommand, feedback: z.string().min(1).max(20000) }).strict(),
+  z.object({ type: z.literal('updateTaskConfiguration'), ...taskCommand, configuration: configSchema.optional() }).strict(),
+  z.object({ type: z.literal('updateRecipe'), ...common, projectId: z.string(), recipe: recipeSchema }).strict(),
   z.object({ type: z.literal('updateDefaults'), ...common, projectId: z.string(), configuration: configSchema }).strict(),
   z.object({ type: z.literal('updateTaskScheduling'), ...taskCommand, dependsOn: schedulingList, resources: schedulingList }).strict(),
   z.object({ type: z.literal('updateScheduling'), ...common, projectId: z.string(), projectLimit: concurrency, globalLimit: concurrency, providerLimits: providerLimitsSchema }).strict(),
 ]);
 const RESULT_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'writtenResult'], properties: { summary: { type: 'string' }, writtenResult: { type: 'string' } } };
 const REVIEW_SCHEMA = { type: 'object', additionalProperties: false, required: ['passed', 'summary'], properties: { passed: { type: 'boolean' }, summary: { type: 'string' } } };
-const INTEGRATION_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'commit'], properties: { summary: { type: 'string' }, commit: { type: 'string' } } };
+const INTEGRATION_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'commit', 'status', 'writtenResult', 'question'], properties: { summary: { type: 'string' }, commit: { type: ['string', 'null'] }, status: { type: 'string', enum: ['integrated', 'revised', 'needs-decision'] }, writtenResult: { type: ['string', 'null'] }, question: { anyOf: [{type:'null'}, {type:'object',additionalProperties:false,required:['prompt','choices'],properties:{prompt:{type:'string'},choices:{type:'array',items:{type:'string'}}}}] } } };
+const integrationOutput = z.object({ summary: z.string().min(1), commit: z.string().nullable().optional(), status: z.enum(['integrated', 'revised', 'needs-decision']).optional(), writtenResult: z.string().nullable().optional(), question: z.object({prompt:z.string().min(1),choices:z.array(z.string())}).nullable().optional() });
 interface ProjectContext { path: string; repositoryKey: string; sample: boolean; dirty: boolean; record: ProjectRecord; store: RecordsStore; queue: Promise<void> }
 interface Preview extends ManagedPreview { taskId: string; projectId: string }
-export interface RuntimeOptions { dataDirectory: string; adapters?: AgentAdapter[]; afterPublish?: () => Promise<void> }
+export interface RuntimeOptions { dataDirectory: string; adapters?: AgentAdapter[]; afterPublish?: () => Promise<void>; providerTimeoutMs?: number }
 
 /** The sole task-state writer. Agents receive isolated clones and return proposals/results. */
 export class BossbenchRuntime {
@@ -59,6 +63,8 @@ export class BossbenchRuntime {
   private pumpPromise?: Promise<void>;
   private pumpAgain = false;
   private statuses: ProviderStatus[] = [];
+  private allowances: ProviderAllowance[] = [];
+  private gitReadiness: {ready:boolean;version?:string;message?:string} = {ready:false};
   private db!: DatabaseSync;
   private closed = false;
   private globalQueue: Promise<unknown> = Promise.resolve();
@@ -77,9 +83,7 @@ export class BossbenchRuntime {
       const parsed = z.object({ globalLimit: concurrency, providerLimits: providerLimitsSchema }).parse(JSON.parse(settings.value));
       this.scheduler.configure(parsed);
     }
-    this.statuses = await Promise.all([...this.adapters.values()].map(async adapter => {
-      try { return await adapter.detect(); } catch (error) { return { id: adapter.id, installed: false, ready: false, message: String(error) }; }
-    }));
+    await this.refreshProviders();
     const rows = this.db.prepare('SELECT id,path,sample FROM projects').all() as { id: string; path: string; sample: number }[];
     for (const row of rows) {
       try {
@@ -92,24 +96,7 @@ export class BossbenchRuntime {
         this.projects.set(record.id, ctx);
         this.scheduler.setProjectLimit(record.id, record.scheduling?.concurrency ?? 2);
         let changed = false;
-        for (const task of record.tasks) {
-          if (task.result?.preview) { task.result.preview = { status: 'stopped', message: 'Open result to restart the preview at its recorded revision.' }; changed = true; }
-          if (task.operation && task.operation.status !== 'applied' && task.operation.candidateCommit && await this.git.isApplied(ctx.path, record.primaryBranch, task.operation.candidateCommit)) {
-            task.operation.appliedCommit = task.operation.candidateCommit;
-            if (task.operation.checks.every(check => check.status === 'passed')) {
-              task.operation.status = 'applied'; task.integration = 'applied'; task.stage = 'complete'; task.execution = 'idle'; task.attention = 'none'; delete task.intervention;
-              this.history(task, 'Recovered the verified integration commit already present on the primary branch.');
-            } else this.block(task, 'Changes reached the primary branch, but verification needs recovery.');
-            changed = true;
-          } else if ((task.execution === 'queued' || task.execution === 'waiting') && !task.intervention && (task.stage === 'planning' || task.stage === 'ready' || (task.stage === 'applying' && task.operation?.status === 'queued')) && !task.runs.some(run => run.status === 'running')) {
-            this.enqueue(ctx, task.id, task.stage === 'applying');
-          } else if (task.execution === 'running' || task.execution === 'queued' || task.stage === 'applying') {
-            task.execution = 'interrupted'; task.attention = 'recovery';
-            task.intervention = { id: id('question'), kind: 'recovery', prompt: 'The previous run was interrupted. Retry to recover from its saved result or start a new isolated attempt.', choices: ['Retry'], createdAt: now() };
-            for (const run of task.runs) if (run.status === 'running') { run.status = 'interrupted'; run.finishedAt = now(); }
-            this.history(task, 'Run interrupted by shutdown; no replacement was started automatically.'); changed = true;
-          }
-        }
+        for (const task of record.tasks) changed = await this.reconcileTask(ctx,task,true) || changed;
         if (changed) await this.persist(ctx, 'Reconcile runtime after restart');
       } catch (error) {
         // Keep a broken connection visible rather than silently losing its existence.
@@ -118,16 +105,59 @@ export class BossbenchRuntime {
     }
     await this.pump();
   }
-  async snapshot(): Promise<Snapshot> {
-    return { projects: [...this.projects.values()].map(ctx => ({ ...structuredClone(ctx.record), repositoryPath: ctx.path, dirty: ctx.dirty })), providers: structuredClone(this.statuses), updatedAt: now(), scheduling: this.scheduler.status() };
+  private async reconcileTask(ctx:ProjectContext,task:Task,resumeQueued:boolean):Promise<boolean> {
+    let changed=false;
+    if(task.result && !task.resultHistory?.some(result=>result.id===task.result!.id)){this.rememberResult(task,task.result);changed=true;}
+    if(task.result?.preview){task.result.preview={status:'stopped',message:'Open result to restart the preview at its recorded revision.'};changed=true;}
+    if(task.archiveState==='archiving'){task.archiveState='failed';this.history(task,'Archival was interrupted. Retained records remain available; retry archive explicitly.');changed=true;}
+    if(task.operation && task.operation.status!=='applied' && task.operation.candidateCommit && await this.git.isApplied(ctx.path,ctx.record.primaryBranch,task.operation.candidateCommit)) {
+      task.operation.appliedCommit=task.operation.candidateCommit;
+      if(task.operation.checks.every(check=>check.status==='passed')) {await this.completeReceipt(ctx,task,task.operation.candidateCommit);this.history(task,'Recovered the verified integration commit already present on the primary branch.');}
+      else this.block(task,'Changes reached the primary branch, but verification needs recovery.');
+      return true;
+    }
+    const running=task.runs.some(run=>run.status==='running');
+    if(task.execution==='waiting' && task.intervention?.kind==='question' && !running) return changed;
+    if(resumeQueued && (task.execution==='queued' || task.execution==='waiting') && !task.intervention && (task.stage==='planning' || task.stage==='ready' || (task.stage==='applying' && task.operation?.status==='queued')) && !running) {this.enqueue(ctx,task.id,task.stage==='applying');return changed;}
+    if(running || task.execution==='running' || task.execution==='queued' || (!resumeQueued && task.execution==='waiting') || task.stage==='applying') {
+      task.execution='interrupted';task.attention='recovery';
+      task.intervention={id:id('question'),kind:'recovery',prompt:resumeQueued?'The previous run was interrupted. Retry to recover from its saved result or start a new isolated attempt.':'This project was reconstructed from retained records. Retry explicitly to resume its saved work; no replacement agent was started.',choices:['Retry'],createdAt:now()};
+      for(const run of task.runs) if(run.status==='running'){if(run.usage && run.usage.status!=='unavailable')run.usage.status='partial';run.status='interrupted';run.finishedAt=now();}
+      this.history(task,resumeQueued?'Run interrupted by shutdown; no replacement was started automatically.':'Reconstructed interrupted work without launching a duplicate run.');changed=true;
+    }
+    return changed;
   }
+  async snapshot(): Promise<Snapshot> {
+    const projects=await Promise.all([...this.projects.values()].map(async ctx=>{
+      let archivedUsageError:string|undefined;
+      const archivedRuns=(await Promise.all((ctx.record.archives ?? []).map(async archived=>{try{return (await ctx.store.readArchived(archived.id)).runs;}catch(error){archivedUsageError=`Archived usage is incomplete because retained records could not be read: ${String(error)}`;return [];}}))).flat();
+      return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,archivedRuns,...(archivedUsageError?{archivedUsageError}:{})};
+    }));
+    return {projects,providers:structuredClone(this.statuses),updatedAt:now(),scheduling:this.scheduler.status(),allowances:structuredClone(this.allowances),readiness:{git:{...this.gitReadiness}}};
+  }
+  private async providerDeadline<T>(provider:string,operation:string,pending:Promise<T>):Promise<T> {
+    const timeout=this.options.providerTimeoutMs ?? 10000;
+    let timer:ReturnType<typeof setTimeout>;
+    try { return await Promise.race([pending,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${provider} ${operation} did not respond in time. Other providers remain available; refresh after its connection recovers.`)),timeout);})]); }
+    finally { clearTimeout(timer!); }
+  }
+  private async refreshProviders(): Promise<void> {
+    const [statuses,allowances]=await Promise.all([
+      Promise.all([...this.adapters.values()].map(async adapter => { try { return await this.providerDeadline(adapter.id,'discovery',Promise.resolve().then(()=>adapter.detect())); } catch (error) { return {id:adapter.id,installed:false,ready:false,message:String(error)}; } })),
+      Promise.all([...this.adapters.values()].map(async adapter => { try { return adapter.accountAllowance ? await this.providerDeadline(adapter.id,'allowance refresh',Promise.resolve().then(()=>adapter.accountAllowance!())) : {provider:adapter.id,status:'unavailable' as const,scope:'account' as const,windows:[],refreshedAt:now(),message:'This provider does not expose account allowance.'}; } catch (error) { return {provider:adapter.id,status:'unavailable' as const,scope:'account' as const,windows:[],refreshedAt:now(),message:String(error)}; } }))
+    ]);
+    this.statuses=statuses;this.allowances=allowances;
+    try { this.gitReadiness = {ready:true,version:await repositoryCommand(this.directory,['--version'])}; } catch (error) { this.gitReadiness = {ready:false,message:String(error)}; }
+    this.emit();
+  }
+  private configuration(ctx: ProjectContext, task: Task): AgentConfig { return structuredClone(task.configurationMode === 'inherit' ? ctx.record.defaults : task.configuration); }
   subscribe(listener: (snapshot: Snapshot) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private emit(): void { void this.snapshot().then(snapshot => { for (const listener of this.listeners) listener(snapshot); }); }
   private history(task: Task, message: string): void { task.history.push({ id: id('event'), at: now(), message }); task.updatedAt = now(); task.revision++; }
   private async persist(ctx: ProjectContext, message: string): Promise<void> {
     ctx.record.tasks.forEach(assertTask); ctx.record.revision++;
     const portable = structuredClone(ctx.record);
-    for (const task of portable.tasks) if (task.result?.preview) delete task.result.preview.url;
+    for (const task of portable.tasks) { if (task.result?.preview) delete task.result.preview.url; for (const result of task.resultHistory ?? []) if (result.preview) delete result.preview.url; }
     await ctx.store.save(portable, message); this.emit();
   }
   private async mutate<T>(ctx: ProjectContext, operation: () => Promise<T>): Promise<T> {
@@ -154,6 +184,7 @@ export class BossbenchRuntime {
     if (this.closed) throw new Error('Bossbench is shutting down.');
     const command = commandSchema.parse(input) as AppCommand;
     await this.refreshRecoveryHolds();
+    if (command.type === 'refreshProviders') { await this.refreshProviders(); return this.snapshot(); }
     if (command.type === 'connectProject' || command.type === 'createSample') {
       const connection = this.globalQueue.then(async () => {
         if (this.db.prepare('SELECT project_id FROM connections WHERE command_id=?').get(command.commandId)) return;
@@ -171,65 +202,105 @@ export class BossbenchRuntime {
         let record = await store.load();
         if (!record) {
           const recipe = command.type === 'connectProject' ? command.recipe ?? await this.discoverRecipe(info.root) : { check: [{ command: 'node', args: ['verify.mjs'] }], preview: { command: 'node', args: ['server.mjs'] } };
-          record = { schemaVersion: 1, id: projectId, name: command.type === 'connectProject' ? command.name ?? info.root.split('/').at(-1)! : 'Fieldnotes sample', primaryBranch: info.primaryBranch, defaults: { provider: command.provider }, recipe, tasks: [], revision: 0, commandIds: [], createdAt: now(), scheduling: { concurrency: 2 } };
+          record = { schemaVersion: 2, id: projectId, name: command.type === 'connectProject' ? command.name ?? info.root.split('/').at(-1)! : 'Fieldnotes sample', primaryBranch: info.primaryBranch, defaults: { provider: command.provider }, recipe, tasks: [], revision: 0, commandIds: [], createdAt: now(), scheduling: { concurrency: 2 } };
         }
+        if(this.projects.has(record.id)) throw new Error('This project is already connected from another repository path. Its existing connection was preserved.');
+        const registered=this.db.prepare('SELECT path,sample FROM projects WHERE id=?').get(record.id) as {path:string;sample:number}|undefined;
+        if(registered && registered.path!==info.root) {
+          let missing=false;try {await stat(registered.path);}catch(error){if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))missing=true;else throw error;}
+          if(!missing) throw new Error('This project is registered at an existing repository path. Recover that connection before importing another copy.');
+        }
+        sample ||= registered?.sample===1;
         const ctx = { path: info.root, repositoryKey, record, sample, store, dirty: info.dirty, queue: Promise.resolve() };
-        this.projects.set(record.id, ctx);
-        this.scheduler.setProjectLimit(record.id, record.scheduling?.concurrency ?? 2);
+        for(const task of record.tasks) await this.reconcileTask(ctx,task,false);
         await this.persist(ctx, 'Connect project to Bossbench');
-        this.db.prepare('INSERT INTO projects VALUES(?,?,?)').run(record.id, info.root, sample ? 1 : 0);
-        this.db.prepare('INSERT INTO connections VALUES(?,?)').run(command.commandId, record.id);
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.db.prepare('INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,sample=excluded.sample').run(record.id, info.root, sample ? 1 : 0);
+          this.db.prepare('INSERT INTO connections VALUES(?,?)').run(command.commandId, record.id);
+          this.db.exec('COMMIT');
+        } catch(error) {this.db.exec('ROLLBACK');throw error;}
+        this.projects.set(record.id, ctx);
+        this.scheduler.setProjectLimit(record.id, record.scheduling?.concurrency ?? 2);this.emit();
       });
       this.globalQueue = connection.catch(() => undefined); await connection; return this.snapshot();
     }
     const ctx = this.context(command.projectId);
+    if(ctx.record.commandIds.includes(command.commandId)) return this.snapshot();
+    if (command.type === 'archiveTask' || command.type === 'restoreTask') { await this.archiveCommand(ctx,command); return this.snapshot(); }
     let dispatch: { taskId: string; integration: boolean } | undefined;
     let changedLimits: SchedulerLimits | undefined;
+    if(command.type==='requestChanges') {
+      const ready=this.task(ctx,command.taskId);
+      if(ready.stage==='results' && ready.evidence==='ready') {const pending=this.jobs.get(this.key(ctx.record.id,ready.id));if(pending) await pending.promise;}
+    }
     await this.mutate(ctx, async () => {
       if (ctx.record.commandIds.includes(command.commandId)) return;
       if (command.type === 'createTask') {
         const configuration = command.configuration ?? ctx.record.defaults;
         if (command.start) this.requireProvider(configuration, ctx.sample);
-        const task: Task = { id: id('task'), ticketId: id('ticket'), title: command.description.split('\n')[0]!.slice(0, 90), description: command.description, revision: 1, createdAt: now(), updatedAt: now(), configuration: structuredClone(configuration), stage: command.start ? 'planning' : 'backlog', execution: command.start ? 'queued' : 'idle', evidence: 'pending', decision: 'none', attention: 'none', integration: 'none', answers: [], runs: [], history: [], dependsOn: command.dependsOn ?? [], resources: command.resources ?? [] };
-        validateDependencyChange(ctx.record.tasks, task.id, task.dependsOn!);
+        const task: Task = { id: id('task'), ticketId: id('ticket'), title: command.description.split('\n')[0]!.slice(0, 90), description: command.description, revision: 1, createdAt: now(), updatedAt: now(), configuration: structuredClone(configuration), configurationMode: command.configuration ? 'override' : 'inherit', stage: command.start ? 'planning' : 'backlog', execution: command.start ? 'queued' : 'idle', evidence: 'pending', decision: 'none', attention: 'none', integration: 'none', answers: [], runs: [], history: [], dependsOn: command.dependsOn ?? [], resources: command.resources ?? [] };
+        validateDependencyChange([...ctx.record.tasks,...(ctx.record.archives ?? []).map(item=>({id:item.id,dependsOn:[]}))], task.id, task.dependsOn!);
         this.history(task, command.start ? 'Task started. Boss is preparing the plan.' : 'Saved to backlog. No agent has been started.'); ctx.record.tasks.push(task);
         if (command.start) dispatch = { taskId: task.id, integration: false };
       } else if (command.type === 'updateDefaults') {
         if (command.configuration.provider === 'fake' && !ctx.sample) throw new Error('Demo mode is only available for sample repositories.');
         ctx.record.defaults = structuredClone(command.configuration);
+        for(const task of ctx.record.tasks) if(task.configurationMode==='inherit') task.configuration=structuredClone(command.configuration);
+        for (const queued of this.scheduler.queued().filter(job=>job.projectId===ctx.record.id)) {const pending=this.task(ctx,queued.taskId);if(pending.configurationMode==='inherit') {pending.configuration=structuredClone(command.configuration);this.enqueue(ctx,pending.id,queued.integration);}}
+      } else if (command.type === 'updateRecipe') {
+        ctx.record.recipe = structuredClone(command.recipe);
       } else if (command.type === 'updateScheduling') {
         ctx.record.scheduling = { concurrency: command.projectLimit };
         changedLimits = { globalLimit: command.globalLimit, providerLimits: { ...command.providerLimits } };
       } else {
         const task = this.task(ctx, command.taskId);
-        if (command.type === 'updateTaskScheduling') {
+        if(task.archiveState==='archiving') throw new Error('This task is being archived. Wait for the archive operation to settle.');
+        if (command.type === 'updateTaskConfiguration') {
+          if (command.configuration?.provider === 'fake' && !ctx.sample) throw new Error('Demo mode is only available for sample repositories.');
+          if (this.scheduler.isActive(this.key(ctx.record.id,task.id))) throw new Error('Change configuration after the active attempt settles.');
+          task.configurationMode = command.configuration ? 'override' : 'inherit'; task.configuration = structuredClone(command.configuration ?? ctx.record.defaults);
+          this.history(task, 'Updated configuration for future agent launches.');
+          if (this.scheduler.isQueued(this.key(ctx.record.id,task.id))) { this.scheduler.remove(this.key(ctx.record.id,task.id)); dispatch = {taskId:task.id,integration:task.stage === 'applying'}; }
+        } else if (command.type === 'prepareCombinedResult') {
+          if (!task.childTaskIds?.length) throw new Error('This outcome has no delegated tickets.');
+          if (this.scheduler.isActive(this.key(ctx.record.id,task.id))) throw new Error('Wait for the active attempt to settle.');
+          if (task.operation?.appliedCommit || await this.noteAppliedCandidate(ctx,task)) throw new Error('This outcome is already applied; create a new task for further changes.');
+          this.retireResult(task); task.stage = 'ready'; task.execution = 'queued'; task.evidence = 'preparing'; task.attention = 'none'; delete task.intervention; dispatch = {taskId:task.id,integration:false};
+        } else if (command.type === 'updateTaskScheduling') {
           if (task.runs.length || this.scheduler.isActive(this.key(ctx.record.id, task.id)) || !(task.stage === 'backlog' || task.execution === 'queued' || task.execution === 'waiting')) throw new Error('Dependencies and resources can only change before a task has been dispatched.');
-          validateDependencyChange(ctx.record.tasks, task.id, command.dependsOn);
+          validateDependencyChange([...ctx.record.tasks,...(ctx.record.archives ?? []).map(item=>({id:item.id,dependsOn:[]}))], task.id, command.dependsOn);
           this.scheduler.remove(this.key(ctx.record.id, task.id));
           task.dependsOn = [...command.dependsOn]; task.resources = [...command.resources];
           this.history(task, 'Updated task dependencies and shared resources.');
           if (task.stage !== 'backlog') dispatch = { taskId: task.id, integration: false };
         } else if (command.type === 'cancelTask') {
           if (task.stage === 'complete') throw new Error('A completed integration cannot be cancelled.');
+          if(task.parentTaskId && this.jobs.has(this.key(ctx.record.id,task.parentTaskId))) throw new Error('The parent outcome currently owns these ticket revisions. Cancel the whole outcome or wait for it to settle.');
           if (this.scheduler.isActive(this.key(ctx.record.id, task.id)) && !this.jobs.has(this.key(ctx.record.id, task.id))) throw new Error('Process shutdown has not been confirmed. Its resources remain reserved; cancellation cannot report that it stopped.');
           this.scheduler.remove(this.key(ctx.record.id, task.id)); delete task.waitingReason;
           this.jobs.get(this.key(ctx.record.id, task.id))?.abort.abort();
-          task.stage = 'cancelled'; task.execution = this.jobs.has(this.key(ctx.record.id, task.id)) ? 'running' : 'idle'; task.attention = 'none'; delete task.intervention; this.history(task, 'Cancellation requested. Records and prepared results are retained.');
+          for (const childId of task.childTaskIds ?? []) { const child=this.task(ctx,childId); if(child.stage==='complete') continue; this.scheduler.remove(this.key(ctx.record.id,child.id));this.jobs.get(this.key(ctx.record.id,child.id))?.abort.abort();child.stage='cancelled';child.execution=this.jobs.has(this.key(ctx.record.id,child.id)) || [...this.previews.values()].some(preview=>preview.projectId===ctx.record.id && preview.taskId===child.id)?'running':'idle';child.attention='none';delete child.intervention; }
+          task.stage = 'cancelled'; task.execution = this.jobs.has(this.key(ctx.record.id, task.id)) || [...this.previews.values()].some(preview=>preview.projectId===ctx.record.id && preview.taskId===task.id) ? 'running' : 'idle'; task.attention = 'none'; delete task.intervention; this.history(task, 'Cancellation requested. Records and prepared results are retained.');
         } else if (command.type === 'complete' || command.type === 'approve') {
           if (!task.result || task.result.id !== command.resultId || task.evidence !== 'ready') throw new Error('Choose the current stable result before accepting it.');
           if (task.stage === 'complete') return;
           if (!['results', 'applying'].includes(task.stage)) throw new Error('This task is not ready for completion.');
+          this.assertIncludedCurrent(ctx,task.result);
+          (task.acceptanceHistory ??= []).push({resultId:task.result.id,action:command.type,at:now()});
           task.acceptedResultId = task.result.id; task.decision = command.type === 'complete' ? 'completion-requested' : 'approved';
           if (command.type === 'complete' && !task.operation) {
-            this.requireProvider(task.configuration, ctx.sample);
+            this.requireProvider(this.configuration(ctx,task), ctx.sample);
             task.operation = { id: id('integration'), resultId: task.result.id, sourceCommit: task.result.sourceCommit, expectedBase: (await this.git.inspect(ctx.path)).head, epoch: 1, status: 'queued', checks: [], requestedAt: now() };
             task.stage = 'applying'; task.execution = 'queued'; task.integration = 'queued'; task.attention = 'none'; delete task.intervention;
             this.history(task, 'Accepted the selected result and requested worker integration.'); dispatch = { taskId: task.id, integration: true };
           } else if (command.type === 'approve') this.history(task, 'Accepted the selected result without applying it.');
         } else if (command.type === 'answer') {
           if (!task.intervention || task.intervention.id !== command.interventionId || task.intervention.kind !== 'question') throw new Error('This question is no longer waiting for an answer.');
+          const integration = task.intervention.phase === 'integration';
           task.answers.push({ question: task.intervention.prompt, answer: command.answer }); delete task.intervention;
-          task.stage = 'planning'; task.execution = 'queued'; task.attention = 'none'; this.history(task, `You: ${command.answer}`); dispatch = { taskId: task.id, integration: false };
+          task.stage = integration ? 'applying' : 'planning'; if (integration && task.operation) task.operation.status = 'queued';
+          task.execution = 'queued'; task.attention = 'none'; this.history(task, `You: ${command.answer}`); dispatch = { taskId: task.id, integration };
         } else if (command.type === 'requestChanges') {
           if (task.operation?.candidateCommit && !task.operation.appliedCommit && await this.noteAppliedCandidate(ctx, task)) {
             this.history(task, 'Recovered the candidate already applied to primary before processing feedback.');
@@ -237,13 +308,16 @@ export class BossbenchRuntime {
           }
           if (task.operation?.appliedCommit) throw new Error('This accepted change is already applied to the primary branch. Retry to recover its completion receipt; use a new task for further changes.');
           if (!(task.stage === 'results' || (task.stage === 'applying' && task.execution === 'blocked' && !task.operation?.appliedCommit)) || this.jobs.has(this.key(ctx.record.id, task.id))) throw new Error('Request changes when a stable result is available or an unapplied integration is blocked.');
+          if (task.parentTaskId) { const parent=this.task(ctx,task.parentTaskId); await this.noteAppliedCandidate(ctx,parent); if(parent.operation?.appliedCommit || [parent.id,...(parent.childTaskIds ?? [])].some(taskId=>this.jobs.has(this.key(ctx.record.id,taskId)))) throw new Error('Wait for the delegated outcome to settle before revising a ticket; an applied outcome requires a new task.'); }
+          if (task.result) (task.feedbackHistory ??= []).push({resultId:task.result.id,text:command.feedback,at:now()});
+          this.retireResult(task); this.invalidateParent(ctx,task);
           task.feedback = command.feedback; task.evidence = 'superseded'; task.decision = 'changes-requested'; task.acceptedResultId = undefined; task.operation = undefined; task.integration = 'none'; task.stage = 'planning'; task.execution = 'queued'; task.attention = 'none';
           this.history(task, `Changes requested: ${command.feedback}`); dispatch = { taskId: task.id, integration: false };
         } else {
           if (task.stage === 'complete' || task.stage === 'cancelled') throw new Error('This task is already finished.');
           if (this.scheduler.isActive(this.key(ctx.record.id, task.id)) && !this.jobs.has(this.key(ctx.record.id, task.id))) throw new Error('A previous process still owns this task’s resources. Wait for it to stop outside Bossbench, then retry; no duplicate was started.');
           if (this.jobs.has(this.key(ctx.record.id, task.id))) return;
-          this.requireProvider(task.configuration, ctx.sample);
+          this.requireProvider(this.configuration(ctx,task), ctx.sample);
           if (command.type === 'startTask' && task.stage !== 'backlog') throw new Error('Only backlog tasks can be started.');
           const integration = !!task.operation && task.acceptedResultId === task.result?.id;
           delete task.intervention; task.attention = 'none'; task.execution = 'queued'; task.stage = integration ? 'applying' : 'planning';
@@ -253,6 +327,7 @@ export class BossbenchRuntime {
       }
       ctx.record.commandIds.push(command.commandId); await this.persist(ctx, `Command: ${command.type}`);
     });
+    if(command.type==='cancelTask') await this.stopCancelledPreviews(ctx,command.taskId);
     if (changedLimits) {
       this.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('scheduling', JSON.stringify(changedLimits));
       this.scheduler.configure(changedLimits); this.scheduler.setProjectLimit(ctx.record.id, ctx.record.scheduling!.concurrency);
@@ -260,6 +335,15 @@ export class BossbenchRuntime {
     if (dispatch) this.enqueue(ctx, dispatch.taskId, dispatch.integration);
     await this.pump();
     return this.snapshot();
+  }
+  private async stopCancelledPreviews(ctx:ProjectContext,taskId:string):Promise<void> {
+    const task=this.task(ctx,taskId);const ids=new Set([task.id,...(task.childTaskIds ?? [])]);
+    try {
+      for(const [key,preview] of this.previews) if(preview.projectId===ctx.record.id && ids.has(preview.taskId)) {await this.processes.stopPreview(key);await this.processes.release(preview.leaseId);this.previews.delete(key);}
+      await this.refreshRecoveryHolds();
+      if(this.processes.recoveryIssues().some(issue=>issue.key && issue.projectId===ctx.record.id && issue.taskId && ids.has(issue.taskId))) throw new Error('A previous preview has unknown process ownership. Its shutdown cannot yet be confirmed.');
+      await this.mutate(ctx,async()=>{for(const item of ctx.record.tasks.filter(item=>ids.has(item.id))) if(item.stage==='cancelled' && !this.jobs.has(this.key(ctx.record.id,item.id)) && !this.scheduler.isActive(this.key(ctx.record.id,item.id))) {item.execution='idle';item.attention='none';delete item.intervention;}await this.persist(ctx,'Confirm cancelled previews stopped');});
+    } catch(error) {await this.mutate(ctx,async()=>{for(const item of ctx.record.tasks.filter(item=>ids.has(item.id))) if(item.stage==='cancelled') this.block(item,`Cancellation needs process recovery: ${String(error)}`);await this.persist(ctx,'Record unconfirmed preview shutdown');});throw error;}
   }
   private async discoverRecipe(path: string): Promise<ProjectRecipe> {
     try {
@@ -269,8 +353,9 @@ export class BossbenchRuntime {
     } catch { return { check: [] }; }
   }
   private enqueue(ctx: ProjectContext, taskId: string, integration: boolean): void {
-    const task = this.task(ctx, taskId);
-    this.scheduler.enqueue({ key: this.key(ctx.record.id, taskId), projectId: ctx.record.id, taskId, provider: task.configuration.provider, integration, repository: ctx.repositoryKey, resources: task.resources ?? [] });
+    const task = ctx.record.tasks.find(item=>item.id===taskId);
+    if(!task || task.archiveState==='archiving' || task.stage==='cancelled' || task.stage==='complete') return;
+    this.scheduler.enqueue({ key: this.key(ctx.record.id, taskId), projectId: ctx.record.id, taskId, provider: this.configuration(ctx,task).provider, integration, repository: ctx.repositoryKey, resources: task.resources ?? [] });
   }
   private async refreshRecoveryHolds(): Promise<void> {
     const unresolved = await this.processes.reconcile();
@@ -305,11 +390,16 @@ export class BossbenchRuntime {
     for (const key of this.recoveryHolds) if (!remaining.has(key)) { this.scheduler.finish(key); this.recoveryHolds.delete(key); }
   }
   private async dependencyBlocker(ctx: ProjectContext, task: Task, frozenBase?: string): Promise<{ reason: string; fatal?: boolean } | undefined> {
+    if (task.childTaskIds?.length && task.stage !== 'applying') {
+      for (const childId of task.childTaskIds) { const child=this.task(ctx,childId); if (child.evidence !== 'ready' || !child.result || child.stage === 'cancelled') return {reason:`Waiting for delegated ticket “${child.title}” to produce a stable result.`}; }
+    }
     for (const dependencyId of task.dependsOn ?? []) {
-      const dependency = ctx.record.tasks.find(item => item.id === dependencyId);
+      let dependency = ctx.record.tasks.find(item => item.id === dependencyId);
+      if (!dependency && ctx.record.archives?.some(item=>item.id===dependencyId)) { try { dependency=await ctx.store.readArchived(dependencyId); } catch { /* Actionable missing-record blocker below. */ } }
       if (!dependency) return { reason: 'A dependency is missing from this project. Restore its records before starting this task.', fatal: true };
       if (dependency.stage === 'cancelled') return { reason: `Waiting for dependency “${dependency.title}”: it was cancelled.` };
       if (dependency.execution === 'blocked' || dependency.execution === 'failed' || dependency.execution === 'interrupted') return { reason: `Waiting for dependency “${dependency.title}” to recover.` };
+      if (task.stage !== 'applying' && task.parentTaskId && dependency.parentTaskId === task.parentTaskId && dependency.result && dependency.evidence === 'ready') continue;
       if (dependency.stage !== 'complete' || dependency.integration !== 'applied' || dependency.operation?.status !== 'applied' || dependency.acceptedResultId !== dependency.result?.id || dependency.operation.resultId !== dependency.result?.id || dependency.operation.checks.some(check => check.status !== 'passed')) return { reason: `Waiting for dependency “${dependency.title}” to be accepted and applied.` };
       if (!dependency.result) return { reason: `Dependency “${dependency.title}” is missing its verified result.`, fatal: true };
       if (dependency.result.sourceCommit !== dependency.result.baseCommit) {
@@ -350,7 +440,7 @@ export class BossbenchRuntime {
     const blockers = new Map<string, string>();
     for (const job of this.scheduler.queued()) {
       const ctx = this.context(job.projectId); const task = this.task(ctx, job.taskId);
-      if (task.stage === 'cancelled' || task.stage === 'complete') { this.scheduler.remove(job.key); continue; }
+      if (task.stage === 'cancelled' || task.stage === 'complete' || task.archiveState === 'archiving') { this.scheduler.remove(job.key); continue; }
       const blocker = this.unscopedRecovery ? { reason: this.unscopedRecovery } : await this.dependencyBlocker(ctx, task);
       if (blocker?.fatal) {
         this.scheduler.remove(job.key);
@@ -414,7 +504,7 @@ export class BossbenchRuntime {
         }
         this.block(task, message);
         if (task.operation) { task.operation.status = 'failed'; task.operation.error = String(error); task.integration = 'failed'; }
-        for (const run of task.runs) if (run.status === 'running') { run.status = 'failed'; run.finishedAt = now(); }
+        for (const run of task.runs) if (run.status === 'running') { if(run.usage && run.usage.status!=='unavailable') run.usage.status='partial'; run.status = 'failed'; run.finishedAt = now(); }
         await this.persist(ctx, 'Record actionable run failure');
       });
     }).then(async () => {
@@ -422,7 +512,7 @@ export class BossbenchRuntime {
       await this.mutate(ctx, async () => {
         const task = this.task(ctx, taskId);
         if (task.stage !== 'cancelled') return;
-        for (const run of task.runs) if (run.status === 'running') { run.status = 'interrupted'; run.finishedAt = now(); }
+        for (const run of task.runs) if (run.status === 'running') { if(run.usage && run.usage.status!=='unavailable') run.usage.status='partial'; run.status = 'interrupted'; run.finishedAt = now(); }
         task.execution = 'idle'; task.attention = 'none'; delete task.intervention; delete task.waitingReason;
         this.history(task, 'The cancelled worker and its owned processes have stopped.'); await this.persist(ctx, 'Finish cancellation');
       });
@@ -433,7 +523,7 @@ export class BossbenchRuntime {
     this.jobs.set(key, { promise: observed, abort });
   }
   private block(task: Task, message: string): void { task.execution = 'blocked'; task.attention = 'recovery'; task.intervention = { id: id('question'), kind: 'recovery', prompt: message, choices: ['Retry'], createdAt: now() }; this.history(task, message); }
-  private checkActive(task: Task, signal: AbortSignal): void { if (signal.aborted || this.closed || task.stage === 'cancelled') throw new Error('Run interrupted.'); }
+  private checkActive(task: Task, signal: AbortSignal): void { if (signal.aborted || this.closed || task.stage === 'cancelled' || task.archiveState === 'archiving') throw new Error('Run interrupted.'); }
   private lease(ctx: ProjectContext, taskId: string): ResourceLease {
     const lease = this.activeLeases.get(this.key(ctx.record.id, taskId));
     if (!lease) throw new Error('Execution requires an admitted resource lease.');
@@ -441,16 +531,91 @@ export class BossbenchRuntime {
   }
   private async agent(ctx: ProjectContext, taskId: string, request: Omit<AgentRunRequest, 'id' | 'config'>): Promise<Awaited<ReturnType<AgentAdapter['run']>>> {
     const task = this.task(ctx, taskId); this.checkActive(task, request.signal!);
-    const adapter = this.requireProvider(task.configuration, ctx.sample);
-    const run: RunRecord = { id: id('run'), role: request.role, status: 'running', configuration: structuredClone(task.configuration), startedAt: now() };
+    const requested = this.configuration(ctx,task); this.scheduler.changeProvider(this.key(ctx.record.id,task.id),requested.provider); const adapter = this.requireProvider(requested, ctx.sample);
+    const resolved = await adapter.resolveConfiguration?.(requested) ?? {configuration: requested};
+    const run: RunRecord = { id: id('run'), role: request.role, status: 'running', configuration: structuredClone(resolved.configuration), requestedConfiguration: requested, providerVersion: resolved.providerVersion, startedAt: now() };
+    task.configuration = structuredClone(requested);
     await this.mutate(ctx, async () => { task.runs.push(run); task.execution = 'running'; this.history(task, `${request.role === 'boss' ? 'Boss' : request.role} started.`); await this.persist(ctx, `Start ${request.role} run`); });
     const lease = this.lease(ctx, taskId);
-    const response = await adapter.run({ ...request, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, sampleProject: ctx.sample } });
+    let usageSaveQueued=false;
+    const response = await adapter.run({ ...request, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, sampleProject: ctx.sample }, onEvent:event=>{request.onEvent?.(event);if(event.type==='usage' && event.usage) {run.usage=structuredClone(event.usage);this.emit();if(!usageSaveQueued && !this.closed) {usageSaveQueued=true;void this.mutate(ctx,async()=>{try {if(ctx.record.tasks.some(item=>item.id===taskId)) await this.persist(ctx,'Record cumulative run usage');}finally{usageSaveQueued=false;}}).catch(error=>console.error(`Usage persistence needs recovery: ${String(error)}`));}}} });
     this.checkActive(task, request.signal!);
-    await this.mutate(ctx, async () => { run.status = 'complete'; run.finishedAt = now(); run.usage = response.usage ?? { status: 'unavailable' }; run.sessionId = response.sessionId; run.summary = response.text.slice(0, 12000); await this.persist(ctx, `Finish ${request.role} run`); });
+    await this.mutate(ctx, async () => { run.status = 'complete'; run.finishedAt = now(); run.usage = response.usage?.status !== 'unavailable' && response.usage ? response.usage : run.usage ?? response.usage ?? { status: 'unavailable' }; run.sessionId = response.sessionId; if(response.actualConfiguration) run.actualConfiguration = structuredClone(response.actualConfiguration); run.providerVersion = response.providerVersion ?? run.providerVersion; run.summary = response.text.slice(0, 12000); await this.persist(ctx, `Finish ${request.role} run`); });
     return response;
   }
   private workspace(ctx: ProjectContext, taskId: string, suffix: string): string { return join(this.directory, 'projects', ctx.record.id, 'workspaces', taskId, suffix); }
+  private rememberResult(task: Task, result: ResultManifest): void {
+    const retained = structuredClone(result); delete retained.preview;
+    const history = task.resultHistory ??= [];
+    if (!history.some(item => item.id === retained.id)) history.push(retained);
+  }
+  private retireResult(task: Task): void {
+    if (task.result) this.rememberResult(task,task.result);
+    if (task.operation) (task.operationHistory ??= []).push(structuredClone(task.operation));
+    delete task.operation; delete task.acceptedResultId; task.integration = 'none'; task.decision = 'none';
+  }
+  private assertIncludedCurrent(ctx: ProjectContext, result: ResultManifest, allowArchiving=false, allowCancelled=false): void {
+    for (const included of result.includedResults ?? []) {
+      const child = this.task(ctx,included.taskId);
+      if (child.result?.id !== included.resultId || child.evidence !== 'ready' || child.result.sourceCommit !== included.sourceCommit || (!allowCancelled && child.stage === 'cancelled') || (!allowArchiving && child.archiveState === 'archiving')) throw new Error('An included ticket revision changed. Prepare a new combined result before accepting or applying it.');
+    }
+  }
+  private invalidateParent(ctx: ProjectContext, child: Task): void {
+    if (!child.parentTaskId) return;
+    const parent = this.task(ctx,child.parentTaskId);
+    const affected=new Set([child.id]);let changed=true;while(changed){changed=false;for(const siblingId of parent.childTaskIds ?? []) {const sibling=this.task(ctx,siblingId);if(!affected.has(siblingId) && sibling.dependsOn?.some(dep=>affected.has(dep))) {affected.add(siblingId);changed=true;}}}
+    for(const siblingId of affected) if(siblingId!==child.id) {const sibling=this.task(ctx,siblingId);this.retireResult(sibling);sibling.evidence='superseded';sibling.feedback='A prerequisite result was revised. Rebuild this ticket against the latest prerequisite revisions.';sibling.stage='ready';sibling.execution='waiting';sibling.attention='none';delete sibling.intervention;this.enqueue(ctx,siblingId,false);}
+    if (parent.operation?.appliedCommit) throw new Error('The parent result is already applied; create a new outcome for further changes.');
+    if (parent.result) { this.retireResult(parent); parent.evidence = 'superseded'; parent.attention = 'none'; this.history(parent,'A delegated ticket changed; the combined result needs fresh evidence and acceptance.'); }
+    this.jobs.get(this.key(ctx.record.id,parent.id))?.abort.abort();
+    parent.stage = 'ready'; parent.execution = 'waiting'; parent.feedback = undefined; this.enqueue(ctx,parent.id,false);
+  }
+  private included(task: Task): {taskId:string;resultId:string;sourceCommit:string;baseCommit:string} {
+    const result = task.result; if (!result || task.evidence !== 'ready') throw new Error(`Ticket “${task.title}” has no stable result.`);
+    return {taskId:task.id,resultId:result.id,sourceCommit:result.sourceCommit,baseCommit:result.baseCommit};
+  }
+  private orderedTickets(ctx: ProjectContext, ids: string[]): Task[] {
+    const selected = new Set(ids); const ordered: Task[] = []; const visited = new Set<string>();
+    const visit = (taskId:string) => { if (visited.has(taskId)) return; visited.add(taskId); const task = this.task(ctx,taskId); for (const dep of task.dependsOn ?? []) if (selected.has(dep)) visit(dep); ordered.push(task); };
+    for (const taskId of ids) visit(taskId); return ordered;
+  }
+  private internalDependencies(ctx: ProjectContext, task: Task): Task[] {
+    const ids = new Set<string>();
+    const visit = (current:Task) => { for (const depId of current.dependsOn ?? []) { const dep = ctx.record.tasks.find(item=>item.id===depId); if (dep && task.parentTaskId && dep.parentTaskId === task.parentTaskId && !ids.has(depId)) { ids.add(depId); visit(dep); } } };
+    visit(task); return this.orderedTickets(ctx,[...ids]);
+  }
+  private async compose(ctx: ProjectContext, task: Task, workspace: string, base: string, selected: Task[], signal: AbortSignal): Promise<{commit:string;included:NonNullable<ResultManifest['includedResults']>}> {
+    const included = selected.map(child => this.included(child));
+    for (const child of selected) { try { await repositoryCommand(ctx.path,['merge-base','--is-ancestor',child.result!.primaryBaseCommit ?? child.result!.baseCommit,base]); } catch { throw new Error('A delegated result was prepared on primary history that is no longer present. Request changes to prepare fresh evidence.'); } }
+    const sources=[];for(const source of included) {const selectedTask=this.task(ctx,source.taskId);const applied=selectedTask.operation?.status==='applied' && selectedTask.acceptedResultId===source.resultId ? selectedTask.operation.appliedCommit : undefined;let present=false;if(applied) {try{await repositoryCommand(ctx.path,['merge-base','--is-ancestor',applied,base]);present=true;}catch{/* Rebuild scope still verified below. */}}if(!present)sources.push(source);}
+    for (const source of included) await this.git.importCandidate(workspace,ctx.path,source.sourceCommit,`refs/bossbench/assembly/${source.taskId}/${source.resultId}`);
+    if (sources.some(source => source.sourceCommit !== source.baseCommit)) {
+      const prerequisiteOnly=!task.childTaskIds?.length;
+      const changedPaths=[...new Set((await Promise.all(sources.map(async source=>(await repositoryCommand(workspace,['diff','--name-only','-z',source.baseCommit,source.sourceCommit,'--'])).split('\0').filter(Boolean)))).flat())];
+      const assemblyPlan:BossPlan={title:prerequisiteOnly?'Assemble prerequisite inputs':'Assemble supplied ticket results',summary:'Apply only the exact supplied source deltas in dependency order.',acceptanceCriteria:['The assembled tree contains exactly the supplied deltas on the stated base.','Unrelated files and future ticket outputs remain unchanged.'],steps:['Inspect the supplied diffs.','Apply those diffs without implementing additional work.','Create one assembly commit and verify the resulting tree.']};
+      const response = await this.agent(ctx,task.id,{role:'integrator',cwd:workspace,signal,outputSchema:INTEGRATION_SCHEMA,context:{description:assemblyPlan.summary,plan:assemblyPlan,assemblyKind:prerequisiteOnly?'prerequisite-inputs':'combined-evidence',sources,changedPaths,sourceCommit:sources[0]!.sourceCommit,baseCommit:sources[0]!.baseCommit,expectedBase:base,operationId:id('assembly')},prompt:`You are an assembly worker preparing ${prerequisiteOnly?'prerequisite inputs for a separate worker that has not started':'combined evidence from completed ticket results'}. Your entire assignment is to apply ONLY the supplied immutable source deltas in dependency order in this isolated workspace. Do not implement a dependent ticket, execute any future plan, create a new feature output, or infer additional work from file names. The dependent implementation will run separately after this exact assembly is verified. The source objects are present. Apply each baseCommit..sourceCommit delta using git diff --binary --full-index and git apply --3way --index. Commit the assembly yourself as one commit on ${base}. Its tree must equal the exact deltas applied to that base; adding any other output will fail verification. Preserve unrelated current-primary changes. Expected changed paths from supplied deltas: ${JSON.stringify(changedPaths)}. If the deltas cannot combine without a product decision, return needs-decision and a clear question; never infer acceptance. Return integrated, commit, summary, writtenResult, question=null when ready. Sources: ${JSON.stringify(sources)}`});
+      const output = integrationOutput.parse(structuredOutput(response));
+      if (output.status === 'needs-decision' || output.status === 'revised') throw new Error(output.question?.prompt ?? 'The delegated changes need a revised ticket result before combined evidence can be prepared.');
+    }
+    const commit = await this.git.head(workspace);
+    if (await this.git.changed(workspace)) throw new Error('The assembly worker left uncommitted changes.');
+    await this.git.verifyCombinedCandidate(workspace,commit,base,sources);
+    this.assertIncludedCurrent(ctx,{includedResults:included} as ResultManifest);
+    return {commit,included};
+  }
+  private async delegate(ctx: ProjectContext, parent: Task, plan: BossPlan): Promise<void> {
+    const tickets = plan.tickets!; const ids = new Map(tickets.map(ticket => [ticket.key,id('task')]));
+    await this.mutate(ctx,async () => {
+      const children = tickets.map(ticket => {
+        const child:Task = {id:ids.get(ticket.key)!,ticketId:id('ticket'),parentTaskId:parent.id,title:ticket.title,description:ticket.description,revision:1,createdAt:now(),updatedAt:now(),configuration:structuredClone(parent.configuration),configurationMode:parent.configurationMode,stage:'ready',execution:'queued',evidence:'pending',decision:'none',attention:'none',integration:'none',answers:structuredClone(parent.answers),runs:[],history:[],plan:{title:ticket.title,summary:ticket.description,acceptanceCriteria:ticket.acceptanceCriteria,steps:ticket.steps},dependsOn:[...new Set([...(parent.dependsOn ?? []),...ticket.dependsOn.map(key=>ids.get(key)!)])],resources:[...new Set([...(parent.resources ?? []),...(ticket.resources ?? [])])]};
+        this.history(child,`Delegated by Boss for “${parent.title}”.`); return child;
+      });
+      ctx.record.tasks.push(...children); parent.childTaskIds = children.map(child=>child.id); parent.stage='ready'; parent.execution='waiting'; parent.evidence='preparing';
+      this.history(parent,`Boss delegated ${children.length} tickets; combined evidence will follow their stable results.`); await this.persist(ctx,'Delegate outcome into small tickets');
+    });
+    for (const childId of parent.childTaskIds!) this.enqueue(ctx,childId,false);
+    this.enqueue(ctx,parent.id,false); this.kickPump();
+  }
   private async execute(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
     const lease = this.lease(ctx, taskId);
@@ -458,22 +623,40 @@ export class BossbenchRuntime {
     if (initial.dirty && !task.answers.some(answer => answer.question.startsWith('Your checkout'))) {
       await this.mutate(ctx, async () => { task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', prompt: 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.', choices: ['Start from the last commit'], createdAt: now() }; this.history(task, task.intervention.prompt); await this.persist(ctx, 'Ask about uncommitted changes'); }); return;
     }
-    const base = initial.head;
-    const dependency = await this.dependencyBlocker(ctx, task, base);
+    const primaryBase = initial.head;
+    const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
     if (dependency) throw new Error(dependency.reason);
     const workspace = this.workspace(ctx, taskId, id('attempt'));
-    await this.git.createWorkspace(ctx.path, workspace, base);
+    await this.git.createWorkspace(ctx.path, workspace, primaryBase);
+    let included: NonNullable<ResultManifest['includedResults']> = [];
+    let base = primaryBase;
+    if (task.childTaskIds?.length) {
+      const assembled = await this.compose(ctx,task,workspace,primaryBase,this.orderedTickets(ctx,task.childTaskIds),signal); included=assembled.included;
+      if (!task.feedback) { await this.prepareResult(ctx,task,workspace,primaryBase,primaryBase,{summary:`${task.childTaskIds.length} delegated tickets are ready together.`,writtenResult:task.childTaskIds.map(childId=>{const child=this.task(ctx,childId);return `${child.title}: ${child.result!.writtenResult}`;}).join('\n\n')},included,'combined',signal); return; }
+    } else if (task.parentTaskId) {
+      const dependencies=this.internalDependencies(ctx,task);
+      if (dependencies.length) { const assembled=await this.compose(ctx,task,workspace,primaryBase,dependencies,signal); base=assembled.commit; included=assembled.included; }
+    }
     if (task.feedback && task.result) await this.git.importCandidate(workspace, ctx.path, task.result.sourceCommit, `refs/bossbench/previous/${task.id}`);
-    const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Plan one small ticket for the user's outcome. Inspect the repository read-only. Do not implement or commit. Ask a necessary product question if scope is unclear; otherwise question=null. Once clear, the harness will automatically delegate. Return the supplied JSON schema, with acceptance criteria and actionable steps.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
-    const plan = parsePlan(structuredOutput(planResponse));
+    let plan = task.parentTaskId ? task.plan! : undefined;
+    if (!plan) {
+      const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Plan the user's outcome with acceptance criteria and actionable steps. For a feature with separable concerns delegate up to 12 small tickets using unique keys and explicit dependency keys; each ticket must have concrete scope, criteria and steps. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
+      plan = parsePlan(structuredOutput(planResponse));
+      if (task.childTaskIds?.length) delete plan.tickets;
+    }
     await this.mutate(ctx, async () => { task.plan = plan; task.title = plan.title; this.history(task, `Boss: ${plan.summary}`);
       if (plan.question) { task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', ...plan.question, createdAt: now() }; this.history(task, plan.question.prompt); }
       else { task.stage = 'execution'; task.execution = 'queued'; task.attention = 'none'; delete task.intervention; }
       await this.persist(ctx, 'Record ticket plan'); });
     if (plan.question) return;
+    if (plan.tickets?.length && !task.parentTaskId && !task.childTaskIds?.length) { await this.delegate(ctx,task,plan); return; }
     for (const command of ctx.record.recipe.prepare ?? []) { const result = await this.runCommand(command, workspace, signal, lease); if (result.status !== 'passed') throw new Error(`Project preparation failed: ${result.output}`); }
     const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback }, prompt: `Implement this ticket in your assigned isolated repository. Keep changes within its scope; preserve unrelated files. Run relevant checks. Commit your changes yourself using git (use per-command user.name=Bossbench Worker and user.email=worker@bossbench.local if needed; do not change global settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output = z.object({ summary: z.string().min(1), writtenResult: z.string().min(1) }).parse(structuredOutput(result));
+    await this.prepareResult(ctx,task,workspace,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
+  }
+  private async prepareResult(ctx:ProjectContext,task:Task,workspace:string,base:string,primaryBase:string,output:{summary:string;writtenResult:string},included:NonNullable<ResultManifest['includedResults']>,kind:NonNullable<ResultManifest['kind']>,signal:AbortSignal):Promise<void> {
+    const taskId=task.id; const lease=this.lease(ctx,taskId); const plan=task.plan;
     if (await this.git.changed(workspace)) throw new Error('The worker left uncommitted changes. Retry so a worker can prepare a stable committed result.');
     const source = await this.git.head(workspace);
     await this.git.importCandidate(ctx.path, workspace, source, `refs/bossbench/results/${task.id}/${source}`);
@@ -481,76 +664,119 @@ export class BossbenchRuntime {
     const checks: CheckResult[] = [];
     for (const command of ctx.record.recipe.check) checks.push(await this.runCommand(command, workspace, signal, lease));
     if (checks.some(check => check.status !== 'passed')) throw new Error(`Required checks failed. ${checks.filter(check => check.status !== 'passed').map(check => check.output).join('\n')}`);
-    const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: workspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, sourceCommit: source, checks }, prompt: `Review this ticket's committed result against its acceptance criteria. Inspect read-only; do not change files or commit. Return {passed:boolean,summary:string}; fail for material gaps. This is an independent verification run, not user acceptance.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
+    const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: workspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, includedResults: included, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. Return {passed:boolean,summary:string}; fail for material gaps. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
     const reviewResult = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
     checks.push({ command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary });
     if (!reviewResult.passed) throw new Error(`Review needs changes: ${reviewResult.summary}`);
     if (await this.git.changed(workspace) || await this.git.head(workspace) !== source) throw new Error('Verification changed the prepared workspace. A worker must commit and verify a stable result before it is ready.');
-    const manifest = { id: id('result'), taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker')!.id, sourceCommit: source, baseCommit: base, summary: output.summary, writtenResult: output.writtenResult, checks, artifacts: [], createdAt: now() };
-    await this.mutate(ctx, async () => { this.checkActive(task, signal); task.result = manifest; task.evidence = 'ready'; task.stage = 'results'; task.execution = 'idle'; task.attention = 'result-ready'; task.decision = 'none'; delete task.intervention; this.history(task, output.summary); await this.persist(ctx, 'Prepare immutable ticket result'); });
+    this.assertIncludedCurrent(ctx,{includedResults:included} as ResultManifest);
+    const resultId=id('result');
+    for (const command of ctx.record.recipe.capture ?? []) { const capture=await this.runCommand(command,workspace,signal,lease); if(capture.status !== 'passed') throw new Error(`Evidence capture failed: ${capture.output}`); }
+    await repositoryCommand(workspace,['diff','--quiet']); await repositoryCommand(workspace,['diff','--cached','--quiet']);
+    if (await this.git.head(workspace) !== source) throw new Error('Evidence capture changed the source revision.');
+    const artifacts=await ctx.store.prepareArtifacts(taskId,resultId,workspace,ctx.record.recipe.artifacts ?? []);
+    const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary, writtenResult: output.writtenResult, checks, artifacts, createdAt: now() };
+    await this.mutate(ctx, async () => { this.checkActive(task, signal); this.retireResult(task); task.result = manifest; this.rememberResult(task,manifest); task.evidence = 'ready'; task.stage = 'results'; task.execution = 'idle'; task.attention = 'result-ready'; task.decision = 'none'; delete task.intervention; this.history(task, output.summary); await this.persist(ctx, 'Prepare immutable ticket result'); });
     if (ctx.record.recipe.preview && source !== manifest.baseCommit) {
       try { await this.startPreview(ctx, task, workspace, signal); } catch (error) { task.result!.preview = { status: 'failed', message: String(error) }; }
       await this.mutate(ctx, () => this.persist(ctx, 'Record preview availability'));
     }
   }
+  private async completeReceipt(ctx:ProjectContext,task:Task,commit?:string,allowArchiving=false):Promise<void> {
+    const op=task.operation!; const result=task.result!;
+    this.assertIncludedCurrent(ctx,result,allowArchiving,!!commit);
+    op.appliedCommit=commit; op.status='applied'; task.integration='applied'; task.stage='complete'; task.execution='idle'; task.attention='none'; delete task.intervention;
+    if (result.kind === 'combined') for (const included of result.includedResults ?? []) {
+      const child=this.task(ctx,included.taskId); this.retireResult(child);
+      child.acceptedResultId=included.resultId; child.decision='completion-requested'; (child.acceptanceHistory ??= []).push({resultId:included.resultId,action:'complete',at:now()});
+      child.operation={...structuredClone(op),id:`${op.id}-${child.id}`,resultId:included.resultId,sourceCommit:included.sourceCommit};
+      child.integration='applied'; child.stage='complete'; child.execution='idle'; child.attention='none'; delete child.intervention;
+      this.history(child,`Its exact result revision was accepted and applied with the combined outcome${commit ? ` at ${commit.slice(0,8)}` : ''}.`);
+    }
+    this.history(task,commit ? `Applied and verified commit ${commit.slice(0,8)} on ${ctx.record.primaryBranch}.` : 'Saved the accepted written result. No application-code commit was needed.');
+    await this.persist(ctx,'Record verified completion receipt');
+  }
   private async integrate(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
+    for (let attempt=0;attempt<3;attempt++) {
+      try { await this.integrateAttempt(ctx,taskId,signal); return; }
+      catch (error) {
+        if (!(error instanceof RepositoryError) || error.code !== 'BASE_CHANGED' || attempt === 2) throw error;
+        await this.mutate(ctx,async()=>{const task=this.task(ctx,taskId);this.checkActive(task,signal);this.history(task,'Primary advanced before publication. A worker will rebuild and verify against its new revision.');await this.persist(ctx,'Retry integration on fresh primary');});
+      }
+    }
+  }
+  private async integrateAttempt(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
     const lease = this.lease(ctx, taskId);
     const op = task.operation!; const result = task.result!;
     if (task.acceptedResultId !== result.id || op.resultId !== result.id) throw new Error('The accepted result was superseded. Accept the current result before integration.');
+    this.assertIncludedCurrent(ctx,result);
     if (result.sourceCommit === result.baseCommit) {
-      await this.mutate(ctx, async () => { op.checks = result.checks; op.status = 'applied'; task.integration = 'applied'; task.stage = 'complete'; task.execution = 'idle'; task.attention = 'none'; delete task.intervention; this.history(task, 'Saved the accepted written result. No application-code commit was needed.'); await this.persist(ctx, 'Complete written result'); }); return;
+      await this.mutate(ctx, async () => { this.checkActive(task,signal); op.checks = result.checks; await this.completeReceipt(ctx,task); }); return;
     }
     if (op.candidateCommit && await this.git.isApplied(ctx.path, ctx.record.primaryBranch, op.candidateCommit)) {
-      await this.mutate(ctx, async () => { op.appliedCommit = op.candidateCommit; op.status = 'applied'; task.integration = 'applied'; task.stage = 'complete'; task.execution = 'idle'; task.attention = 'none'; delete task.intervention; this.history(task, 'Recovered the integration already applied to the primary branch.'); await this.persist(ctx, 'Recover applied integration'); }); return;
+      await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,op.candidateCommit); }); return;
     }
     const info = await this.git.inspect(ctx.path); ctx.dirty = info.dirty;
     const dependency = await this.dependencyBlocker(ctx, task, info.head);
     if (dependency) throw new Error(dependency.reason);
     if (info.dirty) throw new Error('Your checkout has uncommitted changes. Save or commit them yourself, then retry this completion. Bossbench has left them untouched.');
-    await this.mutate(ctx, async () => { op.expectedBase = info.head; op.epoch++; op.status = 'preparing'; delete op.error; task.integration = 'preparing'; task.execution = 'running'; this.history(task, 'A worker is preparing the accepted change on the current primary branch.'); await this.persist(ctx, 'Begin integration attempt'); });
+    await this.mutate(ctx, async () => { if (op.candidateCommit) (task.operationHistory ??= []).push(structuredClone(op)); delete op.candidateCommit; op.expectedBase = info.head; op.epoch++; op.status = 'preparing'; delete op.error; task.integration = 'preparing'; task.execution = 'running'; this.history(task, 'A worker is preparing the accepted change on the current primary branch.'); await this.persist(ctx, 'Begin integration attempt'); });
     const candidate = this.workspace(ctx, taskId, id('integration'));
     await this.git.createWorkspace(ctx.path, candidate, info.head);
-    const sourceWorkspace = this.workspace(ctx, taskId, id('accepted'));
-    await this.git.createWorkspace(ctx.path, sourceWorkspace, result.sourceCommit);
-    await this.git.importCandidate(candidate, sourceWorkspace, result.sourceCommit, `refs/bossbench/sources/${task.id}`);
-    await this.agent(ctx, taskId, { role: 'integrator', cwd: candidate, signal, outputSchema: INTEGRATION_SCHEMA, context: { sourceCommit: result.sourceCommit, baseCommit: result.baseCommit, expectedBase: info.head, operationId: op.id }, prompt: `You are the integration worker. Apply ONLY the accepted delta between ${result.baseCommit} and ${result.sourceCommit} to this isolated candidate (currently ${info.head}). Those objects are present. Use git diff --binary SOURCE_BASE SOURCE_COMMIT and git apply --index as appropriate, then create the final commit yourself with a Bossbench-Operation: ${op.id} trailer. Use per-command Git identity if needed. Do not alter the accepted behavior or include other changes. If conflict/ambiguity requires editing the accepted result, stop with a clear error; do not invent approval. Do not update another repository. Run required checks. Return JSON {summary,commit}.\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    await this.git.importCandidate(candidate,ctx.path,result.sourceCommit,`refs/bossbench/sources/${task.id}/${result.id}`);
+    const response=await this.agent(ctx, taskId, { role: 'integrator', cwd: candidate, signal, outputSchema: INTEGRATION_SCHEMA, context: { description:task.description,plan:task.plan,sourceCommit: result.sourceCommit, baseCommit: result.baseCommit, expectedBase: info.head, operationId: op.id, answers:task.answers }, prompt: `You are the integration worker. Apply the accepted delta between ${result.baseCommit} and ${result.sourceCommit} to this isolated candidate (currently ${info.head}). Source objects are present. Use git diff --binary --full-index and git apply --3way --index, preserving unrelated primary changes. Create one final commit yourself directly on ${info.head} with a Bossbench-Operation: ${op.id} trailer when application changes remain. If the exact accepted changes are already present in the current committed tree, return integrated with commit=${info.head} and explain that no application commit is needed; do not invent an empty commit. Use per-command identity if needed. Never update another repository. Resolve routine mechanical conflicts in scope. If resolution changes the accepted result, return status=revised with writtenResult explaining exactly what changed; the user must accept new evidence before publication. If product intent is ambiguous, do not guess: return needs-decision, a question, and commit=null. Otherwise return integrated, summary, commit, writtenResult=null, question=null.\nAccepted result: ${result.writtenResult}\nAnswers: ${JSON.stringify(task.answers)}\nChecks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    const output=integrationOutput.parse(structuredOutput(response));
+    if (output.status === 'needs-decision') {
+      if (!output.question) throw new Error('The integration worker requested a decision without a usable question.');
+      await this.mutate(ctx,async()=>{this.checkActive(task,signal);task.execution='waiting';task.attention='question';task.intervention={id:id('question'),kind:'question',phase:'integration',...output.question!,createdAt:now()};op.status='queued';this.history(task,output.question!.prompt);await this.persist(ctx,'Ask integration product question');}); return;
+    }
     if (await this.git.changed(candidate)) throw new Error('The integration worker left uncommitted changes; the primary branch was not updated.');
     const candidateCommit = await this.git.head(candidate);
-    if (candidateCommit === info.head) throw new Error('The integration worker did not create an integration commit.');
-    await this.git.verifyAcceptedCandidate(candidate, candidateCommit, info.head, result.baseCommit, result.sourceCommit);
+    const parents=(await repositoryCommand(candidate,['rev-list','--parents','-n','1',candidateCommit])).split(' ');
+    if (candidateCommit !== info.head && (parents.length !== 2 || parents[1] !== info.head)) throw new Error('The integration candidate must be one worker-created commit on current primary.');
+    let revised=output.status === 'revised'; let revisionReason='';
+    try { await this.git.verifyAcceptedCandidate(candidate,candidateCommit,info.head,result.baseCommit,result.sourceCommit,result.primaryBaseCommit ?? result.baseCommit); }
+    catch(error) { if (error instanceof RepositoryError && ['ACCEPTED_CHANGE_CONFLICT','ACCEPTED_CHANGE_MISMATCH'].includes(error.code)) { revised=true; revisionReason=error.message; } else throw error; }
+    if (revised) {
+      await this.prepareResult(ctx,task,candidate,info.head,info.head,{summary:output.summary,writtenResult:output.writtenResult || `The integration worker revised the accepted result while reconciling current primary. ${revisionReason}\n\n${result.writtenResult}`},result.includedResults ?? [],result.kind === 'combined' ? 'combined' : 'reconciliation',signal);
+      return;
+    }
     const checks: CheckResult[] = [];
     for (const command of ctx.record.recipe.check) checks.push(await this.runCommand(command, candidate, signal, lease));
     if (checks.some(check => check.status !== 'passed')) throw new Error(`Integration checks failed: ${checks.filter(check => check.status !== 'passed').map(check => check.output).join('\n')}`);
     if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Integration checks modified the candidate. The primary branch was not updated.');
-    if (info.head !== result.baseCommit) {
-      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan: task.plan, sourceCommit: candidateCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify the task's acceptance criteria and interactions with existing changes; do not change scope or infer a new user approval. Return {passed:boolean,summary:string}.\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
+    if (info.head !== result.baseCommit || candidateCommit === info.head) {
+      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. Return {passed:boolean,summary:string}.\nCandidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
       const reviewed = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
       checks.push({ command: 'Independent integrated-result review', status: reviewed.passed ? 'passed' : 'failed', output: reviewed.summary });
       if (!reviewed.passed) throw new Error(`Integrated result needs changes: ${reviewed.summary}`);
     }
+    this.assertIncludedCurrent(ctx,result); this.checkActive(task,signal);
+    if (task.result?.id !== result.id || task.acceptedResultId !== result.id || task.operation?.id !== op.id) throw new Error('This integration result is stale. Prepare and accept the current revision.');
     if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Verification changed the integration candidate. Prepare new evidence before publication.');
-    await this.git.verifyAcceptedCandidate(candidate, candidateCommit, info.head, result.baseCommit, result.sourceCommit);
+    await this.git.verifyAcceptedCandidate(candidate, candidateCommit, info.head, result.baseCommit, result.sourceCommit,result.primaryBaseCommit ?? result.baseCommit);
     await this.git.importCandidate(ctx.path, candidate, candidateCommit, `refs/bossbench/integrations/${op.id}/${op.epoch}`);
-    await this.mutate(ctx, async () => { this.checkActive(task, signal); op.candidateCommit = candidateCommit; op.workerRunId = task.runs.findLast(run => run.role === 'integrator')!.id; op.checks = checks; op.status = 'applying'; task.integration = 'applying'; await this.persist(ctx, 'Persist verified integration candidate before publication'); });
+    await this.mutate(ctx, async () => { this.checkActive(task, signal); this.assertIncludedCurrent(ctx,result); op.candidateCommit = candidateCommit; op.workerRunId = task.runs.findLast(run => run.role === 'integrator')!.id; op.checks = checks; op.status = 'applying'; task.integration = 'applying'; await this.persist(ctx, 'Persist verified integration candidate before publication'); });
     this.checkActive(task, signal);
     await this.git.publish(ctx.path, ctx.record.primaryBranch, info.head, candidateCommit);
     await this.options.afterPublish?.();
     if (!await this.git.isApplied(ctx.path, ctx.record.primaryBranch, candidateCommit)) throw new Error('The expected commit was not found on the primary branch.');
-    await this.mutate(ctx, async () => { op.appliedCommit = candidateCommit; op.status = 'applied'; task.integration = 'applied'; task.stage = 'complete'; task.execution = 'idle'; task.attention = 'none'; delete task.intervention; this.history(task, `Applied and verified commit ${candidateCommit.slice(0, 8)} on ${ctx.record.primaryBranch}.`); await this.persist(ctx, 'Record verified completion receipt'); });
+    await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
   private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease): Promise<CheckResult> {
     try { const output = await this.processes.run({ command, cwd, signal, lease }); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
     catch (error) { return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error) }; }
   }
-  private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal): Promise<string> {
-    const key = this.key(ctx.record.id, task.id);
+  private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {
+    if (task.archiveState === 'archiving') throw new Error('This task is being archived.');
+    const key = `${this.key(ctx.record.id, task.id)}/${manifest.id}`;
     const current = this.previews.get(key);
     if (current) { await this.processes.stopPreview(key); await this.processes.release(current.leaseId); this.previews.delete(key); }
     const recipe = ctx.record.recipe.preview;
     if (!recipe) throw new Error('This project has no preview command. Its written result is available.');
     const lease = await this.processes.allocate({ projectId: ctx.record.id, taskId: task.id, attemptId: id('preview') });
-    const resultId = task.result?.id;
+    const resultId = manifest.id;
     try {
       const preview = await this.processes.startPreview({ key, command: recipe, cwd: workspace, lease, signal, onExit: (reason, status) => {
         if (this.previews.get(key)?.leaseId !== lease.id) return;
@@ -564,12 +790,45 @@ export class BossbenchRuntime {
       this.emit(); return preview.url;
     } catch (error) { await this.processes.release(lease.id); throw error; }
   }
-  async getPreviewUrl(projectId: string, taskId: string): Promise<string> {
-    const key = this.key(projectId, taskId); const existing = this.previews.get(key); if (existing) return existing.url;
-    const ctx = this.context(projectId); const task = this.task(ctx, taskId); if (!task.result) throw new Error('A result is not ready yet.');
+  async getPreviewUrl(projectId: string, taskId: string, resultId?: string): Promise<string> {
+    const ctx = this.context(projectId); const task = this.task(ctx, taskId);
+    const manifest = resultId ? task.result?.id === resultId ? task.result : task.resultHistory?.find(result=>result.id===resultId) : task.result;
+    if (!manifest) throw new Error('This result revision is unavailable.');
+    const key=`${this.key(projectId,taskId)}/${manifest.id}`; const existing=this.previews.get(key); if(existing) return existing.url;
     const workspace = this.workspace(ctx, taskId, id('preview'));
-    await this.git.createWorkspace(ctx.path, workspace, task.result.sourceCommit);
-    return this.startPreview(ctx, task, workspace);
+    await this.git.createWorkspace(ctx.path, workspace, manifest.sourceCommit);
+    return this.startPreview(ctx, task, workspace,undefined,manifest);
+  }
+  async readArtifact(projectId:string,taskId:string,resultId:string,artifactPath:string):Promise<{filename:string;mediaType:string;base64:string}> {
+    const ctx=this.context(projectId); const task=ctx.record.tasks.find(task=>task.id===taskId) ?? await ctx.store.readArchived(taskId);
+    const result=task.result?.id===resultId ? task.result : task.resultHistory?.find(result=>result.id===resultId);
+    const artifact=result?.artifacts.find(item=>item.path===artifactPath); if(!artifact) throw new Error('This retained artifact is unavailable.');
+    return {filename:basename(artifact.path),mediaType:artifact.mediaType,base64:(await ctx.store.readArtifact(artifact)).toString('base64')};
+  }
+  async exportProject(projectId:string,destination:string):Promise<void> {
+    const ctx=this.context(projectId); await this.mutate(ctx,()=>ctx.store.exportBundle(destination));
+  }
+  async importProject(bundlePath:string,destination:string):Promise<Snapshot> {
+    const path=await RecordsStore.importBundle(bundlePath,destination);
+    return this.command({type:'connectProject',commandId:id('import'),path,provider:'codex'});
+  }
+  private async archiveCommand(ctx:ProjectContext,command:Extract<AppCommand,{type:'prepareCombinedResult'|'archiveTask'|'restoreTask'}>):Promise<void> {
+    if (ctx.record.commandIds.includes(command.commandId)) return;
+    if (command.type === 'restoreTask') {
+      await this.mutate(ctx,async()=>{const restored=await ctx.store.restore(ctx.record,command.taskId);ctx.record=restored;ctx.record.commandIds.push(command.commandId);await this.persist(ctx,'Record restored task command');}); return;
+    }
+    const task=this.task(ctx,command.taskId);
+    if(task.parentTaskId && ctx.record.tasks.some(parent=>parent.id===task.parentTaskId)) throw new Error('Archive the parent outcome to retain its delegated family together.');
+    const family=[task,...(task.childTaskIds ?? []).map(childId=>this.task(ctx,childId))]; const ids=new Set(family.map(item=>item.id));
+    await this.mutate(ctx,async()=>{for(const item of family) {item.archiveState='archiving';this.scheduler.remove(this.key(ctx.record.id,item.id));this.jobs.get(this.key(ctx.record.id,item.id))?.abort.abort();}await this.persist(ctx,'Begin explicit archive and revoke execution intent');});
+    try {
+      await Promise.all(family.map(item=>this.jobs.get(this.key(ctx.record.id,item.id))?.promise));
+      for(const [key,preview] of this.previews) if(preview.projectId===ctx.record.id && ids.has(preview.taskId)) {await this.processes.stopPreview(key);await this.processes.release(preview.leaseId);this.previews.delete(key);}
+      await this.refreshRecoveryHolds();
+      if(this.processes.recoveryIssues().some(issue=>issue.projectId===ctx.record.id && issue.taskId && ids.has(issue.taskId))) throw new Error('Archive requires verified shutdown of every previous worker and preview. Unknown process ownership remains fenced.');
+      if(family.some(item=>this.scheduler.isActive(this.key(ctx.record.id,item.id)))) throw new Error('Archive is waiting for confirmed process shutdown. Its records and resources are retained.');
+      await this.mutate(ctx,async()=>{for(const item of family) {if(item.stage!=='complete' && await this.noteAppliedCandidate(ctx,item)) {if(item.operation!.checks.some(check=>check.status!=='passed')) throw new Error('Applied changes require verification recovery before archival.');await this.completeReceipt(ctx,item,item.operation!.appliedCommit,true);} else if(item.stage==='applying') {item.stage=item.result?'results':'planning';item.integration='failed';if(item.operation)item.operation.status='failed';}item.archiveState='active';if(item.stage==='complete' || item.stage==='cancelled') {item.execution='idle';item.attention='none';delete item.intervention;} else if(item.stage==='results' && !item.operation) {item.execution='idle';item.attention='result-ready';delete item.intervention;} else item.execution='interrupted';for(const run of item.runs) if(run.status==='running') {run.status='interrupted';run.finishedAt=now();}}const archiveRecord=structuredClone(ctx.record);archiveRecord.revision++;archiveRecord.commandIds.push(command.commandId);ctx.record=await ctx.store.archive(archiveRecord,[...ids]);this.emit();});
+    } catch(error) {await this.mutate(ctx,async()=>{for(const item of family) if(ctx.record.tasks.includes(item)) {item.archiveState='failed';this.block(item,`Archive could not finish; retained records remain available. ${String(error)}`);}await this.persist(ctx,'Record incomplete archive');});throw error;}
   }
   async waitForIdle(): Promise<void> {
     for (;;) {

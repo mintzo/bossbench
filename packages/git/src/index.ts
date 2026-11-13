@@ -129,31 +129,38 @@ export class RepositoryService {
     catch (error) { if ((error as { code?: number }).code === 1) return false; throw error; }
   }
 
-  /** Validate a worker-created commit against the exact accepted patch on the current base.
-   * The temporary index is an independent verifier: it never changes a checkout or publishes a commit.
-   */
-  async verifyAcceptedCandidate(repo: string, candidateCommit: string, currentBase: string, acceptedBase: string, acceptedSource: string): Promise<{ tree: string; changedPaths: string[] }> {
-    [candidateCommit, currentBase, acceptedBase, acceptedSource].forEach(oid);
+  /** Verify immutable deltas in an independent index; the harness never commits application changes. */
+  async verifyAcceptedCandidate(repo: string, candidateCommit: string, currentBase: string, acceptedBase: string, acceptedSource: string, lineageBase = acceptedBase): Promise<{ tree: string; changedPaths: string[] }> {
+    return this.verifyCombinedCandidate(repo, candidateCommit, currentBase, [{ baseCommit: acceptedBase, sourceCommit: acceptedSource }], lineageBase);
+  }
+
+  async verifyCombinedCandidate(repo: string, candidateCommit: string, currentBase: string, sources: {baseCommit: string; sourceCommit: string}[], lineageBase = currentBase): Promise<{ tree: string; changedPaths: string[] }> {
+    [candidateCommit, currentBase, lineageBase, ...sources.flatMap(source => [source.baseCommit, source.sourceCommit])].forEach(oid);
     const parents = (await git(repo, ['rev-list', '--parents', '-n', '1', candidateCommit])).split(' ');
-    if (parents.length !== 2 || parents[1] !== currentBase) throw new RepositoryError('INVALID_CANDIDATE', 'The integration worker must create one commit directly on the current primary base.');
+    if (candidateCommit !== currentBase && (parents.length !== 2 || parents[1] !== currentBase)) throw new RepositoryError('INVALID_CANDIDATE', 'The integration worker must create one commit directly on the current primary base.');
     try {
-      await git(repo, ['merge-base', '--is-ancestor', acceptedBase, acceptedSource]);
-      await git(repo, ['merge-base', '--is-ancestor', acceptedBase, currentBase]);
+      await git(repo, ['merge-base', '--is-ancestor', lineageBase, currentBase]);
+      for (const source of sources) await git(repo, ['merge-base', '--is-ancestor', source.baseCommit, source.sourceCommit]);
     } catch { throw new RepositoryError('BASE_REWRITTEN', 'The recorded source or primary history changed. Prepare and accept a fresh result.'); }
     const index = path.resolve(repo, await git(repo, ['rev-parse', '--git-path', `bossbench-verify-${randomUUID()}.index`]));
-    const env = { GIT_INDEX_FILE: index };
+    const env = { GIT_INDEX_FILE: index }; const changedPaths = new Set<string>();
     try {
       await git(repo, ['read-tree', currentBase], { env });
-      const patch = await git(repo, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', acceptedBase, acceptedSource, '--']);
-      if (patch) {
-        try { await git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patch + '\n' }); }
-        catch { throw new RepositoryError('ACCEPTED_CHANGE_CONFLICT', 'The accepted change does not apply cleanly to current primary. Request changes to prepare a fresh result; no conflict decision was guessed.'); }
+      // Git's three-way add/add path consults index stat entries even with --cached.
+      // Refresh only the private index; differing candidate files remain unchanged in its tree.
+      try { await git(repo,['update-index','--refresh'],{env}); } catch(error) {if((error as {code?:number}).code!==1)throw error;}
+      for (const source of sources) {
+        const patch = await git(repo, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', source.baseCommit, source.sourceCommit, '--']);
+        if (patch) {
+          try { await git(repo, ['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], { env, input: patch + '\n' }); }
+          catch { throw new RepositoryError('ACCEPTED_CHANGE_CONFLICT', 'The accepted change requires conflict resolution. A worker must prepare fresh evidence for any changed result.'); }
+        }
+        for (const name of (await git(repo, ['diff', '--no-renames', '--name-only', '-z', source.baseCommit, source.sourceCommit, '--'])).split('\0').filter(Boolean)) changedPaths.add(name);
       }
       const expectedTree = await git(repo, ['write-tree'], { env });
       const actualTree = await git(repo, ['rev-parse', `${candidateCommit}^{tree}`]);
       if (expectedTree !== actualTree) throw new RepositoryError('ACCEPTED_CHANGE_MISMATCH', 'The integration candidate changes more than the accepted result. New evidence and acceptance are required.');
-      const changedPaths = (await git(repo, ['diff', '--no-renames', '--name-only', '-z', acceptedBase, acceptedSource, '--'])).split('\0').filter(Boolean);
-      return { tree: expectedTree, changedPaths };
+      return { tree: expectedTree, changedPaths: [...changedPaths] };
     } finally { await rm(index, { force: true }); await rm(`${index}.lock`, { force: true }); }
   }
 

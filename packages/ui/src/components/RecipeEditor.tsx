@@ -1,0 +1,41 @@
+import React from 'react';
+import type { CommandSpec, ProjectRecipe } from '../../../contracts/src/index';
+import { Icon } from './primitives';
+
+export function validRecipe(recipe: ProjectRecipe): boolean {
+  const valid = (value: CommandSpec) => value.command.trim().length > 0 && value.command.length <= 4096 &&
+    value.args.every(argument => typeof argument === 'string' && argument.length <= 8192);
+  return recipe.check.every(valid) && (recipe.prepare || []).every(valid) && (recipe.capture || []).every(valid) && (!recipe.preview || valid(recipe.preview)) &&
+    (recipe.artifacts || []).every(path => path.length > 0 && !path.startsWith('/') && !path.includes('\\') && !path.split('/').some(part => !part || part === '..' || part === '.'));
+}
+
+function CommandFields({ value, onChange, onRemove, label }: {
+  value: CommandSpec; onChange: (value: CommandSpec) => void; onRemove: () => void; label: string;
+}) {
+  return <div className="recipe-command">
+    <div className="recipe-command-heading"><strong>{label}</strong><button type="button" className="icon-button" aria-label={`Remove ${label.toLowerCase()}`} onClick={onRemove}><Icon name="close" size={15}/></button></div>
+    <div className="recipe-command-fields"><label>Program<input aria-label={`${label} program`} value={value.command} onChange={event => onChange({ ...value, command: event.target.value })} placeholder="npm"/></label>
+      <label>Arguments<span className="field-note">One per line</span><textarea aria-label={`${label} arguments`} rows={2} value={value.args.join('\n')} onChange={event => onChange({ ...value, args: event.target.value ? event.target.value.split('\n') : [] })} placeholder={'run\ndev'}/></label></div>
+  </div>;
+}
+
+export function RecipeEditor({ value, onChange }: { value: ProjectRecipe; onChange: (value: ProjectRecipe) => void }) {
+  const commands = (kind: 'prepare' | 'check' | 'capture', title: string) => {
+    const items = value[kind] || [];
+    return <section className="recipe-group"><div className="section-heading"><h4>{title}</h4><button type="button" className="text-button" onClick={() => onChange({ ...value, [kind]: [...items, { command: '', args: [] }] })}><Icon name="plus" size={13}/> Add command</button></div>
+      {items.map((item, index) => <CommandFields key={index} label={`${title} ${index + 1}`} value={item} onChange={next => onChange({ ...value, [kind]: items.map((command, at) => at === index ? next : command) })} onRemove={() => onChange({ ...value, [kind]: items.filter((_command, at) => at !== index) })}/>)}
+      {!items.length && <p className="field-note">{kind === 'check' ? 'No automated command configured. Each result still records the checks and evidence it provides.' : 'No preparation commands configured.'}</p>}
+    </section>;
+  };
+  return <section className="settings-section recipe-editor"><h3>How this project runs</h3><p className="intro-copy">Reusable setup and verification instructions help each worker prepare a result you can use.</p>
+    {commands('prepare', 'Prepare')}{commands('check', 'Verify')}{commands('capture', 'Capture evidence')}
+    <section className="recipe-group"><div className="section-heading"><h4>Web preview</h4>{!value.preview && <button type="button" className="text-button" onClick={() => onChange({ ...value, preview: { command: '', args: [] } })}><Icon name="plus" size={13}/> Add preview</button>}</div>
+      {value.preview ? <CommandFields label="Preview" value={value.preview} onChange={preview => onChange({ ...value, preview })} onRemove={() => { const { preview: _preview, ...rest } = value; onChange(rest); }}/> : <p className="field-note">Written results and retained artifacts work without a web preview.</p>}
+    </section>
+    <label className="resource-label">Retained result files<textarea aria-label="Retained result files" rows={3} placeholder={'reports/result.md\nscreenshots/preview.png'} value={(value.artifacts || []).join('\n')} onChange={event => onChange({ ...value, artifacts: event.target.value.split('\n').map(path => path.trim()).filter(Boolean) })}/></label>
+    <p className="field-note">Project-relative files to retain with each result. One path per line; no wildcard patterns. Size limits are checked before results are retained.</p>
+    <label className="resource-label">Inspection guidance<textarea aria-label="Inspection guidance" rows={3} value={value.inspection || ''} onChange={event => onChange({ ...value, inspection: event.target.value })} placeholder="What should someone try or look for when opening the result?"/></label>
+    <p className="field-note">Programs run in the assigned project workspace. Preview servers receive an allocated PORT. Commands are executed directly; shell operators such as | and && are not interpreted.</p>
+    {!validRecipe(value) && <p className="field-error">Each command needs a program name. Remove any empty command before saving.</p>}
+  </section>;
+}

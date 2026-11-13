@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isLoopbackUrl, isSameOriginNavigation, validateCommand } from './security';
+import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
 
 describe('desktop security boundaries', () => {
   it('restricts preview addresses to local HTTP origins without credentials', () => {
@@ -31,5 +31,19 @@ describe('desktop security boundaries', () => {
     for (const dependsOn of [['t'], ['same', 'same'], [''], [' whitespace '], Array.from({ length: 101 }, (_, i) => String(i)), 'other']) expect(() => validateCommand({ ...command, dependsOn })).toThrow();
     expect(() => validateCommand({ ...command, resources: ['x'.repeat(201)] })).toThrow();
     expect(() => validateCommand({ type: 'createTask', commandId: 'c', projectId: 'p', description: 'A task', start: true, dependsOn: [''], resources: [] })).toThrow();
+  });
+});
+
+ describe('portable evidence boundaries', () => {
+  it('rejects artifact paths outside a retained result', () => {
+    expect(isSafeArtifactPath('reports/result.md')).toBe(true);
+    for (const path of ['../secret', '/etc/passwd', 'reports/../secret', 'C:/secret', 'reports\\secret', 'reports//file', 'reports/./file', '']) expect(isSafeArtifactPath(path)).toBe(false);
+  });
+  it('validates recipe capture and artifact additions before privileged execution', () => {
+    const command = { type: 'updateRecipe', commandId: 'c', projectId: 'p', recipe: { check: [], capture: [{ command: 'node', args: ['capture.mjs'] }], artifacts: ['evidence.json'], inspection: 'Open the report.' } };
+    expect(() => validateCommand(command)).not.toThrow();
+    expect(() => validateCommand({ ...command, recipe: { ...command.recipe, artifacts: ['../private'] } })).toThrow();
+    expect(() => validateCommand({ ...command, recipe: { ...command.recipe, capture: [{ command: 'node', args: 'capture.mjs' }] } })).toThrow();
+    expect(() => validateCommand({ type: 'updateTaskConfiguration', commandId: 'c', projectId: 'p', taskId: 't' })).not.toThrow();
   });
 });

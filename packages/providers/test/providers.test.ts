@@ -15,10 +15,21 @@ const request = (extra: Partial<AgentRunRequest> = {}): AgentRunRequest => ({ id
 const mock = (mode = 'success') => new CodexAdapter({ executable: process.execPath, args: [fixture, mode], requestTimeoutMs: 2000, runTimeoutMs: 5000 });
 
 describe('Codex adapter protocol', () => {
+  it('freezes provider defaults and preserves a stale account snapshot on refresh failure', async () => {
+    const options = { executable: process.execPath, args: [fixture, 'success'], requestTimeoutMs: 2000 };
+    const provider = new CodexAdapter(options);
+    expect(await provider.resolveConfiguration({provider:'codex'})).toMatchObject({configuration:{provider:'codex',model:'test-model',effort:'low'}});
+    const allowance = await provider.accountAllowance();
+    expect(allowance).toMatchObject({status:'available',scope:'account',windows:[{id:'codex:primary',usedPercent:25,windowMinutes:300}]});
+    expect(allowance.windows).toHaveLength(1); // Multi-bucket and legacy views represent the same meter.
+    options.args = [fixture, 'quota-failed'];
+    expect(await provider.accountAllowance()).toMatchObject({status:'stale',updatedAt:allowance.updatedAt,windows:allowance.windows});
+  });
   it('uses discovered models, keeps Boss read-only, and does not sum repeated usage totals', async () => {
     const result = await mock().run(request());
     expect(result.structured).toEqual({ summary: 'ok', sandbox: 'readOnly' });
-    expect(result.usage).toEqual({ status: 'measured', inputTokens: 12, outputTokens: 4, totalTokens: 16, model: 'test-model' });
+    expect(result.usage).toMatchObject({ status: 'measured', inputTokens: 12, outputTokens: 4, totalTokens: 16, model: 'test-model', measurementId: 'test' });
+    expect(result.actualConfiguration).toEqual({ provider: 'codex', model: 'test-model', effort: 'low' });
   });
   it('confines a worker to the assigned workspace sandbox', async () => {
     expect((await mock().run(request({ role: 'worker' }))).structured).toMatchObject({ sandbox: 'workspaceWrite' });

@@ -22,6 +22,10 @@ export class FakeAdapter implements AgentAdapter {
     const parallel = /parallel demo:\s*(alpha|beta|combined)\b/i.exec(description)?.[1]?.toLowerCase();
     const demoContents: Record<string, string> = { alpha: 'Alpha result\n', beta: 'Beta result\n', combined: 'Alpha result\nBeta result\n' };
     if (request.role === 'boss') {
+      if (/delegated demo/i.test(description)) {
+        const plan = { title: 'Delegated demo', summary: 'Prepare independent alpha and beta results, then combine their accepted outputs.', acceptanceCriteria: ['alpha.txt and beta.txt contain their expected results.', 'combined.txt contains both accepted results.'], steps: ['Prepare independent results.', 'Combine accepted outputs.', 'Review the final workspace.'], question: null, tickets: [ { key: 'alpha', title: 'Alpha', description: 'Parallel demo: alpha', steps: ['Write and verify alpha.txt.', 'Commit alpha.txt.'], resources: [], acceptanceCriteria: ['alpha.txt contains Alpha result.'], dependsOn: [] }, { key: 'beta', title: 'Beta', description: 'Parallel demo: beta', steps: ['Write and verify beta.txt.', 'Commit beta.txt.'], resources: [], acceptanceCriteria: ['beta.txt contains Beta result.'], dependsOn: [] }, { key: 'combined', title: 'Combined', description: 'Parallel demo: combined', steps: ['Read the accepted alpha and beta files.', 'Write, verify, and commit combined.txt.'], resources: [], acceptanceCriteria: ['combined.txt contains both accepted results.'], dependsOn: ['alpha', 'beta'] } ] };
+        return { text: JSON.stringify(plan), structured: plan, usage: { status: 'unavailable' } };
+      }
       if (parallel) {
         const plan = { title: `Parallel demo: ${parallel}`, summary: `Prepare ${parallel}.txt in an isolated workspace.`, acceptanceCriteria: [`${parallel}.txt contains the verified ${parallel} result.`, ...(parallel === 'combined' ? ['The combined result includes the accepted alpha and beta outputs.'] : [])], steps: ['Inspect the assigned workspace.', ...(parallel === 'combined' ? ['Read alpha.txt and beta.txt.'] : []), `Write and check ${parallel}.txt.`, 'Commit the scoped result.'], question: null };
         return { text: JSON.stringify(plan), structured: plan, usage: { status: 'unavailable' } };
@@ -35,6 +39,12 @@ export class FakeAdapter implements AgentAdapter {
       return { text: JSON.stringify({ ...plan, question: plan.question ?? null }), structured: { ...plan, question: plan.question ?? null }, usage: { status: 'unavailable' } };
     }
     if (request.role === 'reviewer') {
+      if (/delegated demo/i.test(description)) {
+        let passed = true;
+        for (const [name, expected] of Object.entries(demoContents)) { try { if (await readFile(join(request.cwd, `${name}.txt`), 'utf8') !== expected) passed = false; } catch { passed = false; } }
+        const structured = { passed, summary: passed ? 'All delegated outputs match their accepted content.' : 'A delegated output is missing or incorrect.' };
+        return { text: structured.summary, structured, usage: { status: 'unavailable' } };
+      }
       if (parallel) {
         let passed = false;
         try { passed = (await readFile(join(request.cwd, `${parallel}.txt`), 'utf8')) === demoContents[parallel]; } catch { /* Missing output is a failed review. */ }
@@ -89,14 +99,15 @@ export class FakeAdapter implements AgentAdapter {
       const structured = { summary: 'Newsletter signup is ready.', writtenResult: 'Added an accessible email form with browser validation and local confirmation. This sample does not send email or store subscriber data on a server.', commit };
       return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
     }
-    const source = hash(context.sourceCommit, 'sourceCommit'); const base = hash(context.baseCommit, 'baseCommit');
+    const sources = Array.isArray(context.sources) && context.sources.length ? context.sources as {sourceCommit:unknown;baseCommit:unknown}[] : [{ sourceCommit: context.sourceCommit, baseCommit: context.baseCommit }];
     const operation = context.operationId;
     if (typeof operation !== 'string' || !/^[A-Za-z0-9_-]+$/.test(operation)) throw new Error('Missing or invalid completion operation ID.');
-    const patch = await git(['diff', '--binary', base, source, '--']);
-    if (patch) {
-      await git(['apply', '--index', '--binary', '-'], patch);
-      await git([...gitIdentity, 'commit', '-m', `Apply accepted sample result\n\nBossbench-Operation: ${operation}\nBossbench-Source: ${source}`]);
+    for (const entry of sources) {
+      const source = hash(entry.sourceCommit, 'sourceCommit'); const base = hash(entry.baseCommit, 'baseCommit');
+      const patch = await git(['diff', '--binary', base, source, '--']);
+      if (patch) await git(['apply', '--3way', '--index', '--binary', '-'], patch);
     }
+    if ((await git(['diff', '--cached', '--name-only'])).trim()) await git([...gitIdentity, 'commit', '-m', `Apply accepted sample result\n\nBossbench-Operation: ${operation}\n${sources.map(entry => `Bossbench-Source: ${entry.sourceCommit}`).join('\n')}`]);
     const commit = (await git(['rev-parse', 'HEAD'])).trim();
     const structured = { summary: 'Accepted result integrated in the isolated candidate.', commit };
     return { text: structured.summary, structured, usage: { status: 'unavailable' } };

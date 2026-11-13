@@ -5,7 +5,11 @@ const api: BossbenchAPI = {
   snapshot: () => ipcRenderer.invoke('bossbench:snapshot'),
   command: command => ipcRenderer.invoke('bossbench:command', command),
   chooseDirectory: () => ipcRenderer.invoke('bossbench:choose-directory'),
-  openPreview: (projectId, taskId) => ipcRenderer.invoke('bossbench:open-preview', projectId, taskId),
+  openPreview: (projectId, taskId, resultId) => ipcRenderer.invoke('bossbench:open-preview', projectId, taskId, resultId),
+  exportProject: projectId => ipcRenderer.invoke('bossbench:export-project', projectId),
+  importProject: () => ipcRenderer.invoke('bossbench:import-project'),
+  openArtifact: (projectId, taskId, resultId, artifactPath) => ipcRenderer.invoke('bossbench:open-artifact', projectId, taskId, resultId, artifactPath),
+  saveArtifact: (projectId, taskId, resultId, artifactPath) => ipcRenderer.invoke('bossbench:save-artifact', projectId, taskId, resultId, artifactPath),
   subscribe(listener) {
     const receive = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);
     ipcRenderer.on('bossbench:snapshot-changed', receive);

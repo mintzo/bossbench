@@ -11,6 +11,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.method === 'initialize') result(message.id, { userAgent: 'mock' });
   if (message.method === 'account/read') result(message.id, { account: { type: 'apiKey' } });
+  if (message.method === 'account/rateLimits/read') {
+    if (mode === 'quota-failed') send({id:message.id,error:{code:-1,message:'Account service unavailable'}});
+    else result(message.id,{rateLimits:{primary:{usedPercent:25,resetsAt:2000000000,windowDurationMins:300}},rateLimitsByLimitId:{codex:{limitName:'Codex',primary:{usedPercent:25,resetsAt:2000000000,windowDurationMins:300}}}});
+  }
   if (message.method === 'model/list') result(message.id, { data: [{ id: 'test-model', model: 'test-model', displayName: 'Test model', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }], nextCursor: null });
   if (message.method === 'thread/start') {
     if (message.params.approvalPolicy !== 'on-request' || message.params.approvalsReviewer !== 'user') throw new Error('Unsafe approval settings');

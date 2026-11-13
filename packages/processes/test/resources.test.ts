@@ -20,6 +20,15 @@ async function setup() {
 afterEach(async () => { await Promise.all(managers.splice(0).map(manager => manager.shutdown())); await Promise.all(dirs.splice(0).map(path => rm(path, { force: true, recursive: true }))); });
 
 describe('execution resource isolation', () => {
+  it('honors complete provider environments and preserves only explicit native cache paths', async () => {
+    const { manager, lease, cwd } = await setup(); const previous = process.env.BOSSBENCH_TEST_OMITTED;
+    process.env.BOSSBENCH_TEST_OMITTED = 'must-not-be-resurrected';
+    try {
+      const owned = await manager.providerProcess(lease, {command:process.execPath,args:['-e',"console.log(JSON.stringify({omitted:process.env.BOSSBENCH_TEST_OMITTED,cache:process.env.XDG_CACHE_HOME,data:process.env.BOSSBENCH_RUN_DATA_DIR}))"],cwd,env:{XDG_CACHE_HOME:'/fixture/native-cache'},preserveNativeCache:true});
+      let output=''; owned.child.stdout.on('data',chunk=>{output+=String(chunk);});await new Promise<void>(accept=>owned.child.stdout.once('end',accept));await owned.stop();
+      expect(JSON.parse(output)).toEqual({cache:'/fixture/native-cache',data:lease.env.BOSSBENCH_RUN_DATA_DIR});
+    } finally { if(previous===undefined)delete process.env.BOSSBENCH_TEST_OMITTED;else process.env.BOSSBENCH_TEST_OMITTED=previous; }
+  });
   it('gives concurrent runs separate writable data, temp, browser and cache without changing the source', async () => {
     const { manager, lease, cwd } = await setup();
     const second = await manager.allocate({ projectId: 'project', taskId: 'other', attemptId: 'attempt' });

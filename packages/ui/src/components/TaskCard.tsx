@@ -1,0 +1,25 @@
+import React from 'react';
+import type { Task } from '../../../contracts/src/index';
+import { canComplete, isWaiting, latestUpdate, needsAnswer, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
+import { Icon } from './primitives';
+import { summarizeRuns } from '../usage';
+
+export function TaskCard({ task, busy, onOpen, onComplete, onStart, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
+  const ready = canComplete(task), issue = needsAnswer(task) || needsRecovery(task);
+  const usage = summarizeRuns([...task.runs, ...(children || []).flatMap(child => child.runs)]);
+  return <article data-task-id={task.id} className={`task-card ${issue ? 'needs-attention' : ''} ${task.stage === 'complete' ? 'completed-card' : ''}`} draggable={ready && !busy} onDragStart={event => { event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; onDrag(); }} onDragEnd={onDragEnd}>
+    <div className="card-topline"><span className={`task-stage ${issue ? 'amber' : isWaiting(task) ? 'slate' : task.stage === 'complete' ? 'green' : 'blue'}`}>{taskStatus(task)}</span><span className="task-code">{task.id.slice(-6).toUpperCase()}</span>{(ready || (!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage))) && <details className="card-menu"><summary aria-label={`Actions for ${task.title}`}>•••</summary><div>{ready && <><button disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button disabled={busy} onClick={onRequestChanges}>Request changes</button></>}{!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage) && <button disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>Archive task</button>}</div></details>}</div>
+    <button className="card-title" onClick={onOpen}>{task.title}</button><p className="card-summary">{task.result?.summary || task.plan?.summary || task.description}</p>
+    {task.stage === 'applying' && task.execution === 'running' && <div className="inline-progress"><span className="small-spinner"/> Applying accepted changes</div>}
+    {issue && <button className="card-question" onClick={onOpen}><Icon name="chat" size={15}/><span>{task.intervention?.prompt || task.operation?.error || latestUpdate(task)}</span><Icon name="chevron" size={12}/></button>}
+    {isWaiting(task) && <div className="card-waiting"><Icon name="clock" size={14}/><span>{task.waitingReason || (task.execution === 'queued' ? 'Queued for an available slot' : 'Waiting for prerequisite work')}</span></div>}
+    {!!task.dependsOn?.length && <button className="dependency-badge" onClick={onOpen}>{task.dependsOn.length} {task.dependsOn.length === 1 ? 'prerequisite' : 'prerequisites'}</button>}
+    {!!children?.length && <button className="ticket-progress" onClick={onToggleChildren}><span>{children.filter(child => child.stage === 'complete').length}/{children.length} tickets complete</span><span>{expanded ? 'Hide tickets' : 'Show tickets'} <Icon name="chevron" size={11}/></span></button>}
+    <div className="card-meta"><span className="agent-avatar"><Icon name={task.stage === 'planning' ? 'spark' : 'activity'} size={12}/></span><button className="card-config" onClick={onOpen} title={[providerNames[task.configuration.provider], task.configuration.model, task.configuration.effort].filter(Boolean).join(' · ')}>{task.stage === 'planning' ? 'Boss' : providerNames[task.configuration.provider]}{task.configurationMode === 'override' && <span> · custom</span>}</button><span className="card-time">{timeLabel(task.updatedAt)}</span></div>
+    {usage.totalTokens !== undefined && <button className="card-usage" onClick={onOpen}>{usage.totalTokens.toLocaleString()} tokens{usage.tokenStatus === 'partial' ? ' · partial' : ''}</button>}
+    {ready && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button><button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button></div>}
+    {task.stage === 'backlog' && <button className="card-start" disabled={busy} onClick={onStart}><Icon name="play" size={14}/> Start task<Icon name="arrow" size={14}/></button>}
+    {needsRecovery(task) && !task.intervention && <button className="card-start" disabled={busy} onClick={onRetry}><Icon name="retry" size={14}/> Retry task</button>}
+    {task.stage === 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Applied and verified</div>}
+  </article>;
+}

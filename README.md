@@ -2,11 +2,11 @@
 
 Bossbench is a local macOS workspace for directing coding agents. Describe an outcome to Boss, answer a necessary question, and let a worker prepare a result. Complete accepts the selected result and delegates a verified commit to the project's primary branch.
 
-The first two milestones provide a complete task workflow and parallel execution with dependencies. The implementation uses Electron, React, TypeScript, a separate local runtime, repository-owned records, SQLite operational state, and isolated worker clones.
+Bossbench provides complete task workflows, parallel delegated tickets, combined results, revision feedback, and portable project records. It uses Electron, React, TypeScript, a separate local runtime, repository-owned records, SQLite operational state, and isolated worker clones. Installer packaging and public distribution are deferred.
 
 ## Run locally
 
-Use Node.js 22.13 or newer, npm 10 or newer, Git, and an installed/authenticated Codex CLI for real agent work. The deterministic sample provider works without a model account.
+Use a supported Node LTS release (22.13+, 24, or 26), npm 10 or newer, Git, and an installed/authenticated agent for real work. The deterministic sample provider works without a model account.
 
 ```sh
 npm ci
@@ -17,9 +17,9 @@ Run these commands from this repository. Its `.npmrc` selects the public registr
 
 Electron downloads its binary on first use. If that download needs to be completed explicitly, run `node node_modules/electron/install.js`.
 
-In the application, create a sample project and choose the sample provider for a repeatable demonstration, or Codex for a real agent. Try: “Add a newsletter signup with an accent color. Ask me which color to use.” Answer the question, then use Complete on the result card. Opening the result first is optional.
+In the application, create a sample project and choose the sample provider for a repeatable demonstration, or an available Codex or Claude connection for a real agent. Try: “Add a newsletter signup with an accent color. Ask me which color to use.” Answer the question, then use Complete on the result card. Opening the result first is optional.
 
-You can also connect an existing committed Git repository. The sample provider is restricted to sample repositories. Bossbench detects common npm test/build scripts; reusable preparation, checking, and preview recipes are accepted by the runtime connection API. The sample has a built-in preview recipe. Full recipe editing and broader automatic preview discovery are later work.
+You can also connect an existing committed Git repository. The sample provider is restricted to sample repositories. Bossbench detects common npm test/build scripts. Project settings let you edit preparation, checking, preview, and evidence-capture recipes with explicit commands and arguments. The sample has a built-in preview recipe. Dirty checkout contents are left untouched.
 
 ## Build and verify
 
@@ -32,11 +32,18 @@ npm run demo
 npm run smoke:real
 npm run demo:m2
 npm run smoke:m2-real
+npm run demo:milestones
+npm run smoke:feature-real
+npm run smoke:claude-real
 ```
 
 `demo` runs the whole workflow with a deterministic agent and real Git operations. `smoke:real` uses the installed Codex connection and consumes account usage. Both create disposable sample repositories, exercise a question and restart, complete without opening evidence, verify the primary commit, and restart again. Reports are written under `.bossbench-local/`.
 
 `demo:m2` and `smoke:m2-real` run two independent tickets concurrently, then complete them through the repository's integration queue. A third ticket waits for both verified completions, reads their applied changes, and produces a combined result. The scripts verify separate workspaces, writable data directories and healthy preview ports, exact final contents, and restart recovery. The real smoke uses Codex account usage.
+
+`demo:milestones` exercises Boss-created delegated tickets and combined evidence, prerequisite feedback and downstream regeneration, one accepted feature integration, written-result revisions, retained binary-safe artifacts, archive, export/import after removing the original repository and local state, restored previews, and restart.
+
+`smoke:feature-real` proves a Boss-delegated three-ticket feature with real Codex, isolated prerequisite assembly, a combined result, one accepted integration commit, and restart. `smoke:claude-real` runs planning, implementation, independent review, direct completion, artifact capture, and restart with installed Claude authentication. These opt-in commands consume account usage. Provider versions, authentication modes, and tool boundaries are recorded in [ADR 006](docs/adr/006-provider-portability.md).
 
 The desktop smoke script runs against its own temporary application data:
 
@@ -44,6 +51,8 @@ The desktop smoke script runs against its own temporary application data:
 npm run build
 node --import tsx scripts/ui-smoke.ts
 npm run smoke:m2-ui
+npm run smoke:m3-ui
+npm run smoke:m5-ui
 ```
 
 Tests use temporary repositories and fake provider processes; the standard test suite does not call a model. SQLite may print an experimental-API warning under some supported Node versions.
@@ -52,26 +61,32 @@ Tests use temporary repositories and fake provider processes; the standard test 
 
 - Multiple project connections, Boss/Add task conversations, backlog, board, task details, questions, result cards, and project settings.
 - Durable planning, automatic delegation after answers, independent review runs, written results, configured checks, and sample web previews.
-- Dependency selection, cycle rejection, shared-resource keys, and durable queue reasons. Dependencies become eligible after accepted results are verified on the primary branch.
+- Boss-created ticket graphs with isolated prerequisite assembly and one combined result. Accepting the combined result explicitly accepts its listed current ticket revisions; source changes reach primary only after verified completion.
+- Immutable result history, feedback, downstream evidence invalidation, historical previews, and new acceptance when a reconciled result changes.
+- Dependency selection, cycle rejection, shared-resource keys, and durable queue reasons. External dependencies require verified completion; internal feature dependencies can use reviewed sibling revisions in an isolated workspace.
 - Fair scheduling across projects with configurable project, global, and provider limits. Defaults allow two jobs per project and four globally; each job runs its Boss, worker, and reviewer sequentially within one slot.
-- Codex app-server integration with model discovery, structured output, cancellation, measured token usage when available, and explicit permission boundaries.
+- Codex app-server and installed Claude Agent SDK adapters, provider/model/effort discovery, immutable requested and actual run settings, structured output, cancellation, and explicit permission boundaries.
+- Task and project consumption, retained archived usage, model breakdowns, and separately scoped account-limit windows with unavailable/stale states.
 - Separate worker clones with no source remote. Agents create their commits; the runtime validates and publishes accepted candidates.
 - Direct Complete, Applying progress, clean-checkout publication, dirty-checkout blockers, retry, and reconciliation of a commit applied before its receipt was saved.
 - A separate `bossbench/state` branch containing portable task records and readable results. Local SQLite stores project locations; preview processes and URLs are transient.
 - Isolated preview windows without the application's privileged bridge, Node integration, or provider credentials.
 - Separate per-attempt data, temporary, browser and cache directories; owned child-process cleanup; preview port leases and readiness checks; conservative recovery of unknown previous processes.
+- Repository-retained artifacts with size limits and integrity checks, outcome-family archival/restoration, version migration, and self-contained project bundles.
 
 To try dependencies in the desktop, add two independent tasks to Backlog, then add a third and select both under its dependencies. Start all three. The third shows its waiting reason until both prerequisite results are completed. Concurrency settings are in Project settings. Shared-resource keys serialize execution and integration jobs that access the same external mutable resource; preview recipes must use their separately assigned runtime directories.
 
 ## Current boundaries
 
-The complete workflow is available with Codex and the sample provider. Claude is detected but explicitly unavailable in this build; its full adapter remains a later milestone. Provider permission requests requiring expanded authority are declined and reported; the application does not silently bypass agent sandboxes. Workers cannot access the network in this initial provider configuration.
+Provider availability depends on the installed agent's authentication, supported version, and selected model entitlement. Bossbench does not store credentials or rewrite global provider preferences. Permission requests requiring expanded authority are declined and reported. Claude and Codex have distinct supported tool boundaries; consult the provider compatibility notes before promising an authentication mode or capability.
 
-Integrations run one at a time per repository. When primary advances, an accepted patch may still integrate if it applies cleanly, the candidate exactly preserves that patch, configured checks pass, and a fresh independent review passes. Conflicts or changed behavior require a fresh result and acceptance. Automatic conflict reconciliation is not implemented yet. A dirty primary checkout is never stashed, reset, or committed by Bossbench.
+Integrations run one at a time per repository. When primary advances, an accepted patch may still integrate if three-way application preserves the accepted change, configured checks pass, and a fresh independent review passes. Workers can prepare a reconciled revision or ask a product question; changed results require fresh acceptance. An ambiguous candidate never silently publishes. A dirty primary checkout is never stashed, reset, or committed by Bossbench.
 
-Each task currently has one ticket, with explicit dependencies between tasks. Automatic Boss decomposition, combined multi-ticket previews, retained binary evidence, archive/export/restore controls, complete usage/account allowance panels, and signed distribution remain on the implementation plan. Human inspection is optional, but configured checks and stable results are required. This build is intended for local development and sample testing, not a claim that every first-release requirement is finished.
+Boss may split an outcome into small tickets. Internal dependencies can use reviewed prerequisite results in isolated workspaces before acceptance; external dependencies require verified application. Human inspection is optional, while checks and stable results remain required. Network services and arbitrary application scripts are not isolated merely by assigning a worker resource key. This build is intended for local use and development; cross-platform support, remote execution, and public distribution are outside this release scope.
 
-Only the runtime writes task metadata. A state branch local to one repository does not automatically travel with a clone or remote; preserve the original repository until export/remote synchronization is implemented. An interrupted publication lock is reported for recovery rather than automatically deleted. Read the storage decision before manually recovering such a lock.
+Only the runtime writes task metadata. Use Export project to save a `.bossbench.bundle` outside the checkout, then Import project into an empty destination on another installation. Bundles retain committed code, state history, archived results and artifacts; uncommitted working files and credentials are excluded. Reconnecting a repository rebuilds local indexes from its state branch. An interrupted publication lock is reported for recovery rather than automatically deleted.
+
+Artifacts are limited to 10 MiB per file and 50 MiB of distinct content per task across revisions. Oversized evidence produces an actionable failure; existing evidence is retained. Archive removes active records through a Git commit while keeping recoverable history. See [the storage decision](docs/adr/007-portable-evidence-and-archives.md).
 
 ## Source layout
 
@@ -79,9 +94,9 @@ Only the runtime writes task metadata. A state branch local to one repository do
 - `packages/contracts` and `packages/domain`: shared types, schema validation, state invariants.
 - `packages/runtime`: durable workflow orchestration, local registry, checks, previews, recovery.
 - `packages/git` and `packages/records`: isolated clones, guarded publication, repository records.
-- `packages/providers`: Codex, deterministic sample provider, and Claude availability detection.
+- `packages/providers`: installed Codex and Claude adapters, deterministic sample provider, and protocol fixtures.
 - `packages/processes`: writable resource leases, owned subprocesses, preview ports and recovery manifests.
 - `packages/ui`: reusable web interface.
 - `tests/scenarios`: workflow and failure-recovery tests using real Git repositories.
 
-See `docs/adr/` for implementation decisions.
+See `docs/MILESTONES_3_TO_6.md` for acceptance evidence and `docs/adr/` for implementation decisions.

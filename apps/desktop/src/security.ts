@@ -28,12 +28,25 @@ function stringList(value: unknown): value is string[] {
 function limit(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 32;
 }
+function recipe(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Record<string, unknown>;
+  const command = (c: unknown) => !!c && typeof c === 'object' && text((c as any).command, 4096) && Array.isArray((c as any).args) && (c as any).args.length <= 200 && (c as any).args.every((arg: unknown) => typeof arg === 'string' && arg.length <= 8192);
+  const commands = (v: unknown) => Array.isArray(v) && v.length <= 100 && v.every(command);
+  return commands(r.check) && (r.prepare === undefined || commands(r.prepare)) && (r.capture === undefined || commands(r.capture)) &&
+    (r.preview === undefined || command(r.preview)) && (r.inspection === undefined || (typeof r.inspection === 'string' && r.inspection.length <= 20000)) &&
+    (r.artifacts === undefined || (Array.isArray(r.artifacts) && r.artifacts.length <= 100 && r.artifacts.every(isSafeArtifactPath)));
+}
+export function isSafeArtifactPath(value: unknown): value is string {
+  return text(value, 4096) && !value.startsWith('/') && !value.includes('\\') && !value.includes('\0') && !value.split('/').some(part => part === '..' || part === '.' || part === '') && !/^[a-z]:/i.test(value);
+}
 
 /** Validate the narrow desktop command surface before it reaches the runtime. */
 export function validateCommand(value: unknown): asserts value is AppCommand {
   if (!value || typeof value !== 'object') throw new Error('Invalid application command.');
   const v = value as Record<string, unknown>;
   if (!text(v.commandId, 200) || !text(v.type, 100)) throw new Error('Invalid command identity.');
+  if (v.type === 'refreshProviders') return;
   if (v.type === 'createSample') {
     if (!config({ provider: v.provider })) throw new Error('Choose a supported provider.');
     return;
@@ -41,18 +54,11 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
   if (v.type === 'connectProject') {
     if (!text(v.path, 4096) || !config({ provider: v.provider }) || (v.name !== undefined && !text(v.name, 200)))
       throw new Error('Invalid project connection.');
-    if (v.recipe !== undefined) {
-      if (!v.recipe || typeof v.recipe !== 'object') throw new Error('Invalid project recipe.');
-      const r = v.recipe as Record<string, unknown>;
-      const valid = (c: unknown) => !!c && typeof c === 'object' && text((c as any).command, 4096) &&
-        Array.isArray((c as any).args) && (c as any).args.every((a: unknown) => typeof a === 'string' && a.length <= 8192);
-      if (!Array.isArray(r.check) || !r.check.every(valid) ||
-        (r.prepare !== undefined && (!Array.isArray(r.prepare) || !r.prepare.every(valid))) ||
-        (r.preview !== undefined && !valid(r.preview))) throw new Error('Invalid project recipe.');
-    }
+    if (v.recipe !== undefined && !recipe(v.recipe)) throw new Error('Invalid project recipe.');
     return;
   }
   if (!text(v.projectId, 200)) throw new Error('Missing project.');
+  if (v.type === 'updateRecipe') { if (!recipe(v.recipe)) throw new Error('Invalid project recipe.'); return; }
   if (v.type === 'updateDefaults') {
     if (!config(v.configuration)) throw new Error('Invalid agent configuration.');
     return;
@@ -72,6 +78,8 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     return;
   }
   if (!text(v.taskId, 200)) throw new Error('Missing task.');
+  if (v.type === 'updateTaskConfiguration') { if (v.configuration !== undefined && !config(v.configuration)) throw new Error('Invalid task agent configuration.'); return; }
+  if (['prepareCombinedResult', 'archiveTask', 'restoreTask'].includes(v.type)) return;
   if (v.type === 'updateTaskScheduling') {
     if (!stringList(v.dependsOn) || !stringList(v.resources) || v.dependsOn.includes(v.taskId))
       throw new Error('Choose unique dependencies and resource keys. A task cannot depend on itself.');

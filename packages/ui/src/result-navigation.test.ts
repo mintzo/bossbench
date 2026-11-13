@@ -1,0 +1,67 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { ProjectView, ResultManifest, Task } from '../../contracts/src/index';
+import { ResultPanel } from './components/ResultPanel';
+import { TaskDetail } from './components/TaskDetail';
+
+const at = '2026-01-01T00:00:00Z';
+const result = (id: string, taskId: string): ResultManifest => ({ id, taskId, ticketId: 'ticket', runId: 'run', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40), summary: id, writtenResult: `Evidence for ${id}`, checks: [], artifacts: [], createdAt: at });
+const task = (id: string): Task => ({ id, ticketId: `ticket-${id}`, title: id, description: id, revision: 1, createdAt: at, updatedAt: at, configuration: { provider: 'fake' }, configurationMode: 'inherit', stage: 'results', execution: 'idle', evidence: 'ready', decision: 'none', attention: 'result-ready', integration: 'none', answers: [], runs: [], history: [], result: result(`${id}-current`, id) });
+const child = { ...task('child'), parentTaskId: 'parent', resultHistory: [result('child-old', 'child')] };
+const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result('parent-current', 'parent'), kind: 'combined' as const, includedResults: [{ taskId: 'child', resultId: 'child-old', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40) }] } };
+const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
+const noop = () => {};
+function detail(selected: Task, initialResultId?: string): string {
+  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onStart: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+  return renderToStaticMarkup(React.createElement(TaskDetail, props));
+}
+function buttonLabels(html: string): string[] {
+  return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim());
+}
+function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
+  if (Array.isArray(node)) return node.flatMap(buttons);
+  if (!React.isValidElement<{ children?: React.ReactNode; onClick?: () => void }>(node)) return [];
+  return [...(node.type === 'button' ? [node] : []), ...buttons(node.props.children)];
+}
+
+describe('combined-result revision navigation', () => {
+  it('offers Prepare/Refresh on an unfinished root outcome and hides it after completion', () => {
+    expect(buttonLabels(detail(parent))).toContain('Refresh combined result');
+    expect(buttonLabels(detail({ ...parent, result: undefined, stage: 'ready', evidence: 'preparing' }))).toContain('Prepare combined result');
+    expect(buttonLabels(detail({ ...parent, stage: 'complete' }))).not.toContain('Refresh combined result');
+    expect(buttonLabels(detail({ ...parent, stage: 'cancelled' }))).not.toContain('Refresh combined result');
+  });
+  it('opens the exact child revision recorded by the selected parent result', () => {
+    const onOpenTask = vi.fn();
+    const panel = ResultPanel({ task: parent, project, selected: parent.result, onSelect: noop, onPreview: noop, onOpenTask, onOpenArtifact: noop, onSaveArtifact: noop });
+    const link = buttons(panel).find(button => renderToStaticMarkup(button).includes('Recorded ticket revision'));
+    expect(link).toBeDefined(); link!.props.onClick!();
+    expect(onOpenTask).toHaveBeenCalledExactlyOnceWith('child', 'child-old');
+  });
+  it('never enables current acceptance when the pinned revision is old or missing', () => {
+    for (const revision of ['child-old', 'missing-revision']) {
+      const html = detail(child, revision); const labels = buttonLabels(html);
+      expect(labels).toContain('Return to current result');
+      expect(labels).not.toContain('Complete'); expect(labels).not.toContain('Approve only'); expect(labels).not.toContain('Request changes');
+      if (revision === 'missing-revision') expect(html).toContain('This retained revision is unavailable.');
+      else expect(html).toContain('Evidence for child-old');
+    }
+    expect(buttonLabels(detail(child))).toContain('Complete');
+    expect(buttonLabels(detail(child))).toContain('Approve only');
+  });
+  it('starts an old web result at its exact revision without inventing live preview readiness', () => {
+    const onPreview = vi.fn();
+    const selected = child.resultHistory[0];
+    const props = { task: child, project: { ...project, recipe: { check: [], preview: { command: 'node', args: ['server.mjs'] } } }, selected, onSelect: noop, onPreview, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+    const panel = ResultPanel(props);
+    const html = renderToStaticMarkup(panel);
+    expect(html).toContain('Starts from this recorded revision');
+    expect(html).not.toContain('Ready to open');
+    const link = buttons(panel).find(button => renderToStaticMarkup(button).includes('Open recorded preview'));
+    expect(link).toBeDefined(); link!.props.onClick!();
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith('child-old');
+    expect(renderToStaticMarkup(ResultPanel({ ...props, project }))).not.toContain('Open recorded preview');
+    expect(renderToStaticMarkup(ResultPanel({ ...props, selected: { ...selected, sourceCommit: selected.baseCommit } }))).not.toContain('Open recorded preview');
+  });
+});

@@ -16,10 +16,10 @@ export async function findExecutable(name: string): Promise<string | undefined> 
 
 export function abortError(): Error { return Object.assign(new Error('Agent run interrupted.'), { name: 'AbortError' }); }
 
-export async function command(command: string, args: string[], options: { cwd?: string; input?: string | Buffer; signal?: AbortSignal; timeout?: number } = {}): Promise<string> {
+export async function command(command: string, args: string[], options: { cwd?: string; input?: string | Buffer; signal?: AbortSignal; timeout?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   if (options.signal?.aborted) throw abortError();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env ? { ...process.env, ...options.env } : undefined, stdio: ['pipe', 'pipe', 'pipe'] });
     const chunks: Buffer[] = []; const errors: Buffer[] = [];
     let exceeded = false; let length = 0;
     child.stdout.on('data', (data: Buffer) => { length += data.length; if (length > 16 * 1024 * 1024) { exceeded = true; child.kill(); } else chunks.push(data); });
