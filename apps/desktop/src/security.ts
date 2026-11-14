@@ -13,7 +13,7 @@ export function isSameOriginNavigation(value: string, expected: string): boolean
   catch { return false; }
 }
 
-function text(value: unknown, max = 32_000): value is string {
+function text(value: unknown, max = 20_000): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
 function config(value: unknown): value is AgentConfig {
@@ -58,6 +58,14 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     return;
   }
   if (!text(v.projectId, 200)) throw new Error('Missing project.');
+  if (v.type === 'sendBossMessage') {
+    if (!text(v.message, 20_000) || !v.message.trim()) throw new Error('Write a message of up to 20,000 characters.');
+    return;
+  }
+  if (v.type === 'retryBossMessage' || v.type === 'cancelBossMessage') {
+    if (!text(v.turnId, 200) || !v.turnId.trim()) throw new Error('Choose a conversation reply.');
+    return;
+  }
   if (v.type === 'updateRecipe') { if (!recipe(v.recipe)) throw new Error('Invalid project recipe.'); return; }
   if (v.type === 'updateDefaults') {
     if (!config(v.configuration)) throw new Error('Invalid agent configuration.');

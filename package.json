@@ -20,7 +20,9 @@
     "smoke:claude-real": "node --import tsx packages/providers/test/real-claude-runtime.ts",
     "smoke:claude-permissions": "node --import tsx packages/providers/test/native-claude-permissions.ts",
     "smoke:m3-ui": "node --import tsx scripts/m3-ui-smoke.ts",
-    "smoke:m5-ui": "node --import tsx scripts/m5-ui-smoke.ts"
+    "smoke:m5-ui": "node --import tsx scripts/m5-ui-smoke.ts",
+    "smoke:boss-chat-ui": "node --import tsx scripts/boss-chat-ui-smoke.ts",
+    "smoke:boss-chat-real": "node --import tsx packages/providers/test/real-boss-chat-runtime.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.325",

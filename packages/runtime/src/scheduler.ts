@@ -4,6 +4,7 @@ export interface ScheduledJob {
   key: string;
   projectId: string;
   taskId: string;
+  kind?: 'task' | 'chat';
   provider: ProviderId;
   integration: boolean;
   /** Canonical repository path. Only integration jobs hold this mutex. */

@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { _electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import type { BossConversation, Snapshot } from '../packages/contracts/src/index';
+
+// Exercise the actual desktop bridge, persisted runtime records, and deterministic provider.
+const directory = process.env.BOSSBENCH_CHAT_UI_DIR || await mkdtemp(join(tmpdir(), 'bossbench-chat-ui-'));
+await mkdir(directory, { recursive: true });
+const dataDirectory = join(directory, 'data');
+const screenshots: string[] = [];
+const snapshot = (page: Page): Promise<Snapshot> => page.evaluate(() => window.bossbench!.snapshot());
+const launch = () => _electron.launch({ args: [resolve('dist/desktop/main.cjs'), `--user-data-dir=${join(directory, 'profile')}`], env: { ...process.env, BOSSBENCH_DATA_DIR: dataDirectory }, timeout: 60000 });
+let app: ElectronApplication | undefined;
+try {
+  app = await launch(); let page = await app.firstWindow();
+  const capture = async (name: string) => { const path = join(directory, `${name}.png`); await page.screenshot({ path }); screenshots.push(path); };
+  await expect(page.getByRole('button', { name: 'Try the sample', exact: true })).toBeVisible({ timeout: 60000 });
+  await page.getByRole('button', { name: 'Try the sample', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 60000 });
+  const project = async () => (await snapshot(page)).projects[0];
+  const open = async () => { await page.getByRole('button', { name: 'Talk to Boss', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Talk to Boss', exact: true })).toBeVisible(); };
+  const send = async (message: string) => {
+    const before = (await project()).conversation?.messages.filter(message => message.role === 'user').length || 0;
+    await page.getByLabel('Message Boss', { exact: true }).fill(message);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Talk to Boss', exact: true })).toBeVisible();
+    await expect.poll(async () => (await project()).conversation?.messages.filter(message => message.role === 'user').length, { timeout: 60000 }).toBe(before + 1);
+    await expect.poll(async () => (await project()).conversation?.turns.at(-1)?.status, { timeout: 60000 }).toBe('complete');
+    await expect(page.getByLabel('Message Boss', { exact: true })).toHaveValue('');
+    const conversation = (await project()).conversation!;
+    const reply = conversation.messages.filter(message => message.role === 'assistant').at(-1)!;
+    await expect(page.locator(`[data-message-id="${reply.id}"]`)).toBeVisible();
+    return reply;
+  };
+  await open();
+  await expect(page.getByRole('button', { name: 'Start task', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save to backlog', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await capture('01-project-conversation');
+  const preference = 'I prefer a calm blue accent.';
+  await send(preference);
+  assert.equal((await project()).tasks.length, 0, 'Ordinary conversation must not create work');
+  await capture('02-conversation-without-tasks');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await open();
+  await expect(page.getByText(preference, { exact: true })).toBeVisible();
+  const saved = (await project()).conversation!;
+  await app.close(); app = undefined;
+
+  app = await launch(); page = await app.firstWindow();
+  await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 60000 });
+  assert.deepEqual((await project()).conversation?.messages, saved.messages, 'Restart preserves exact message IDs and content');
+  await open();
+  await expect(page.getByText(preference, { exact: true })).toBeVisible();
+  const recalled = await send('What color did I mention?');
+  assert.match(recalled.content, /blue/i, 'Follow-up must use the conversation saved before restart');
+  assert.equal((await project()).tasks.length, 0);
+  await capture('03-context-after-restart');
+
+  const action = await send('Add to backlog: Parallel demo: alpha');
+  assert.equal(action.taskIds?.length, 1);
+  const createdId = action.taskIds![0];
+  const created = (await project()).tasks.find(task => task.id === createdId); assert.ok(created); assert.equal(created.stage, 'backlog'); assert.equal(created.runs.length, 0);
+  const taskLink = page.locator(`[data-message-id="${action.id}"]`).getByRole('button');
+  await expect(taskLink).toContainText(created.title);
+  await capture('04-assistant-created-linked-task');
+  await taskLink.click();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: created.title, exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Add task', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Start task', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Save to backlog', exact: true })).toBeVisible();
+  await page.getByLabel('Your request', { exact: true }).fill('A separately requested written report');
+  await page.getByRole('button', { name: 'Save to backlog', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 60000 });
+  assert.equal((await project()).tasks.length, 2);
+  assert.equal((await project()).conversation?.messages.length, 6, 'Explicit Add task does not add conversation messages');
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const distinctRuns = new Set((await project()).conversation!.runs.map(run => run.id)).size;
+  await expect(page.getByText(`Sum of ${distinctRuns} distinct runs`, { exact: true })).toBeVisible();
+  await page.locator('.usage-panel').scrollIntoViewIfNeeded();
+  await capture('05-project-usage-includes-conversation');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await capture('06-board-only-explicit-tasks');
+  const completed = await snapshot(page);
+  const conversation: BossConversation = completed.projects[0].conversation!;
+  assert.equal(conversation.runs.every(run => run.configuration.provider === 'fake'), true);
+  await app.close(); app = undefined;
+  const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Talk to Boss uses a persistent message conversation with no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task link opens its real task details', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'No real model inference used'], completed };
+  await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify({ directory, screenshots, checks: report.checks }, null, 2));
+} catch (error) {
+  const page = app?.windows()[0];
+  if (page && !page.isClosed()) { await page.screenshot({ path: join(directory, 'failure.png') }).catch(() => undefined); await snapshot(page).then(state => writeFile(join(directory, 'failure-state.json'), JSON.stringify(state, null, 2))).catch(() => undefined); }
+  console.error(`Boss chat UI evidence: ${directory}`); throw error;
+} finally { await app?.close(); }

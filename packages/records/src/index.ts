@@ -7,6 +7,7 @@ import { git, RepositoryError } from '../../git/src/index.js';
 import { digest, prepareArtifacts, readArtifact } from './artifacts.js';
 import { exportBundle, importBundle } from './portability.js';
 import { identity, migrateRecord, oid, portableRecord, resultVersions, safeId, STATE_REF, validate } from './schema.js';
+import { assertConversationRetained, conversationMarkdown } from './conversation.js';
 
 type StoredProject = Omit<ProjectRecord,'tasks'|'archives'> & {taskIds:string[];archiveIds?:string[];archives?:ArchivedTask[]};
 const json = (value:unknown) => JSON.stringify(value,null,2)+'\n';
@@ -45,6 +46,7 @@ export class RecordsStore {
     if(previous){
       if(isDeepStrictEqual(previous,record))return previousHead!;
       if(record.revision<=previous.revision)throw new RepositoryError('RECORD_CONFLICT','A changed project record must have a newer revision.');
+      assertConversationRetained(previous,record);
       if(!allowArchive&&previous.tasks.some(task=>!record.tasks.some(current=>current.id===task.id)))throw new RepositoryError('ARCHIVE_REQUIRED','Removing active tasks requires an explicit archive operation.');
       if(!allowArchive&&!isDeepStrictEqual(previous.archives??[],record.archives??[]))throw new RepositoryError('ARCHIVE_REQUIRED','Changing archives requires an explicit archive or restore operation.');
       for(const task of record.tasks){
@@ -61,6 +63,7 @@ export class RecordsStore {
       if(previousHead)for(const entry of (await git(this.repo,['ls-tree','-r','-z',previousHead])).split('\0').filter(Boolean)){const tab=entry.indexOf('\t');existingFiles.set(entry.slice(tab+1),entry.slice(0,tab).split(' ')[2]!);}
       const {tasks,archives,...project}=record;
       const files=new Map<string,string>([['.boss/project.json',json({...project,taskIds:tasks.map(task=>task.id),...(archives?.length?{archiveIds:archives.map(item=>item.id)}:{})})]]);
+      if(record.conversation) files.set('.boss/conversations/boss.md',conversationMarkdown(record));
       for(const task of tasks){
         const directory=`.boss/tasks/${safeId(task.id)}`;
         files.set(`${directory}/task.json`,json(task)); files.set(`${directory}/brief.md`,`# ${task.title}\n\n${task.description}\n`);

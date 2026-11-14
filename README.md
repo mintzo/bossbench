@@ -19,6 +19,8 @@ Electron downloads its binary on first use. If that download needs to be complet
 
 In the application, create a sample project and choose the sample provider for a repeatable demonstration, or an available Codex or Claude connection for a real agent. Try: “Add a newsletter signup with an accent color. Ask me which color to use.” Answer the question, then use Complete on the result card. Opening the result first is optional.
 
+**Talk to Boss is a project conversation.** Ask questions, discuss ideas, or check progress without creating a task. When you explicitly ask Boss to fix, investigate, or implement something, it can create a linked task and start the existing workflow. Requests to add work to the backlog save a task without starting it. Ambiguous requests can be clarified in the conversation first. Chat history survives closing the panel, restarting, and transferring the project; **Add task** remains the direct task-creation form.
+
 You can also connect an existing committed Git repository. The sample provider is restricted to sample repositories. Bossbench detects common npm test/build scripts. Project settings let you edit preparation, checking, preview, and evidence-capture recipes with explicit commands and arguments. The sample has a built-in preview recipe. Dirty checkout contents are left untouched.
 
 ## Build and verify
@@ -53,13 +55,16 @@ node --import tsx scripts/ui-smoke.ts
 npm run smoke:m2-ui
 npm run smoke:m3-ui
 npm run smoke:m5-ui
+npm run smoke:boss-chat-ui
 ```
 
 Tests use temporary repositories and fake provider processes; the standard test suite does not call a model. SQLite may print an experimental-API warning under some supported Node versions.
 
+`smoke:boss-chat-ui` checks ordinary conversation without tasks, saved context after restart, linked backlog creation, and the separate Add task form in Electron. `smoke:boss-chat-real` checks those conversation semantics with installed Codex and sends an explicit report request through the normal worker/reviewer workflow. Set `BOSSBENCH_CHAT_PROVIDER=claude` for the native Claude discussion/backlog probe. Real-provider smoke commands consume account usage. See [the project-conversation decision](docs/adr/008-project-conversation.md).
+
 ## Implemented behavior
 
-- Multiple project connections, Boss/Add task conversations, backlog, board, task details, questions, result cards, and project settings.
+- Multiple project connections, persistent Boss chat, direct Add task, backlog, board, task details, questions, result cards, and project settings.
 - Durable planning, automatic delegation after answers, independent review runs, written results, configured checks, and sample web previews.
 - Boss-created ticket graphs with isolated prerequisite assembly and one combined result. Accepting the combined result explicitly accepts its listed current ticket revisions; source changes reach primary only after verified completion.
 - Immutable result history, feedback, downstream evidence invalidation, historical previews, and new acceptance when a reconciled result changes.

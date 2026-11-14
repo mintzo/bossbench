@@ -1,0 +1,59 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { BossChatTurn, BossConversation, ProjectView, RunRecord } from '../../contracts/src/index';
+import { BossConversationPanel, BossTurnStatus, conversationState } from './components/BossConversationPanel';
+import { projectRuns, summarizeRuns } from './usage';
+
+const at = '2026-01-01T00:00:00Z';
+const turn = (id: string, status: BossChatTurn['status']): BossChatTurn => ({ id, userMessageId: `message-${id}`, status, configuration: { provider: 'fake' }, runIds: [], createdAt: at });
+const conversation = (turns: BossChatTurn[] = []): BossConversation => ({ messages: [], turns, runs: [] });
+const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
+function render(selected = project): string {
+  return renderToStaticMarkup(React.createElement(BossConversationPanel, { project: selected, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, onClose: vi.fn(), onSettings: vi.fn(), onOpenTask: vi.fn(), onSend: async () => true, onRetry: vi.fn(), onCancel: vi.fn() }));
+}
+function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
+  if (Array.isArray(node)) return node.flatMap(buttons);
+  if (!React.isValidElement<{ children?: React.ReactNode; onClick?: () => void }>(node)) return [];
+  return [...(node.type === 'button' ? [node] : []), ...buttons(node.props.children)];
+}
+describe('persistent project conversation presentation', () => {
+  it('provides a conversation rather than task creation controls, rendering persisted replies as safe text', () => {
+    const html = render({ ...project, conversation: { ...conversation(), messages: [{ id: 'user', role: 'user', content: 'Consider a small launch.', createdAt: at }, { id: 'assistant', role: 'assistant', content: '<script>outside()</script>\nLet’s discuss the audience.', createdAt: at }] } });
+    expect(html).toContain('Conversation with Boss'); expect(html).toContain('Message Boss');
+    expect(html).toContain('Consider a small launch.'); expect(html).toContain('&lt;script&gt;outside()&lt;/script&gt;');
+    for (const control of ['Save to backlog', 'Start task', 'Timing &amp; shared resources', 'Choose an agent just for this task', 'type="checkbox"']) expect(html).not.toContain(control);
+  });
+  it('only retries the latest failed or interrupted turn and never while another reply is active', () => {
+    expect(conversationState(conversation([turn('old', 'failed'), turn('new', 'complete')])).retryable).toBeUndefined();
+    expect(conversationState(conversation([turn('old', 'failed'), turn('new', 'interrupted')])).retryable?.id).toBe('new');
+    expect(conversationState(conversation([turn('active', 'queued'), turn('new', 'failed')])).retryable).toBeUndefined();
+    expect(conversationState(conversation([turn('stopped', 'cancelled')])).retryable).toBeUndefined();
+  });
+  it('distinguishes queued from thinking and routes Stop and Retry to their exact turn', () => {
+    const onRetry = vi.fn(), onCancel = vi.fn();
+    const props = { busy: false, onRetry, onCancel };
+    const queued = BossTurnStatus({ ...props, turn: { ...turn('queued', 'queued'), waitingReason: 'Another conversation is using this agent.' }, retryable: false });
+    const html = renderToStaticMarkup(queued);
+    expect(html).toContain('Waiting for an available agent'); expect(html).not.toContain('small-spinner');
+    buttons(queued)[0].props.onClick!(); expect(onCancel).toHaveBeenCalledExactlyOnceWith('queued');
+    const failed = BossTurnStatus({ ...props, turn: { ...turn('failed', 'failed'), error: 'Connection interrupted.' }, retryable: true });
+    expect(renderToStaticMarkup(failed)).toContain('Connection interrupted.');
+    buttons(failed)[0].props.onClick!(); expect(onRetry).toHaveBeenCalledExactlyOnceWith('failed');
+    expect(renderToStaticMarkup(BossTurnStatus({ ...props, turn: turn('thinking', 'running'), retryable: false }))).toContain('Boss is thinking');
+    const stopping = renderToStaticMarkup(BossTurnStatus({ ...props, turn: turn('stopping', 'cancelled'), retryable: false }));
+    expect(stopping).toContain('Stopping reply'); expect(stopping).not.toContain('Reply stopped');
+    expect(renderToStaticMarkup(BossTurnStatus({ ...props, turn: { ...turn('stopped', 'cancelled'), finishedAt: at }, retryable: false }))).toContain('Reply stopped');
+  });
+  it('keeps archived task links named without suggesting they are currently openable', () => {
+    const html = render({ ...project, archives: [{ id: 'archived-task', title: 'Saved launch plan', archivedAt: at, restoreCommit: 'commit' }], conversation: { ...conversation(), messages: [{ id: 'assistant', role: 'assistant', content: 'I created a task.', createdAt: at, taskIds: ['archived-task'] }] } });
+    expect(html).toContain('Saved launch plan'); expect(html).toContain('Archived · restore from Archived to open');
+  });
+  it('includes conversation usage exactly once alongside task and archive runs', () => {
+    const run = (id: string, totalTokens: number): RunRecord => ({ id, role: 'boss', configuration: { provider: 'fake' }, status: 'complete', startedAt: at, finishedAt: at, usage: { status: 'measured', totalTokens } });
+    const task = run('task', 10), chat = run('chat', 25);
+    const runs = projectRuns({ ...project, tasks: [{ runs: [task] } as ProjectView['tasks'][number]], archivedRuns: [task], conversation: { ...conversation(), runs: [chat, chat] } });
+    expect(runs.map(run => run.id)).toEqual(['task', 'chat']);
+    expect(summarizeRuns(runs)).toMatchObject({ runCount: 2, totalTokens: 35, tokenStatus: 'measured' });
+  });
+});

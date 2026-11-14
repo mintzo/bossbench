@@ -31,6 +31,10 @@ export interface ResultManifest {
   kind?: 'ticket' | 'combined' | 'reconciliation'; includedResults?: {taskId:string;resultId:string;sourceCommit:string;baseCommit:string}[]; supersedesResultId?: string; primaryBaseCommit?: string;
 }
 export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
+export interface BossChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; inReplyTo?: string; taskIds?: string[] }
+export interface BossChatTurn { id: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
+export interface BossConversation { messages: BossChatMessage[]; turns: BossChatTurn[]; runs: RunRecord[] }
+export interface BossChatResponse { reply: string; actions: { type: 'createTask'; title: string; description: string; start: boolean }[] }
 export interface IntegrationOperation {
   id: string; resultId: string; sourceCommit: string; expectedBase: string; candidateCommit?: string;
   appliedCommit?: string; workerRunId?: string; epoch: number; status: 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
@@ -55,7 +59,7 @@ export interface Task {
   resultHistory?: ResultManifest[]; feedbackHistory?: {resultId:string;text:string;at:string}[]; acceptanceHistory?: {resultId:string;action:'approve'|'complete';at:string}[]; operationHistory?: IntegrationOperation[];
 }
 export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
-export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
+export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
 export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string }
 export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
 export interface ArtifactContent { filename: string; mediaType: string; base64: string }
@@ -64,6 +68,8 @@ export type AppCommand =
   | { type: 'refreshProviders'; commandId: string }
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
+  | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }
+  | { type: 'retryBossMessage' | 'cancelBossMessage'; commandId: string; projectId: string; turnId: string }
   | { type: 'startTask' | 'retryTask' | 'cancelTask'; commandId: string; projectId: string; taskId: string }
   | { type: 'answer'; commandId: string; projectId: string; taskId: string; interventionId: string; answer: string }
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }
@@ -93,4 +99,9 @@ export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, requir
       key:{type:'string'}, title:{type:'string'}, description:{type:'string'}, acceptanceCriteria:{type:'array',items:{type:'string'}}, steps:{type:'array',items:{type:'string'}}, dependsOn:{type:'array',items:{type:'string'}}, resources:{type:'array',items:{type:'string'}}
     }
   } }] }
+} };
+export const BOSS_CHAT_SCHEMA = { type: 'object', additionalProperties: false, required: ['reply', 'actions'], properties: {
+  reply: { type: 'string' }, actions: { type: 'array', maxItems: 5, items: { type: 'object', additionalProperties: false, required: ['type', 'title', 'description', 'start'], properties: {
+    type: { type: 'string', enum: ['createTask'] }, title: { type: 'string' }, description: { type: 'string' }, start: { type: 'boolean' }
+  } } }
 } };

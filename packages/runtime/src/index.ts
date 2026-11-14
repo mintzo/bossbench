@@ -3,9 +3,10 @@ import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import type { AgentAdapter, AgentConfig, AgentRunRequest, AppCommand, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
-import { PLAN_SCHEMA } from '../../contracts/src/index.js';
+import type { AgentAdapter, AgentConfig, AgentRunRequest, AppCommand, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
+import { PLAN_SCHEMA, BOSS_CHAT_SCHEMA } from '../../contracts/src/index.js';
 import { assertTask, parsePlan, structuredOutput } from '../../domain/src/index.js';
+import { BOSS_CHAT_PROMPT, parseBossChatResponse } from '../../domain/src/chat.js';
 import { RepositoryError, RepositoryService, git as repositoryCommand } from '../../git/src/index.js';
 import { RecordsStore } from '../../records/src/index.js';
 import { createAdapters } from '../../providers/src/index.js';
@@ -27,6 +28,8 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('connectProject'), ...common, path: z.string().min(1), provider: configSchema.shape.provider, name: z.string().optional(), recipe: recipeSchema.optional() }).strict(),
   z.object({ type: z.literal('refreshProviders'), ...common }).strict(),
   z.object({ type: z.literal('createSample'), ...common, provider: configSchema.shape.provider }).strict(),
+  z.object({ type: z.literal('sendBossMessage'), ...common, projectId:z.string(), message:z.string().trim().min(1).max(20000) }).strict(),
+  ...(['retryBossMessage','cancelBossMessage'] as const).map(type=>z.object({type:z.literal(type),...common,projectId:z.string(),turnId:z.string()}).strict()),
   z.object({ type: z.literal('createTask'), ...common, projectId: z.string(), description: z.string().min(1).max(20000), start: z.boolean(), configuration: configSchema.optional(), dependsOn: schedulingList.optional(), resources: schedulingList.optional() }).strict(),
   ...(['startTask', 'retryTask', 'cancelTask', 'prepareCombinedResult', 'archiveTask', 'restoreTask'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand }).strict()),
   z.object({ type: z.literal('answer'), ...taskCommand, interventionId: z.string(), answer: z.string().min(1).max(20000) }).strict(),
@@ -95,7 +98,7 @@ export class BossbenchRuntime {
         const ctx: ProjectContext = { path: row.path, repositoryKey, sample: row.sample === 1, dirty: info.dirty, record, store, queue: Promise.resolve() };
         this.projects.set(record.id, ctx);
         this.scheduler.setProjectLimit(record.id, record.scheduling?.concurrency ?? 2);
-        let changed = false;
+        let changed = this.reconcileConversation(ctx);
         for (const task of record.tasks) changed = await this.reconcileTask(ctx,task,true) || changed;
         if (changed) await this.persist(ctx, 'Reconcile runtime after restart');
       } catch (error) {
@@ -212,6 +215,7 @@ export class BossbenchRuntime {
         }
         sample ||= registered?.sample===1;
         const ctx = { path: info.root, repositoryKey, record, sample, store, dirty: info.dirty, queue: Promise.resolve() };
+        this.reconcileConversation(ctx);
         for(const task of record.tasks) await this.reconcileTask(ctx,task,false);
         await this.persist(ctx, 'Connect project to Bossbench');
         this.db.exec('BEGIN IMMEDIATE');
@@ -227,6 +231,7 @@ export class BossbenchRuntime {
     }
     const ctx = this.context(command.projectId);
     if(ctx.record.commandIds.includes(command.commandId)) return this.snapshot();
+    if(command.type==='sendBossMessage' || command.type==='retryBossMessage' || command.type==='cancelBossMessage') {await this.chatCommand(ctx,command);await this.pump();return this.snapshot();}
     if (command.type === 'archiveTask' || command.type === 'restoreTask') { await this.archiveCommand(ctx,command); return this.snapshot(); }
     let dispatch: { taskId: string; integration: boolean } | undefined;
     let changedLimits: SchedulerLimits | undefined;
@@ -247,13 +252,14 @@ export class BossbenchRuntime {
         if (command.configuration.provider === 'fake' && !ctx.sample) throw new Error('Demo mode is only available for sample repositories.');
         ctx.record.defaults = structuredClone(command.configuration);
         for(const task of ctx.record.tasks) if(task.configurationMode==='inherit') task.configuration=structuredClone(command.configuration);
-        for (const queued of this.scheduler.queued().filter(job=>job.projectId===ctx.record.id)) {const pending=this.task(ctx,queued.taskId);if(pending.configurationMode==='inherit') {pending.configuration=structuredClone(command.configuration);this.enqueue(ctx,pending.id,queued.integration);}}
+        for (const queued of this.scheduler.queued().filter(job=>job.projectId===ctx.record.id&&job.kind!=='chat')) {const pending=this.task(ctx,queued.taskId);if(pending.configurationMode==='inherit') {pending.configuration=structuredClone(command.configuration);this.enqueue(ctx,pending.id,queued.integration);}}
       } else if (command.type === 'updateRecipe') {
         ctx.record.recipe = structuredClone(command.recipe);
       } else if (command.type === 'updateScheduling') {
         ctx.record.scheduling = { concurrency: command.projectLimit };
         changedLimits = { globalLimit: command.globalLimit, providerLimits: { ...command.providerLimits } };
       } else {
+        if(!('taskId' in command))throw new Error('Unsupported task command.');
         const task = this.task(ctx, command.taskId);
         if(task.archiveState==='archiving') throw new Error('This task is being archived. Wait for the archive operation to settle.');
         if (command.type === 'updateTaskConfiguration') {
@@ -345,6 +351,128 @@ export class BossbenchRuntime {
       await this.mutate(ctx,async()=>{for(const item of ctx.record.tasks.filter(item=>ids.has(item.id))) if(item.stage==='cancelled' && !this.jobs.has(this.key(ctx.record.id,item.id)) && !this.scheduler.isActive(this.key(ctx.record.id,item.id))) {item.execution='idle';item.attention='none';delete item.intervention;}await this.persist(ctx,'Confirm cancelled previews stopped');});
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of ctx.record.tasks.filter(item=>ids.has(item.id))) if(item.stage==='cancelled') this.block(item,`Cancellation needs process recovery: ${String(error)}`);await this.persist(ctx,'Record unconfirmed preview shutdown');});throw error;}
   }
+  private conversation(ctx:ProjectContext):BossConversation { return ctx.record.conversation ??= {messages:[],turns:[],runs:[]}; }
+  private chatTurn(ctx:ProjectContext,turnId:string):BossChatTurn {const turn=this.conversation(ctx).turns.find(turn=>turn.id===turnId);if(!turn)throw new Error('Boss message not found.');return turn;}
+  private chatKey(projectId:string,turnId:string):string {return `${projectId}/chat/${turnId}`;}
+  private chatJob(ctx:ProjectContext,turn:BossChatTurn):ScheduledJob {return {key:this.chatKey(ctx.record.id,turn.id),projectId:ctx.record.id,taskId:turn.id,kind:'chat',provider:turn.configuration.provider,integration:false,repository:ctx.repositoryKey,resources:[`bossbench-chat:${ctx.record.id}`]};}
+  private reconcileConversation(ctx:ProjectContext):boolean {
+    const conversation=ctx.record.conversation;if(!conversation)return false;let changed=false;
+    for(const turn of conversation.turns) {
+      if(turn.status==='cancelled'&&!turn.finishedAt){
+        const unknown=this.processes.recoveryIssues().some(issue=>issue.projectId===ctx.record.id&&issue.taskId===turn.id);
+        if(unknown){turn.status='interrupted';turn.error='Cancellation was interrupted and previous Boss process ownership is unknown. Wait for confirmed shutdown before retrying.';}
+        else{turn.finishedAt=now();delete turn.error;delete turn.waitingReason;}
+        changed=true;
+      }
+      const running=conversation.runs.filter(run=>turn.runIds.includes(run.id)&&run.status==='running');
+      if(turn.status==='queued'||turn.status==='running'||running.length) {
+        if(turn.status!=='complete'&&turn.status!=='cancelled'){turn.status='interrupted';turn.error='The previous Boss turn was interrupted. Retry the latest message explicitly; no replacement turn or task was started.';delete turn.waitingReason;}
+        for(const run of running){run.status='interrupted';run.finishedAt=now();if(run.usage&&run.usage.status!=='unavailable')run.usage.status='partial';}
+        changed=true;
+      }
+    }
+    return changed;
+  }
+  private async chatCommand(ctx:ProjectContext,command:Extract<AppCommand,{type:'sendBossMessage'|'retryBossMessage'|'cancelBossMessage'}>):Promise<void> {
+    let dispatch:string|undefined;let cancelKey:string|undefined;
+    if(command.type==='retryBossMessage'){const turn=this.chatTurn(ctx,command.turnId);if(turn.status==='failed'||turn.status==='interrupted')await this.jobs.get(this.chatKey(ctx.record.id,turn.id))?.promise;}
+    await this.mutate(ctx,async()=>{
+      if(ctx.record.commandIds.includes(command.commandId))return;
+      const conversation=this.conversation(ctx);const messageCount=conversation.messages.length;const turnCount=conversation.turns.length;const commandCount=ctx.record.commandIds.length;const previousRevision=ctx.record.revision;
+      const target=command.type==='sendBossMessage'?undefined:this.chatTurn(ctx,command.turnId);const previousTurn=target?structuredClone(target):undefined;
+      const assignTurn=(destination:BossChatTurn,source:BossChatTurn)=>{for(const key of Object.keys(destination) as (keyof BossChatTurn)[])if(!(key in source))delete (destination as unknown as Record<string,unknown>)[key];Object.assign(destination,structuredClone(source));};
+      if(command.type==='sendBossMessage') {
+        const message={id:id('message'),role:'user' as const,content:command.message,createdAt:now()};
+        const turn:BossChatTurn={id:id('chat'),userMessageId:message.id,status:'queued',configuration:structuredClone(ctx.record.defaults),runIds:[],createdAt:now()};
+        conversation.messages.push(message);conversation.turns.push(turn);dispatch=turn.id;
+      } else {
+        const turn=target!;const key=this.chatKey(ctx.record.id,turn.id);
+        if(this.scheduler.isActive(key)&&!this.jobs.has(key))throw new Error('A previous Boss process still owns this turn. Wait for confirmed shutdown before retrying or cancelling.');
+        if(command.type==='retryBossMessage') {
+          if(conversation.turns.at(-1)?.id!==turn.id||!['failed','interrupted'].includes(turn.status))throw new Error('Only the latest failed or interrupted Boss message can be retried.');
+          if(this.jobs.has(key))throw new Error('The previous Boss turn is still stopping.');
+          turn.status='queued';delete turn.error;delete turn.waitingReason;delete turn.finishedAt;dispatch=turn.id;
+        } else {
+          if(turn.status==='complete')throw new Error('This Boss reply is already complete. Its linked tasks retain their own controls.');
+          turn.status='cancelled';delete turn.waitingReason;cancelKey=key;
+          if(this.jobs.has(key))turn.error='Cancellation requested; waiting for the Boss process to stop.';else{turn.finishedAt=now();delete turn.error;}
+        }
+      }
+      ctx.record.commandIds.push(command.commandId);
+      try{await this.persist(ctx,`Command: ${command.type}`);}
+      catch(error){
+        conversation.messages.splice(messageCount);conversation.turns.splice(turnCount);ctx.record.commandIds.splice(commandCount);ctx.record.revision=previousRevision;if(target&&previousTurn)assignTurn(target,previousTurn);
+        const durable=await ctx.store.load();
+        if(!durable?.commandIds.includes(command.commandId)||!durable.conversation)throw error;
+        for(const message of durable.conversation.messages)if(!conversation.messages.some(item=>item.id===message.id))conversation.messages.push(message);
+        for(const saved of durable.conversation.turns){const current=conversation.turns.find(item=>item.id===saved.id);if(!current)conversation.turns.push(saved);else if(current.id===target?.id)assignTurn(current,saved);}
+        ctx.record.commandIds=[...durable.commandIds];ctx.record.revision=durable.revision;this.emit();
+      }
+    });
+    if(cancelKey){this.scheduler.remove(cancelKey);this.jobs.get(cancelKey)?.abort.abort();}
+    if(dispatch){const turn=this.chatTurn(ctx,dispatch);if(turn.status==='queued')this.scheduler.enqueue(this.chatJob(ctx,turn));}
+  }
+  private checkChatActive(ctx:ProjectContext,turnId:string,signal:AbortSignal):void {if(this.closed||signal.aborted||this.chatTurn(ctx,turnId).status==='cancelled')throw new Error('Boss turn interrupted.');}
+  private launchChat(ctx:ProjectContext,job:ScheduledJob):void {
+    const abort=new AbortController();let releaseSlot=true;
+    const promise=Promise.resolve().then(async()=>{
+      const turn=this.chatTurn(ctx,job.taskId);
+      await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turn.id,abort.signal);turn.status='running';delete turn.waitingReason;delete turn.error;await this.persist(ctx,'Start scheduled Boss conversation turn');});
+      const lease=await this.processes.allocate({projectId:ctx.record.id,taskId:turn.id,attemptId:id('chat-attempt')});let response:BossChatResponse;
+      try {response=await this.executeChat(ctx,turn.id,lease,abort.signal);}
+      finally {try{await this.processes.release(lease.id);}catch(error){releaseSlot=false;throw new Error(`The Boss process has not stopped; its slot remains reserved. ${String(error)}`);}}
+      this.checkChatActive(ctx,turn.id,abort.signal);
+      await this.completeChat(ctx,turn.id,response,abort.signal);
+    });
+    const observed=promise.catch(async error=>{
+      if(this.closed)return;
+      await this.mutate(ctx,async()=>{
+        const turn=this.chatTurn(ctx,job.taskId);if(turn.status==='complete')return;
+        const cancelled=turn.status==='cancelled'&&releaseSlot;
+        turn.status=cancelled?'cancelled':abort.signal.aborted||!releaseSlot?'interrupted':'failed';turn.finishedAt=now();delete turn.waitingReason;
+        if(cancelled)delete turn.error;else turn.error=error instanceof Error?error.message:String(error);
+        for(const run of this.conversation(ctx).runs.filter(run=>turn.runIds.includes(run.id)&&run.status==='running')){run.status=cancelled||abort.signal.aborted?'interrupted':'failed';run.finishedAt=now();if(run.usage&&run.usage.status!=='unavailable')run.usage.status='partial';}
+        await this.persist(ctx,'Record Boss turn outcome without task side effects');
+      });
+    }).finally(()=>{if(this.jobs.get(job.key)?.abort===abort)this.jobs.delete(job.key);if(releaseSlot)this.scheduler.finish(job.key);this.emit();if(!this.closed)this.kickPump();});
+    this.jobs.set(job.key,{promise:observed,abort});
+  }
+  private async executeChat(ctx:ProjectContext,turnId:string,lease:ResourceLease,signal:AbortSignal):Promise<BossChatResponse> {
+    const turn=this.chatTurn(ctx,turnId);this.checkChatActive(ctx,turnId,signal);
+    const adapter=this.requireProvider(turn.configuration,ctx.sample);const resolved=await adapter.resolveConfiguration?.(turn.configuration)??{configuration:turn.configuration};
+    const info=await this.git.inspect(ctx.path);ctx.dirty=info.dirty;const workspace=this.workspace(ctx,turnId,id('chat'));
+    await this.git.createWorkspace(ctx.path,workspace,info.head);
+    const run:RunRecord={id:id('run'),role:'boss',status:'running',configuration:structuredClone(resolved.configuration),requestedConfiguration:structuredClone(turn.configuration),providerVersion:resolved.providerVersion,startedAt:now()};
+    await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turnId,signal);this.conversation(ctx).runs.push(run);turn.runIds.push(run.id);await this.persist(ctx,'Start read-only Boss chat run');});
+    const conversation=this.conversation(ctx);const position=conversation.turns.findIndex(item=>item.id===turnId);const messages=conversation.turns.slice(0,position+1).flatMap(item=>conversation.messages.filter(message=>message.id===item.userMessageId||message.inReplyTo===item.userMessageId));
+    let budget=64000;const contextMessages:BossConversation['messages']=[];
+    for(let i=messages.length-1;i>=0&&contextMessages.length<40;i--){const message=messages[i]!;if(message.content.length>budget)break;contextMessages.unshift(structuredClone(message));budget-=message.content.length;}
+    const userMessage=conversation.messages.find(message=>message.id===turn.userMessageId)!;
+    const tasks=ctx.record.tasks.slice(-100).map(task=>({id:task.id,title:task.title,description:task.description.slice(0,500),stage:task.stage,execution:task.execution,parentTaskId:task.parentTaskId,question:task.intervention?.kind==='question'?task.intervention.prompt.slice(0,500):undefined,result:task.result?.summary.slice(0,500)}));
+    let usageQueued=false;
+    const response=await adapter.run({id:run.id,role:'boss',cwd:workspace,signal,config:run.configuration,env:lease.env,writableRoots:lease.writableRoots,outputSchema:BOSS_CHAT_SCHEMA,prompt:`${BOSS_CHAT_PROMPT}\nThis is a read-only project conversation. The isolated repository is the committed primary snapshot ${info.head}; uncommitted source edits are not included. Do not implement or commit. Current user message:\n${userMessage.content}`,context:{mode:'project-chat',project:{id:ctx.record.id,name:ctx.record.name,defaults:structuredClone(ctx.record.defaults),recipe:structuredClone(ctx.record.recipe)},message:userMessage.content,conversation:contextMessages,conversationTruncated:contextMessages.length<messages.length,tasks,archivedTasks:(ctx.record.archives??[]).slice(-40).map(task=>({id:task.id,title:task.title})),repository:{primaryBranch:ctx.record.primaryBranch,baseCommit:info.head,dirtyCheckout:info.dirty},sampleProject:ctx.sample},onEvent:event=>{if(event.type==='usage'&&event.usage){run.usage=structuredClone(event.usage);this.emit();if(!usageQueued&&!this.closed){usageQueued=true;void this.mutate(ctx,async()=>{try{await this.persist(ctx,'Record cumulative Boss chat usage');}finally{usageQueued=false;}}).catch(error=>console.error(`Boss usage persistence needs recovery: ${String(error)}`));}}}});
+    this.checkChatActive(ctx,turnId,signal);
+    await this.mutate(ctx,async()=>{run.status='complete';run.finishedAt=now();run.summary=response.text.slice(0,12000);run.usage=response.usage?.status!=='unavailable'&&response.usage?response.usage:run.usage??response.usage??{status:'unavailable'};run.sessionId=response.sessionId;if(response.actualConfiguration)run.actualConfiguration=structuredClone(response.actualConfiguration);run.providerVersion=response.providerVersion??run.providerVersion;await this.persist(ctx,'Record completed Boss chat provider response');});
+    if(await this.git.changed(workspace)||await this.git.head(workspace)!==info.head)throw new Error('Boss changed its read-only project snapshot. No reply actions or tasks were committed; retry the message.');
+    return parseBossChatResponse(structuredOutput(response));
+  }
+  private async completeChat(ctx:ProjectContext,turnId:string,response:BossChatResponse,signal:AbortSignal):Promise<void> {
+    let started:string[]=[];
+    await this.mutate(ctx,async()=>{
+      this.checkChatActive(ctx,turnId,signal);const turn=this.chatTurn(ctx,turnId);if(turn.status==='complete')return;
+      const previous=structuredClone(this.conversation(ctx));const taskCount=ctx.record.tasks.length;const previousRevision=ctx.record.revision;
+      const created=response.actions.map(action=>{const task:Task={id:id('task'),ticketId:id('ticket'),title:action.title,description:action.description,revision:1,createdAt:now(),updatedAt:now(),configuration:structuredClone(ctx.record.defaults),configurationMode:'inherit',stage:action.start?'planning':'backlog',execution:action.start?'queued':'idle',evidence:'pending',decision:'none',attention:'none',integration:'none',answers:[],runs:[],history:[],dependsOn:[],resources:[]};this.history(task,action.start?'Boss created this task from the project conversation and started planning.':'Boss saved this request to backlog. No task worker has been started.');return task;});
+      const taskIds=created.map(task=>task.id);ctx.record.tasks.push(...created);this.conversation(ctx).messages.push({id:id('message'),role:'assistant',content:response.reply,createdAt:now(),inReplyTo:turn.userMessageId,...(taskIds.length?{taskIds}:{})});turn.status='complete';turn.finishedAt=now();delete turn.error;delete turn.waitingReason;
+      try{await this.persist(ctx,'Atomically record Boss reply and linked task intents');started=created.filter(task=>task.execution==='queued').map(task=>task.id);}
+      catch(error){
+        ctx.record.conversation=previous;ctx.record.tasks.splice(taskCount);ctx.record.revision=previousRevision;
+        const durable=await ctx.store.load();const completed=durable?.conversation?.turns.find(item=>item.id===turnId);
+        if(completed?.status==='complete'&&durable?.conversation){ctx.record.conversation=durable.conversation;ctx.record.revision=durable.revision;const reply=durable.conversation.messages.find(message=>message.inReplyTo===completed.userMessageId);for(const taskId of reply?.taskIds??[]){const task=durable.tasks.find(task=>task.id===taskId);if(task&&!ctx.record.tasks.some(item=>item.id===taskId))ctx.record.tasks.push(task);if(task?.execution==='queued')started.push(taskId);}this.emit();}
+        else throw error;
+      }
+    });
+    for(const taskId of started)this.enqueue(ctx,taskId,false);
+  }
   private async discoverRecipe(path: string): Promise<ProjectRecipe> {
     try {
       const pkg = JSON.parse(await readFile(join(path, 'package.json'), 'utf8'));
@@ -372,6 +500,8 @@ export class BossbenchRuntime {
         continue; // Preview keys are independently fenced by ProcessResources.
       }
       const ctx = issue.projectId ? this.projects.get(issue.projectId) : undefined;
+      const chat=ctx?.record.conversation?.turns.find(turn=>turn.id===issue.taskId);
+      if(ctx && chat) {const key=this.chatKey(ctx.record.id,chat.id);remaining.add(key);if(!this.recoveryHolds.has(key)){this.recoveryHolds.add(key);this.scheduler.remove(key);this.scheduler.hold(this.chatJob(ctx,chat));await this.mutate(ctx,async()=>{if(chat.status!=='complete'){chat.status='interrupted';chat.error='A previous Boss process may still be running. Its resources remain reserved; retry after it has stopped.';await this.persist(ctx,'Fence previous Boss chat process');}});}continue;}
       const task = ctx?.record.tasks.find(item => item.id === issue.taskId);
       if (!ctx || !task) { this.unscopedRecovery = 'A previous process has unknown ownership. Resolve it before starting more work; no duplicate was launched.'; continue; }
       const key = this.key(ctx.record.id, task.id); remaining.add(key);
@@ -439,7 +569,9 @@ export class BossbenchRuntime {
     await this.refreshRecoveryHolds();
     const blockers = new Map<string, string>();
     for (const job of this.scheduler.queued()) {
-      const ctx = this.context(job.projectId); const task = this.task(ctx, job.taskId);
+      const ctx = this.context(job.projectId);
+      if(job.kind==='chat') {const turn=this.conversation(ctx).turns.find(turn=>turn.id===job.taskId);if(!turn || turn.status!=='queued') {this.scheduler.remove(job.key);continue;}const first=this.conversation(ctx).turns.find(item=>item.status==='queued'||item.status==='running'||this.scheduler.isActive(this.chatKey(ctx.record.id,item.id)));if(this.unscopedRecovery)blockers.set(job.key,this.unscopedRecovery);else if(first?.id!==turn.id)blockers.set(job.key,'Waiting for the earlier Boss message to finish.');continue;}
+      const task = this.task(ctx, job.taskId);
       if (task.stage === 'cancelled' || task.stage === 'complete' || task.archiveState === 'archiving') { this.scheduler.remove(job.key); continue; }
       const blocker = this.unscopedRecovery ? { reason: this.unscopedRecovery } : await this.dependencyBlocker(ctx, task);
       if (blocker?.fatal) {
@@ -449,10 +581,12 @@ export class BossbenchRuntime {
     }
     if (this.closed) return;
     let selected: ScheduledJob | undefined;
-    while ((selected = this.scheduler.take(blockers))) this.launch(this.context(selected.projectId), selected);
+    while ((selected = this.scheduler.take(blockers))) {if(selected.kind==='chat')this.launchChat(this.context(selected.projectId),selected);else this.launch(this.context(selected.projectId), selected);}
     const changes = new Map<ProjectContext, { task: Task; execution: 'queued' | 'waiting'; reason?: string }[]>();
     for (const job of this.scheduler.queued()) {
-      const ctx = this.context(job.projectId); const task = this.task(ctx, job.taskId);
+      const ctx = this.context(job.projectId);
+      if(job.kind==='chat') {const turn=this.chatTurn(ctx,job.taskId);const reason=this.scheduler.waiting(job,blockers.get(job.key))?.reason;if(turn.waitingReason!==reason) await this.mutate(ctx,async()=>{if(turn.status==='queued' && turn.waitingReason!==reason){turn.waitingReason=reason;await this.persist(ctx,'Update Boss chat queue reason');}});continue;}
+      const task = this.task(ctx, job.taskId);
       const waiting = this.scheduler.waiting(job, blockers.get(job.key));
       const execution = waiting?.kind === 'dependency' ? 'waiting' : 'queued';
       if (task.execution === execution && task.waitingReason === waiting?.reason) continue;

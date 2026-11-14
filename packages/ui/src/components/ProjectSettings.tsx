@@ -6,6 +6,7 @@ import { ProviderConnections } from './ProviderConnections';
 import { RecipeEditor, validRecipe } from './RecipeEditor';
 import { AccountAllowancePanel, UsagePanel } from './UsagePanel';
 import { Icon, Modal } from './primitives';
+import { projectRuns } from '../usage';
 
 interface Props {
   project: ProjectView; scheduling?: SchedulingStatus; providers: ProviderStatus[]; allowances?: ProviderAllowance[];
@@ -21,17 +22,17 @@ export function ProjectSettings({ project, scheduling, providers, allowances, bu
   return <Modal title="Project settings" onClose={onClose}>
     <div className="modal-body">
       <span className="eyebrow">{project.name}</span>
-      <h3>Default task agent</h3>
-      <p className="intro-copy">Tasks inherit these choices unless you override them. Active runs keep the configuration they started with.</p>
+      <h3>Default agent</h3>
+      <p className="intro-copy">Boss conversations use these choices. Tasks inherit them unless you override them. Active runs keep the configuration they started with.</p>
       <AgentFields providers={providers} value={configuration} onChange={setConfiguration}/>
       <ProviderConnections providers={providers} busy={busy} onRefresh={onRefresh}/>
       <ConcurrencyFields value={limits} onChange={setLimits}/>
       <details className="settings-disclosure"><summary>How this project runs</summary><RecipeEditor value={recipe} onChange={setRecipe}/></details>
-      <UsagePanel title="Project usage" runs={[...project.tasks.flatMap(task => task.runs), ...(project.archivedRuns || [])]} incompleteReason={project.archivedUsageError}/>
-      <p className="field-note">Includes recorded planning, work, verification, integration, retries, and archived task runs.</p>
+      <UsagePanel title="Project usage" runs={projectRuns(project)} incompleteReason={project.archivedUsageError}/>
+      <p className="field-note">Includes Boss conversations, planning, work, verification, integration, retries, and archived task runs.</p>
       <AccountAllowancePanel providers={providers} allowances={allowances} busy={busy} onRefresh={onRefresh}/>
       <div className="repository-info"><h3>Repository</h3><p className="mono">{project.repositoryPath}</p><div><span>Primary branch</span><strong>{project.primaryBranch}</strong></div><div><span>Working checkout</span><strong>{project.dirty ? 'Has local changes' : 'Clean'}</strong></div></div>
-      {(onExport || onImport) && <section className="settings-section"><h3>Take your project with you</h3><p className="intro-copy">Export the project, task records, retained results, and history as a self-contained bundle. Import a bundle into an empty folder.</p><div className="portable-actions">{onExport && <button className="secondary-button" disabled={busy} onClick={onExport}><Icon name="folder" size={15}/> Export project</button>}{onImport && <button className="secondary-button" disabled={busy} onClick={onImport}>Import project</button>}</div></section>}
+      {(onExport || onImport) && <section className="settings-section"><h3>Take your project with you</h3><p className="intro-copy">Export the project, conversations, task records, retained results, and history as a self-contained bundle. Import a bundle into an empty folder.</p><div className="portable-actions">{onExport && <button className="secondary-button" disabled={busy} onClick={onExport}><Icon name="folder" size={15}/> Export project</button>}{onImport && <button className="secondary-button" disabled={busy} onClick={onImport}>Import project</button>}</div></section>}
     </div>
     <div className="modal-footer"><button className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy || !valid} onClick={() => void onSave(configuration, limits, recipe)}>Save settings</button></div>
   </Modal>;

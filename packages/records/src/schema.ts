@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
+import { validateConversation } from './conversation.js';
 
 export const STATE_REF = 'refs/heads/bossbench/state';
 export const identity = { GIT_AUTHOR_NAME: 'Bossbench', GIT_AUTHOR_EMAIL: 'records@bossbench.local', GIT_COMMITTER_NAME: 'Bossbench', GIT_COMMITTER_EMAIL: 'records@bossbench.local' };
@@ -32,6 +33,7 @@ export function validate(record: ProjectRecord): void {
   safeId(record.id);
   if (new Set(record.tasks.map(task => task.id)).size !== record.tasks.length) throw new RepositoryError('INVALID_RECORD', 'Task IDs must be unique.');
   for (const archived of record.archives ?? []) { safeId(archived.id); oid(archived.restoreCommit); if (record.tasks.some(task => task.id === archived.id)) throw new RepositoryError('INVALID_RECORD', 'A task cannot be active and archived.'); }
+  validateConversation(record);
   for (const task of record.tasks) {
     safeId(task.id); safeId(task.ticketId);
     const history = task.resultHistory ?? [];

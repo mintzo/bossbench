@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { AgentAdapter, AgentRunRequest, AgentRunResponse, BossPlan, ProviderStatus } from '../../contracts/src/index.js';
 import { abortError, command } from './process.js';
 import { validateProviderResources } from '../../processes/src/index.js';
+import { fakeProjectChat } from './fake-chat.js';
 
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]!));
 const hash = (value: unknown, field: string) => { if (typeof value !== 'string' || !/^[a-f0-9]{40,64}$/i.test(value)) throw new Error(`Missing or invalid ${field}.`); return value; };
@@ -17,6 +18,10 @@ export class FakeAdapter implements AgentAdapter {
     validateProviderResources(request.env, request.writableRoots);
     request.onEvent?.({ type: 'progress', text: `Sample ${request.role} started.` });
     const context = request.context ?? {};
+    if (request.role === 'boss' && context.mode === 'project-chat') {
+      const structured = fakeProjectChat(context);
+      return { text: structured.reply, structured, usage: { status: 'unavailable' } };
+    }
     const description = typeof context.description === 'string' ? context.description : request.prompt;
     const answers = Array.isArray(context.answers) ? context.answers : [];
     const parallel = /parallel demo:\s*(alpha|beta|combined)\b/i.exec(description)?.[1]?.toLowerCase();

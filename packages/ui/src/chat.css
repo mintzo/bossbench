@@ -1,0 +1,44 @@
+.chat-context{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 29px;border-bottom:1px solid #e8edf4;background:#fbfcfe;flex-shrink:0}
+.chat-context .eyebrow{font-size:10px;color:#63738d;letter-spacing:1.1px}
+.chat-context p{font-size:12px;line-height:1.7;color:#667085;margin-top:7px}
+.chat-agent{display:flex;align-items:center;gap:7px;flex-shrink:0;padding:8px 10px;border:1px solid #e1e7f0;border-radius:7px;background:#fff;font-size:12px;color:#53627a}
+.chat-log{flex:1;min-height:100px;overflow-y:auto;overscroll-behavior:contain;padding:27px 29px 15px;background:#fff}
+.chat-empty{padding:25px 12px 30px;color:#53627a}
+.chat-empty>.boss-avatar{width:49px;height:49px;margin-bottom:20px}
+.chat-empty h3{font-size:20px;font-weight:550;letter-spacing:-.4px;margin-bottom:11px}
+.chat-empty>p{font-size:13px;line-height:1.85;color:#667085;max-width:430px}
+.chat-suggestions{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin-top:24px}
+.chat-suggestions button{display:flex;align-items:center;gap:15px;text-align:left;font-size:12px;color:#53627a;padding:11px 13px;background:#f8fafd;border:1px solid #e3eaf4;border-radius:8px}
+.chat-suggestions button:hover{background:#edf3fd;border-color:#d5e1f5}
+.chat-message{margin:0 0 24px;font-size:13px;line-height:1.85;overflow-wrap:anywhere}
+.chat-message-heading{display:flex;align-items:center;gap:10px;margin-bottom:7px}
+.chat-message-heading strong{font-weight:600;font-size:12px;color:#425675}
+.chat-message-heading time{font-size:11px;color:#758399}
+.chat-message-content{white-space:pre-wrap;color:#46546a}
+.chat-user{background:#f1f5fc;border:1px solid #e4ebf7;border-radius:10px;padding:13px 16px;margin-left:36px}
+.chat-assistant{padding:0 4px}
+.chat-assistant .chat-message-heading strong{color:#4269a9}
+.chat-task-links{margin-top:15px;display:flex;flex-direction:column;gap:9px}
+.chat-task-links button{display:flex;align-items:center;gap:11px;width:100%;border:1px solid #dce7f5;border-radius:8px;background:#f8fbff;text-align:left;padding:13px;color:#5875a0}
+.chat-task-links button>span{flex:1;min-width:0}
+.chat-task-links strong{display:block;font-size:12px;font-weight:550;color:#405778;line-height:1.6}
+.chat-task-links small{display:block;font-size:11px;color:#667085;margin-top:4px}
+.chat-task-links button:disabled{opacity:1;color:#758399;background:#fafbfc}
+.chat-turn-status{display:flex;align-items:flex-start;gap:10px;padding:13px 14px;border-radius:8px;margin-bottom:24px;color:#536a8d;background:#f5f8fd;border:1px solid #e4ebf5;font-size:12px;line-height:1.7}
+.chat-turn-status>svg,.chat-turn-status>.small-spinner{margin-top:3px;flex-shrink:0}
+.chat-turn-status>div{flex:1;min-width:0}
+.chat-turn-status strong{font-weight:500}
+.chat-turn-status p{color:#667085;margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-turn-status>.text-button{flex-shrink:0;font-size:12px;padding:0;line-height:1.7}
+.chat-stopped{background:#fff9ee;border-color:#eadfc8;color:#7e6945}
+.chat-composer{flex-shrink:0;padding:18px 29px 22px;border-top:1px solid #e6ecf5;background:#fbfcfe}
+.chat-composer>label{display:block;font-size:12px;font-weight:500;color:#53627a;margin-bottom:9px}
+.chat-composer textarea{font-size:13px;resize:vertical;max-height:190px;min-height:85px;padding:11px 13px;border-color:#dce5f3}
+.chat-composer-footer{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-top:12px}
+.chat-composer-footer>span{font-size:11px;line-height:1.8;color:#667085}
+.chat-composer-footer small{display:block;font-size:11px;color:#667085}
+.chat-composer-footer>.primary-button{flex-shrink:0}
+.chat-readiness{display:flex;align-items:flex-start;gap:9px;border:1px solid #eadfc8;background:#fff9ee;border-radius:7px;padding:11px;font-size:12px;color:#7e6945;line-height:1.7;margin-bottom:13px}
+.chat-readiness>svg{margin-top:2px}
+.chat-readiness .text-button{font-size:12px}
+@media(max-width:650px){.chat-context{align-items:flex-start;flex-direction:column;gap:10px}.chat-context,.chat-log,.chat-composer{padding-left:20px;padding-right:20px}.chat-user{margin-left:15px}.chat-composer-footer{align-items:flex-end}.chat-turn-status{flex-wrap:wrap}}

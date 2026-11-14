@@ -1,4 +1,8 @@
-import type { RunRecord, Task } from '../../contracts/src/index';
+import type { ProjectView, RunRecord, Task } from '../../contracts/src/index';
+
+export function projectRuns(project: ProjectView): RunRecord[] {
+  return [...new Map([...project.tasks.flatMap(task => task.runs), ...(project.archivedRuns || []), ...(project.conversation?.runs || [])].map(run => [run.id, run])).values()];
+}
 
 export interface UsageSummary {
   runCount: number; totalTokens?: number; tokenStatus: 'measured' | 'partial' | 'unavailable';

@@ -14,6 +14,18 @@ describe('desktop security boundaries', () => {
     expect(() => validateCommand({ type: 'complete', commandId: 'c', projectId: 'p', taskId: 't' })).toThrow();
     expect(() => validateCommand({ type: 'complete', commandId: 'c', projectId: 'p', taskId: 't', resultId: 'r' })).not.toThrow();
   });
+  it('accepts project conversation commands without a task and rejects malformed messages or reply IDs', () => {
+    const send = { type: 'sendBossMessage', commandId: 'c', projectId: 'p', message: 'What should we focus on?' };
+    expect(() => validateCommand(send)).not.toThrow();
+    for (const message of ['', ' \n\t ', null, {}, 'x'.repeat(20_001)]) expect(() => validateCommand({ ...send, message })).toThrow();
+    expect(() => validateCommand({ ...send, message: 'x'.repeat(20_000) })).not.toThrow();
+    expect(() => validateCommand({ ...send, projectId: undefined })).toThrow();
+    for (const type of ['retryBossMessage', 'cancelBossMessage']) {
+      const command = { type, commandId: 'c', projectId: 'p', turnId: 'turn' };
+      expect(() => validateCommand(command)).not.toThrow();
+      for (const turnId of ['', ' ', undefined, 1, 'x'.repeat(201)]) expect(() => validateCommand({ ...command, turnId })).toThrow();
+    }
+  });
   it('rejects unknown privileged commands and malformed configuration', () => {
     expect(() => validateCommand({ type: 'shell', commandId: 'c', projectId: 'p', taskId: 't' })).toThrow();
     expect(() => validateCommand({ type: 'updateDefaults', commandId: 'c', projectId: 'p', configuration: { provider: 'unknown' } })).toThrow();
