@@ -75,6 +75,15 @@ describe('desktop security boundaries', () => {
     } satisfies { [K in AppCommand['type']]: AppCommand & { type: K } };
     for (const command of Object.values(commands)) expect(() => validateCommand(command),command.type).not.toThrow();
   });
+  it('validates project command timeouts for settings and new connections', () => {
+    for (const command of [
+      {type:'updateRecipe',commandId:'c',projectId:'p'},
+      {type:'connectProject',commandId:'c',path:'/project',provider:'fake'},
+    ]) {
+      for (const commandTimeoutMs of [undefined,60_000,600_000,7_200_000]) expect(()=>validateCommand({...command,recipe:{check:[],commandTimeoutMs}})).not.toThrow();
+      for (const commandTimeoutMs of [null,0,-1,59_999,60000.5,7_200_001,'600000',NaN,Infinity]) expect(()=>validateCommand({...command,recipe:{check:[],commandTimeoutMs}})).toThrow();
+    }
+  });
   it('validates scheduling limits at the privileged boundary', () => {
     const command = { type: 'updateScheduling', commandId: 'c', projectId: 'p', projectLimit: 2, globalLimit: 4, providerLimits: { codex: 2 } };
     expect(() => validateCommand(command)).not.toThrow();

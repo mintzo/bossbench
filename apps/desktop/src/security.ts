@@ -1,4 +1,5 @@
 import type { AppCommand, AgentConfig } from '../../../packages/contracts/src/index';
+import { MAX_COMMAND_TIMEOUT_MS } from '../../../packages/contracts/src/index';
 
 export function isLoopbackUrl(value: string): boolean {
   try {
@@ -33,7 +34,8 @@ function recipe(value: unknown): boolean {
   const r = value as Record<string, unknown>;
   const command = (c: unknown) => !!c && typeof c === 'object' && text((c as any).command, 4096) && Array.isArray((c as any).args) && (c as any).args.length <= 200 && (c as any).args.every((arg: unknown) => typeof arg === 'string' && arg.length <= 8192);
   const commands = (v: unknown) => Array.isArray(v) && v.length <= 100 && v.every(command);
-  return commands(r.check) && (r.prepare === undefined || commands(r.prepare)) && (r.capture === undefined || commands(r.capture)) &&
+  return (r.commandTimeoutMs === undefined || (typeof r.commandTimeoutMs === 'number' && Number.isSafeInteger(r.commandTimeoutMs) && r.commandTimeoutMs >= 60_000 && r.commandTimeoutMs <= MAX_COMMAND_TIMEOUT_MS)) &&
+    commands(r.check) && (r.prepare === undefined || commands(r.prepare)) && (r.capture === undefined || commands(r.capture)) &&
     (r.preview === undefined || command(r.preview)) && (r.inspection === undefined || (typeof r.inspection === 'string' && r.inspection.length <= 20000)) &&
     (r.artifacts === undefined || (Array.isArray(r.artifacts) && r.artifacts.length <= 100 && r.artifacts.every(isSafeArtifactPath)));
 }

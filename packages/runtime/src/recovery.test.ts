@@ -13,13 +13,21 @@ import { CheckFailure, recoveryFor } from './recovery.js';
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 const identity=['-c','user.name=Recovery fixture','-c','user.email=fix@example.test','-c','commit.gpgSign=false'];
 class RepairProvider extends FakeAdapter {
-  requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;
+  requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;progress=false;onRepair?: (request:AgentRunRequest)=>Promise<void>;
   override async run(request:AgentRunRequest) {
     this.requests.push(request);
-    if(request.context?.repair && this.fix && ['worker','integrator'].includes(request.role)) {
+    if(request.context?.repair && ['worker','integrator'].includes(request.role)) {
+      await this.onRepair?.(request);
+      if(this.progress) {
+        await writeFile(join(request.cwd,'progress.txt'),String(this.requests.length));await git(request.cwd,['add','progress.txt']);
+        await git(request.cwd,[...identity,'commit','-m','Try another repair']);
+      }
+      if(this.fix) {
       await writeFile(join(request.cwd,'fixed.txt'),'repaired');await git(request.cwd,['add','fixed.txt']);
       await git(request.cwd,[...identity,'commit',...(request.role==='integrator'?['--amend','--no-edit']:['-m','Repair reported failure'])]);
+      }
       if(request.role==='integrator')return {text:'Repaired candidate',structured:{status:'integrated',commit:await git(request.cwd,['rev-parse','HEAD']),summary:'Repaired candidate',writtenResult:null,question:null}};
+      if(!this.fix)return {text:'Repair was inconclusive',structured:{summary:'Repair was inconclusive',writtenResult:'The existing implementation is preserved; required verification must still pass.'}};
     }
     if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:'The expected repair is missing.'}};
     return super.run(request);
@@ -42,25 +50,87 @@ describe('actionable task recovery',()=>{
   beforeEach(async()=>{root=await mkdtemp('/private/tmp/bossbench-recovery-');provider=new RepairProvider();runtime=new BossbenchRuntime({dataDirectory:root,adapters:[provider]});await runtime.initialize();project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});});
   afterEach(async()=>{vi.restoreAllMocks();await runtime.shutdown();await rm(root,{recursive:true,force:true});});
 
-  it('offers a timeout fix across restart and resumes saved checks without another worker',async()=>{
-    const run=ProcessResources.prototype.run;let timedOut=false;
+  it('automatically fixes failing checks using the existing plan and worktree, then verifies fresh code',async()=>{
+    const run=ProcessResources.prototype.run,verified:string[]=[];
+    vi.spyOn(ProcessResources.prototype,'run').mockImplementation(async function(this:ProcessResources,options){
+      if(options.command.args.includes(check.args[1]!)) verified.push(await git(options.cwd,['rev-parse','HEAD']));
+      return run.call(this,options);
+    });
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    const task=await create();expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.intervention).toBeUndefined();
+    const workers=provider.requests.filter(request=>request.role==='worker');
+    expect(count('boss')).toBe(1);expect(workers).toHaveLength(2);expect(workers[1]!.cwd).toBe(workers[0]!.cwd);
+    expect(workers[1]!.context!.repair).toMatchObject({automatic:true,failure:expect.stringContaining('expected repair is missing')});
+    expect(workers[1]!.prompt).toContain('Do not disable, skip, or weaken');expect(verified).toHaveLength(2);expect(verified[0]).not.toBe(verified[1]);
+    expect(task.result!.checks.every(item=>item.status==='passed')).toBe(true);expect(task.automaticRepair).toBeUndefined();
+    expect(task.history.some(item=>item.message.includes('attempt 1 of 2'))).toBe(true);
+  },60000);
+
+  it('stops after two unsuccessful automatic repairs and preserves the budget across restart',async()=>{
+    provider.fix=false;provider.progress=true;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(3);
+    expect(task.automaticRepair).toMatchObject({attempts:2,stopped:'limit'});expect(task.intervention!.recovery!.actions).toContain('repair');
+    await restart();task=await resolve(await current(task.id),'resume');
+    expect(task.execution).toBe('blocked');expect(task.automaticRepair).toMatchObject({attempts:2,stopped:'limit'});expect(count('worker')).toBe(3);expect(count('boss')).toBe(1);
+  },60000);
+
+  it('stops early when a repair makes no code progress and supports cancellation during repair',async()=>{
+    provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    const stalled=await create();expect(stalled.automaticRepair).toMatchObject({attempts:1,stopped:'stalled'});expect(count('worker')).toBe(2);
+    let started=false;
+    provider.onRepair=async request=>{started=true;await new Promise<void>((_resolve,reject)=>{const abort=()=>reject(new Error('Run interrupted.'));request.signal?.addEventListener('abort',abort,{once:true});if(request.signal?.aborted)abort();});};
+    const snapshot=await send({type:'createTask',projectId:project.id,description:'Add another blue signup.',start:true});const id=snapshot.projects[0]!.tasks.at(-1)!.id;
+    await vi.waitFor(()=>expect(started).toBe(true),{timeout:20000});
+    await send({type:'cancelTask',projectId:project.id,taskId:id});await runtime.waitForIdle();
+    const cancelled=await current(id);expect(cancelled.stage).toBe('cancelled');expect(cancelled.intervention).toBeUndefined();expect(count('worker')).toBe(4);
+  },60000);
+
+  it('persists the project timeout and applies it to setup, checks, captures, and integration',async()=>{
+    const run=ProcessResources.prototype.run,observed:{command:string;timeoutMs?:number}[]=[];
     vi.spyOn(ProcessResources.prototype,'run').mockImplementation(function(this:ProcessResources,options){
-      if(options.command.args.includes("console.log('timeout fixture')") && !timedOut){timedOut=true;return Promise.reject(new CommandTimeoutError('Command timed out after 120s: npm run test',120_000));}
+      observed.push({command:options.command.args.join(' '),timeoutMs:options.timeoutMs});return run.call(this,options);
+    });
+    const command=(name:string)=>({command:'node',args:['-e',`console.log('${name}')`]});
+    await send({type:'updateRecipe',projectId:project.id,recipe:{commandTimeoutMs:10*60_000,prepare:[command('prepare-budget')],check:[command('check-budget')],capture:[command('capture-budget')]}});
+    await restart();expect((await runtime.snapshot()).projects[0]!.recipe.commandTimeoutMs).toBe(10*60_000);
+    let task=await create();expect(task.stage,task.intervention?.prompt).toBe('results');
+    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:task.result!.id});await runtime.waitForIdle();task=await current(task.id);expect(task.stage,task.intervention?.prompt).toBe('complete');
+    const commands=observed.filter(item=>item.command.includes('-budget'));
+    expect(commands.filter(item=>item.command.includes('check-budget'))).toHaveLength(2);
+    for(const name of ['prepare-budget','check-budget','capture-budget'])expect(commands.some(item=>item.command.includes(name))).toBe(true);
+    expect(commands.every(item=>item.timeoutMs===10*60_000)).toBe(true);
+    for(const request of provider.requests.filter(item=>['worker','integrator'].includes(item.role)))expect(request.context!.commandTimeoutMs).toBe(10*60_000);
+  },60000);
+
+  it('does not launch a repair when process shutdown cannot be confirmed',async()=>{
+    const release=ProcessResources.prototype.release;
+    vi.spyOn(ProcessResources.prototype,'release').mockImplementationOnce(async function(this:ProcessResources,leaseId){await release.call(this,leaseId);throw new Error('Shutdown confirmation unavailable');});
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    const task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(1);expect(task.automaticRepair).toBeUndefined();
+    expect(task.intervention!.recovery!.actions).toEqual(['resume']);
+  },60000);
+
+  it('offers a timeout fix across restart and resumes saved checks without another worker',async()=>{
+    const run=ProcessResources.prototype.run;let timedOut=true;provider.fix=false;
+    vi.spyOn(ProcessResources.prototype,'run').mockImplementation(function(this:ProcessResources,options){
+      if(options.command.args.includes("console.log('timeout fixture')") && timedOut){return Promise.reject(new CommandTimeoutError('Command timed out after 120s: npm run test',120_000));}
       return run.call(this,options);
     });
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['-e',"console.log('timeout fixture')"]}]}});
     let task=await create();const intervention=task.intervention!;
     expect(intervention.recovery).toMatchObject({kind:'timeout',nextTimeoutMs:30*60_000,actions:['extend-timeout','repair','resume']});
     await restart();task=await current(task.id);expect(task.intervention!.id).toBe(intervention.id);
-    task=await resolve(task,'extend-timeout');expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.commandTimeoutMs).toBe(30*60_000);expect(count('worker')).toBe(1);expect(count('boss')).toBe(1);
+    timedOut=false;task=await resolve(task,'extend-timeout');expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.commandTimeoutMs).toBe(30*60_000);expect(count('worker')).toBe(2);expect(count('boss')).toBe(1);
     await expect(send({type:'resolveRecovery',projectId:project.id,taskId:task.id,interventionId:intervention.id,action:'repair'})).rejects.toThrow(/no longer active/);
+    await send({type:'updateRecipe',projectId:project.id,recipe:{commandTimeoutMs:600_000,check:[]}});
+    expect((await current(task.id)).commandTimeoutMs).toBeUndefined();
   },60000);
 
   it('repairs failed checks in the same worktree with the saved plan and supplied guidance',async()=>{
-    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
     let task=await create();expect(task.intervention!.recovery!.kind).toBe('checks');const cwd=provider.requests.find(request=>request.role==='worker')!.cwd;
-    await restart();task=await resolve(await current(task.id),'repair','Create the missing fixture without weakening checks.');
-    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('worker')).toBe(2);
+    await restart();provider.fix=true;task=await resolve(await current(task.id),'repair','Create the missing fixture without weakening checks.');
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('worker')).toBe(3);
     const repair=provider.requests.findLast(request=>request.role==='worker')!;expect(repair.cwd).toBe(cwd);expect(repair.context!.repair).toMatchObject({instructions:'Create the missing fixture without weakening checks.',failure:expect.stringContaining('expected repair is missing')});
     expect(repair.prompt).toContain('Do not disable, skip, or weaken');expect(task.result!.checks.every(item=>item.status==='passed')).toBe(true);expect(task.repair).toBeUndefined();
   },60000);
@@ -68,10 +138,10 @@ describe('actionable task recovery',()=>{
   it('returns to a fresh fix prompt after an unsuccessful repair without looping',async()=>{
     provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
     let task=await create();const previous=task.intervention!.id;task=await resolve(task,'repair');
-    expect(task.execution).toBe('blocked');expect(task.intervention!.id).not.toBe(previous);expect(task.intervention!.recovery!.actions).toContain('repair');expect(count('worker')).toBe(2);expect(count('boss')).toBe(1);
-    await runtime.waitForIdle();expect(count('worker')).toBe(2);
+    expect(task.execution).toBe('blocked');expect(task.intervention!.id).not.toBe(previous);expect(task.intervention!.recovery!.actions).toContain('repair');expect(count('worker')).toBe(3);expect(count('boss')).toBe(1);
+    await runtime.waitForIdle();expect(count('worker')).toBe(3);
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});task=await resolve(task,'resume');
-    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(2);
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(3);
   },60000);
 
   it('allows repair of setup failures before requiring setup to pass again',async()=>{
@@ -80,21 +150,23 @@ describe('actionable task recovery',()=>{
     task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(1);
   },60000);
 
-  it('uses review findings to request a repair and runs a fresh review',async()=>{
-    provider.reviewFinding=true;let task=await create();expect(task.intervention!.recovery!.kind).toBe('review');
-    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
+  it('automatically repairs review findings and runs a fresh review',async()=>{
+    provider.reviewFinding=true;const task=await create();expect(task.intervention).toBeUndefined();
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
   },60000);
 
-  it('requires fresh acceptance when an integration repair changes the accepted delta',async()=>{
-    const gate=join(root,'integration-only');
+  it.each([true,false])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: %s)',async(automatic)=>{
+    provider.fix=automatic;const gate=join(root,'integration-only');
     const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[guarded]}});
     let task=await create();const accepted=task.result!.id;const primary=await git(project.repositoryPath,['rev-parse','main']);await writeFile(gate,'yes');
-    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted});await runtime.waitForIdle();task=await current(task.id);expect(task.intervention!.recovery!.kind).toBe('checks');const prompt=task.intervention!.id;
+    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted});await runtime.waitForIdle();task=await current(task.id);
+    if(!automatic) {expect(task.intervention!.recovery!.kind).toBe('checks');const prompt=task.intervention!.id;
     await restart();task=await current(task.id);expect(task.intervention!.id).toBe(prompt);expect(task.intervention!.recovery!.kind).toBe('checks');
     await expect(send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted})).rejects.toThrow(/Resolve the current task issue/);
-    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.id).not.toBe(accepted);expect(task.acceptedResultId).toBeUndefined();expect(task.operation).toBeUndefined();
-    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(primary);expect(count('integrator')).toBe(2);
+    provider.fix=true;task=await resolve(task,'repair');}
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.id).not.toBe(accepted);expect(task.acceptedResultId).toBeUndefined();expect(task.operation).toBeUndefined();
+    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(primary);expect(count('integrator')).toBe(automatic?2:3);
   },90000);
 });
 

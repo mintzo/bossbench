@@ -26,7 +26,8 @@ describe('RecordsStore portable milestones', () => {
     const main = await git(repo, ['rev-parse', 'main']);
     await writeFile(path.join(repo, 'app.txt'), 'User draft\n'); await git(repo, ['add', 'app.txt']);
     const staged = await git(repo, ['diff', '--cached']);
-    record.tasks.push(task()); await store.save(record, 'Accept selected result');
+    record.recipe.commandTimeoutMs=600_000;
+    record.tasks.push({...task(),automaticRepair:{phase:'execution',attempts:2,lastFailure:'a'.repeat(64),stopped:'limit'}}); await store.save(record, 'Accept selected result');
     await rm(path.join(directory, 'local'), { recursive: true, force: true });
     const reopened = new RecordsStore(repo, path.join(directory, 'new-installation'));
     expect(await reopened.load()).toEqual(record);

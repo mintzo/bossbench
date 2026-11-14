@@ -1,7 +1,9 @@
 export type ProviderId = 'fake' | 'codex' | 'claude';
 export interface AgentConfig { provider: ProviderId; model?: string; effort?: string }
 export interface CommandSpec { command: string; args: string[] }
-export interface ProjectRecipe { dependencySetup?: 'auto' | 'manual'; prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec; capture?: CommandSpec[]; artifacts?: string[]; inspection?: string }
+export const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60_000;
+export const MAX_COMMAND_TIMEOUT_MS = 2 * 60 * 60_000;
+export interface ProjectRecipe { commandTimeoutMs?: number; dependencySetup?: 'auto' | 'manual'; prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec; capture?: CommandSpec[]; artifacts?: string[]; inspection?: string }
 export interface ProviderStatus { id: ProviderId; installed: boolean; ready: boolean; version?: string; message?: string; defaultModel?: string; models?: { id: string; name: string; efforts: string[]; isDefault?: boolean; defaultEffort?: string }[] }
 export interface ModelUsage { model: string; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteInputTokens?: number; reasoningOutputTokens?: number; totalTokens?: number; cost?: number }
 export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string; source?: string; measuredAt?: string; costKind?: 'estimated' | 'reported'; currency?: string; models?: ModelUsage[]; measurementId?: string }
@@ -59,7 +61,8 @@ export interface Task {
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
-  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string };
+  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean };
+  automaticRepair?: { phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
   /** Task IDs identify the one accountable ticket in each outcome for M2. */
   dependsOn?: string[]; resources?: string[]; waitingReason?: string;
   parentTaskId?: string; childTaskIds?: string[]; configurationMode?: 'inherit' | 'override'; archiveState?: 'active' | 'archiving' | 'failed';

@@ -1,6 +1,7 @@
 import { readFile, stat, mkdir, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { ProjectRecipe, CommandSpec } from '../../contracts/src/index.js';
+import { DEFAULT_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { ProcessResources, type ResourceLease } from '../../processes/src/index.js';
 import { fingerprint, readJson, writeJson } from './workspaces.js';
@@ -28,7 +29,7 @@ export class WorkspacePreparation {
     } catch { return undefined; }
   }
 
-  async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = 10 * 60_000): Promise<void> {
+  async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = recipe.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS): Promise<void> {
     const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv) => {
       const finish = this.observe?.(lease, command);
       try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); finish?.('complete'); return output; }

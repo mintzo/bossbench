@@ -25,6 +25,10 @@ class RetryProvider extends FakeAdapter {
       const partial = await readFile(join(request.cwd,'partial.txt'),'utf8').catch(() => undefined);
       if (partial) { await git(request.cwd,['add','partial.txt']); await git(request.cwd,[...identity,'commit','-m','Finish interrupted implementation']); }
     }
+    // Simulate a worker reconciling this fixture's generated capture output;
+    // verification will regenerate it rather than committing evidence as code.
+    if(request.role==='worker' && String((request.context?.repair as Task['repair'])?.failure).includes('Evidence capture failed')) await rm(join(request.cwd,'evidence.txt'),{force:true});
+    if(request.role==='integrator' && request.context?.repair) return {text:'Candidate unchanged',structured:{summary:'Candidate unchanged',commit:await git(request.cwd,['rev-parse','HEAD'])}};
     return super.run(request);
   }
 }
@@ -71,11 +75,12 @@ describe('task retry checkpoints',()=>{
   it('resumes failed checks after restart without rerunning the plan, implementation, or passing checks',async()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[counter('passed'),counter('failed','ready')]}});
     let task=await create();expect(task.intervention?.prompt).toMatch(/Required checks failed/);
-    expect(count('boss')).toBe(1);expect(count('worker')).toBe(1);expect(count('reviewer')).toBe(0);
-    await restart();await writeFile(join(root,'ready'),'yes');task=await retry(task);
+    expect(count('boss')).toBe(1);expect(count('worker')).toBe(2);expect(count('reviewer')).toBe(0);
+    await restart();await send({type:'updateRecipe',projectId:project.id,recipe:{commandTimeoutMs:600_000,check:[counter('passed'),counter('failed','ready')]}});
+    await writeFile(join(root,'ready'),'yes');task=await retry(task);
     expect(task.stage,task.intervention?.prompt).toBe('results');
-    expect(count('boss')).toBe(1);expect(count('worker')).toBe(1);expect(count('reviewer')).toBe(1);
-    expect(await runs('passed')).toBe(1);expect(await runs('failed')).toBe(2);
+    expect(count('boss')).toBe(1);expect(count('worker')).toBe(2);expect(count('reviewer')).toBe(1);
+    expect(await runs('passed')).toBe(2);expect(await runs('failed')).toBe(3);
     expect(task.result!.writtenResult).toContain('local static web project');
     expect(task.result!.checks.every(check=>check.status==='passed')).toBe(true);
   },60000);
@@ -85,11 +90,11 @@ describe('task retry checkpoints',()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[counter('checks')],capture:[capture],artifacts:['evidence.txt']}});
     provider.failReview=true;let task=await create();expect(task.intervention?.prompt).toMatch(/Reviewer connection lost/);
     await restart();provider.failReview=false;task=await retry(task);
-    expect(task.intervention?.prompt).toMatch(/Evidence capture failed/);expect(count('reviewer')).toBe(2);
+    expect(task.intervention?.prompt).toMatch(/Evidence capture failed/);expect(count('reviewer')).toBe(3);
     await restart();await writeFile(join(root,'capture-ready'),'yes');task=await retry(task);
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.artifacts).toHaveLength(1);
-    expect(count('boss')).toBe(1);expect(count('worker')).toBe(1);expect(count('reviewer')).toBe(2);
-    expect(await runs('checks')).toBe(1);expect(await runs('capture')).toBe(2);
+    expect(count('boss')).toBe(1);expect(count('worker')).toBe(2);expect(count('reviewer')).toBe(3);
+    expect(await runs('checks')).toBe(2);expect(await runs('capture')).toBe(3);
   },60000);
 
   it('continues partial worker files using the saved plan and the same worktree',async()=>{
@@ -128,10 +133,10 @@ describe('task retry checkpoints',()=>{
     let task=await create('Add a blue newsletter signup.');expect(task.stage,task.intervention?.prompt).toBe('results');
     await writeFile(join(root,'block-integration'),'yes');
     await send({type:'complete',projectId:project.id,taskId:task.id,resultId:task.result!.id});await runtime.waitForIdle();task=await current(task.id);
-    expect(task.intervention?.prompt).toMatch(/Integration checks failed/);expect(count('integrator')).toBe(1);
+    expect(task.intervention?.prompt).toMatch(/Integration checks failed/);expect(count('integrator')).toBe(2);
     await restart();await writeFile(join(root,'ready'),'yes');task=await retry(task);
-    expect(task.stage,task.intervention?.prompt).toBe('complete');expect(count('integrator')).toBe(1);expect(count('worker')).toBe(1);
-    expect(await runs('passed')).toBe(2);expect(await runs('gated')).toBe(3);
+    expect(task.stage,task.intervention?.prompt).toBe('complete');expect(count('integrator')).toBe(2);expect(count('worker')).toBe(1);
+    expect(await runs('passed')).toBe(3);expect(await runs('gated')).toBe(4);
   },90000);
 
   it('starts fresh when primary advances, keeping the old attempt intact',async()=>{

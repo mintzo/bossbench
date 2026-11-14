@@ -1,12 +1,17 @@
 import React from 'react';
 import type { CommandSpec, ProjectRecipe } from '../../../contracts/src/index';
+import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../../contracts/src/index';
 import { Icon } from './primitives';
 
 export function validRecipe(recipe: ProjectRecipe): boolean {
   const valid = (value: CommandSpec) => value.command.trim().length > 0 && value.command.length <= 4096 &&
     value.args.every(argument => typeof argument === 'string' && argument.length <= 8192);
-  return recipe.check.every(valid) && (recipe.prepare || []).every(valid) && (recipe.capture || []).every(valid) && (!recipe.preview || valid(recipe.preview)) &&
+  return validTimeout(recipe) && recipe.check.every(valid) && (recipe.prepare || []).every(valid) && (recipe.capture || []).every(valid) && (!recipe.preview || valid(recipe.preview)) &&
     (recipe.artifacts || []).every(path => path.length > 0 && !path.startsWith('/') && !path.includes('\\') && !path.split('/').some(part => !part || part === '..' || part === '.'));
+}
+function validTimeout(recipe:ProjectRecipe):boolean {
+  const timeout = recipe.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+  return Number.isInteger(timeout/60000) && timeout>=60000 && timeout<=MAX_COMMAND_TIMEOUT_MS;
 }
 
 function CommandFields({ value, onChange, onRemove, label }: {
@@ -28,7 +33,11 @@ export function RecipeEditor({ value, onChange }: { value: ProjectRecipe; onChan
     </section>;
   };
   return <section className="settings-section recipe-editor"><h3>How this project runs</h3><p className="intro-copy">Reusable setup and verification instructions help each worker prepare a result you can use.</p>
-    <label><input type="checkbox" checked={value.dependencySetup !== 'manual'} onChange={event => onChange({ ...value, dependencySetup: event.target.checked ? 'auto' : 'manual' })}/> Install npm dependencies automatically</label>
+    <label>Command timeout (minutes)<input aria-label="Command timeout (minutes)" type="number" min={1} max={MAX_COMMAND_TIMEOUT_MS/60000} step={1} value={value.commandTimeoutMs===0?'':(value.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS)/60000} onChange={event=>onChange({...value,commandTimeoutMs:Number(event.target.value)*60000})}/></label>
+    <p className="field-note">Time allowed for each setup, verification, or evidence-capture command. Default: 30 minutes. Running commands keep their current limit.</p>
+    {!validTimeout(value) && <p className="field-error">Choose a whole number from 1 to 120 minutes.</p>}
+    <p className="field-note">When verification fails, the worker makes up to two repair attempts before asking for help.</p>
+    <label className="checkbox-label"><input type="checkbox" checked={value.dependencySetup !== 'manual'} onChange={event => onChange({ ...value, dependencySetup: event.target.checked ? 'auto' : 'manual' })}/> Install npm dependencies automatically</label>
     <p className="field-note">Prepare each worktree before work begins. Existing installations are reused while dependencies and tools match. Use Prepare commands for other package managers or custom setup.</p>
     {commands('prepare', 'Prepare')}{commands('check', 'Verify')}{commands('capture', 'Capture evidence')}
     <section className="recipe-group"><div className="section-heading"><h4>Web preview</h4>{!value.preview && <button type="button" className="text-button" onClick={() => onChange({ ...value, preview: { command: '', args: [] } })}><Icon name="plus" size={13}/> Add preview</button>}</div>
@@ -38,6 +47,6 @@ export function RecipeEditor({ value, onChange }: { value: ProjectRecipe; onChan
     <p className="field-note">Project-relative files to retain with each result. One path per line; no wildcard patterns. Size limits are checked before results are retained.</p>
     <label className="resource-label">Inspection guidance<textarea aria-label="Inspection guidance" rows={3} value={value.inspection || ''} onChange={event => onChange({ ...value, inspection: event.target.value })} placeholder="What should someone try or look for when opening the result?"/></label>
     <p className="field-note">Programs run in the assigned project workspace. Preview servers receive an allocated PORT. Commands are executed directly; shell operators such as | and && are not interpreted.</p>
-    {!validRecipe(value) && <p className="field-error">Each command needs a program name. Remove any empty command before saving.</p>}
+    {validTimeout(value) && !validRecipe(value) && <p className="field-error">Each command needs a program name and valid arguments. Check retained file paths and remove any empty commands before saving.</p>}
   </section>;
 }

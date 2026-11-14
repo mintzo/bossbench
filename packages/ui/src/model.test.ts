@@ -21,6 +21,12 @@ describe('result acceptance controls', () => {
 });
 
 describe('dependency and queue presentation', () => {
+  it('shows automatic repair progress while preserving recovery and checking status',()=>{
+    const repairing={...ready,stage:'execution',execution:'running',repair:{automatic:true}} as Task;
+    expect(taskStatus(repairing)).toBe('Fixing checks');
+    expect(taskStatus({...repairing,stage:'validation'})).toBe('Checking');
+    expect(taskStatus({...repairing,execution:'blocked'})).toBe('Needs attention');
+  });
   it('distinguishes dependency waits, queue waits, and user questions', () => {
     expect(taskStatus({ ...ready, stage: 'execution', execution: 'waiting' })).toBe('Waiting');
     expect(taskStatus({ ...ready, stage: 'applying', execution: 'queued' })).toBe('Queued');

@@ -10,6 +10,7 @@ export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,o
   return <section className="question-panel recovery-panel" aria-label="Fix task issue">
     <span className="section-kicker"><Icon name="alert" size={16}/> Choose how to fix this</span>
     <h3>{recovery.summary}</h3>
+    {task.automaticRepair?.stopped && <p className="field-note">{task.automaticRepair.stopped==='limit'?'The worker tried two automatic repairs. Choose how to continue.':'Automatic repair stopped because the same checks failed without a code change.'}</p>}
     <p className="field-note">Completed work is preserved. Any repair must pass verification before the result is ready.</p>
     <details className="recovery-details"><summary>Failure details</summary><pre>{recovery.details}</pre></details>
     {recovery.actions.includes('repair') && <label className="recovery-guidance">Guidance for the agent (optional)<textarea aria-label="Repair guidance" rows={3} value={instructions} onChange={event=>onInstructions(event.target.value)} placeholder="Describe the correction or anything the agent should know…"/></label>}

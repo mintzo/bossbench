@@ -35,6 +35,7 @@ export function taskStatus(task: Task): string {
   if (needsRecovery(task) || task.intervention?.kind === 'recovery') return 'Needs attention';
   if (task.execution === 'waiting') return 'Waiting';
   if (task.execution === 'queued') return 'Queued';
+  if (task.repair?.automatic && task.execution === 'running' && task.stage !== 'validation') return 'Fixing checks';
   return stageNames[task.stage];
 }
 export function canEditTaskScheduling(task: Task): boolean {

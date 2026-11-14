@@ -31,13 +31,15 @@ export function migrateRecord(input: ProjectRecord): ProjectRecord {
 export function validate(record: ProjectRecord): void {
   if (![1, 2].includes(record.schemaVersion) || !Number.isSafeInteger(record.revision) || record.revision < 0 || !Array.isArray(record.tasks)) throw new RepositoryError('INVALID_RECORD', 'Unsupported or invalid project record.');
   safeId(record.id);
+  if(record.recipe.commandTimeoutMs!==undefined && (!Number.isSafeInteger(record.recipe.commandTimeoutMs) || record.recipe.commandTimeoutMs<60_000 || record.recipe.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Project command time limits must be between one minute and two hours.');
   if (new Set(record.tasks.map(task => task.id)).size !== record.tasks.length) throw new RepositoryError('INVALID_RECORD', 'Task IDs must be unique.');
   for (const archived of record.archives ?? []) { safeId(archived.id); oid(archived.restoreCommit); if (record.tasks.some(task => task.id === archived.id)) throw new RepositoryError('INVALID_RECORD', 'A task cannot be active and archived.'); }
   validateConversation(record);
   for (const task of record.tasks) {
     safeId(task.id); safeId(task.ticketId);
     if(task.commandTimeoutMs!==undefined && (!Number.isSafeInteger(task.commandTimeoutMs) || task.commandTimeoutMs<=0 || task.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Task command time limits must be positive and no longer than two hours.');
-    if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
+    if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string') || (task.repair.automatic!==undefined && typeof task.repair.automatic!=='boolean'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
+    if(task.automaticRepair && (!['execution','integration'].includes(task.automaticRepair.phase) || !Number.isSafeInteger(task.automaticRepair.attempts) || task.automaticRepair.attempts<1 || task.automaticRepair.attempts>2 || !/^[a-f0-9]{64}$/.test(task.automaticRepair.lastFailure) || (task.automaticRepair.stopped!==undefined && !['limit','stalled'].includes(task.automaticRepair.stopped))))throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded attempt count and failure fingerprint.');
     const history = task.resultHistory ?? [];
     if (new Set(history.map(result => result.id)).size !== history.length) throw new RepositoryError('INVALID_RECORD', 'Historical result IDs must be unique.');
     const saved = history.find(result => result.id === task.result?.id);
