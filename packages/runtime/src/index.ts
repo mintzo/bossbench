@@ -16,6 +16,7 @@ import { CommandTimeoutError, ProcessResources, type ResourceLease, type Managed
 import { TaskWorkspaces, fingerprint, type ManagedWorkspace } from './workspaces.js';
 import { WorkspacePreparation } from './preparation.js';
 import { CheckFailure, PROJECT_COMMAND_TIMEOUT_MS, recoveryFor, repairPrompt } from './recovery.js';
+import { ActivityLog } from './activity.js';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -66,6 +67,8 @@ export class BossbenchRuntime {
   private readonly previews = new Map<string, Preview>();
   private readonly processes: ProcessResources;
   private readonly activeLeases = new Map<string, ResourceLease>();
+  private readonly activity = new Map<string, ActivityLog>();
+  private activityTimer?: ReturnType<typeof setTimeout>;
   private readonly recoveryHolds = new Set<string>();
   private unscopedRecovery?: string;
   private readonly scheduler = new FairScheduler();
@@ -80,7 +83,7 @@ export class BossbenchRuntime {
   constructor(private readonly options: RuntimeOptions) {
     this.directory = resolve(options.dataDirectory);
     this.processes = new ProcessResources({ directory: join(this.directory, 'processes') });
-    this.preparation = new WorkspacePreparation(join(this.directory, 'environments'), this.processes);
+    this.preparation = new WorkspacePreparation(join(this.directory, 'environments'), this.processes, (lease, command) => this.observeCommand(lease, 'Preparing workspace', command));
     this.adapters = new Map((options.adapters ?? createAdapters()).map(adapter => [adapter.id, adapter]));
   }
   async initialize(): Promise<void> {
@@ -143,7 +146,11 @@ export class BossbenchRuntime {
     const projects=await Promise.all([...this.projects.values()].map(async ctx=>{
       let archivedUsageError:string|undefined;
       const archivedRuns=(await Promise.all((ctx.record.archives ?? []).map(async archived=>{try{return (await ctx.store.readArchived(archived.id)).runs;}catch(error){archivedUsageError=`Archived usage is incomplete because retained records could not be read: ${String(error)}`;return [];}}))).flat();
-      return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,archivedRuns,...(archivedUsageError?{archivedUsageError}:{})};
+      const taskActivity = Object.fromEntries(ctx.record.tasks.flatMap(task => {
+        const activity = this.activity.get(this.key(ctx.record.id, task.id));
+        return activity ? [[task.id, activity.snapshot()]] : [];
+      }));
+      return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,archivedRuns,taskActivity,...(archivedUsageError?{archivedUsageError}:{})};
     }));
     return {projects,providers:structuredClone(this.statuses),updatedAt:now(),scheduling:this.scheduler.status(),allowances:structuredClone(this.allowances),readiness:{git:{...this.gitReadiness}}};
   }
@@ -165,6 +172,18 @@ export class BossbenchRuntime {
   private configuration(ctx: ProjectContext, task: Task): AgentConfig { return structuredClone(task.configurationMode === 'inherit' ? ctx.record.defaults : task.configuration); }
   subscribe(listener: (snapshot: Snapshot) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private emit(): void { void this.snapshot().then(snapshot => { for (const listener of this.listeners) listener(snapshot); }); }
+  private activityChanged = (): void => {
+    // Text/token bursts must not cause a snapshot (and archive reads) for every delta.
+    if (this.closed || this.activityTimer) return;
+    this.activityTimer = setTimeout(() => { this.activityTimer = undefined; if (!this.closed) this.emit(); }, 500);
+  };
+  private observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }) {
+    const key = [...this.activeLeases].find(([, active]) => active.id === lease.id)?.[0];
+    const activity = key ? this.activity.get(key) : undefined;
+    if (!activity) return;
+    const entry = activity.start(label, [command.command, ...command.args].join(' '));
+    return (status: 'complete' | 'failed' | 'interrupted') => activity.finish(entry, status);
+  }
   private history(task: Task, message: string): void { task.history.push({ id: id('event'), at: now(), message }); task.updatedAt = now(); task.revision++; }
   private async persist(ctx: ProjectContext, message: string): Promise<void> {
     ctx.record.tasks.forEach(assertTask); ctx.record.revision++;
@@ -645,6 +664,9 @@ export class BossbenchRuntime {
   }
   private launch(ctx: ProjectContext, job: ScheduledJob): void {
     const { key, taskId, integration } = job;
+    const activity = new ActivityLog(this.activityChanged);
+    this.activity.set(key, activity);
+    const setup = activity.start('Starting task');
     const abort = new AbortController();
     let releaseSlot = true;
     const promise = Promise.resolve().then(async () => {
@@ -654,6 +676,7 @@ export class BossbenchRuntime {
       if (blocker) throw new Error(blocker.reason);
       const lease = await this.processes.allocate({ projectId: ctx.record.id, taskId, attemptId: id(integration ? 'integration' : 'attempt') });
       this.activeLeases.set(key, lease);
+      activity.finish(setup, 'complete');
       try { return await (integration ? this.integrate(ctx, taskId, abort.signal) : this.execute(ctx, taskId, abort.signal)); }
       finally {
         try { await this.processes.release(lease.id); this.activeLeases.delete(key); }
@@ -691,6 +714,7 @@ export class BossbenchRuntime {
         this.history(task, 'The cancelled worker and its owned processes have stopped.'); await this.persist(ctx, 'Finish cancellation');
       });
     }).finally(() => {
+      activity.stop();
       if (this.jobs.get(key)?.abort === abort) this.jobs.delete(key);
       if (releaseSlot) this.scheduler.finish(key); this.emit(); if (!this.closed) this.kickPump();
     });
@@ -704,6 +728,19 @@ export class BossbenchRuntime {
     return lease;
   }
   private async agent(ctx: ProjectContext, taskId: string, request: Omit<AgentRunRequest, 'id' | 'config'>): Promise<Awaited<ReturnType<AgentAdapter['run']>>> {
+    const activity = this.activity.get(this.key(ctx.record.id, taskId));
+    const labels = { boss: 'Boss is planning', worker: 'Worker is implementing', reviewer: 'Reviewer is checking the result', integrator: 'Agent is applying accepted changes' };
+    const entry = activity?.start(labels[request.role], undefined, request.role);
+    try {
+      const response = await this.runAgent(ctx, taskId, { ...request, onEvent: event => {
+        if (entry && !request.signal?.aborted) activity?.event(entry, request.role, event);
+        request.onEvent?.(event);
+      } });
+      if (entry) activity?.finish(entry, 'complete');
+      return response;
+    } catch (error) { if (entry) activity?.finish(entry, request.signal?.aborted ? 'interrupted' : 'failed'); throw error; }
+  }
+  private async runAgent(ctx: ProjectContext, taskId: string, request: Omit<AgentRunRequest, 'id' | 'config'>): Promise<Awaited<ReturnType<AgentAdapter['run']>>> {
     const task = this.task(ctx, taskId); this.checkActive(task, request.signal!);
     const requested = this.configuration(ctx,task); this.scheduler.changeProvider(this.key(ctx.record.id,task.id),requested.provider); const adapter = this.requireProvider(requested, ctx.sample);
     const resolved = await adapter.resolveConfiguration?.(requested) ?? {configuration: requested};
@@ -1017,8 +1054,9 @@ export class BossbenchRuntime {
     await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
   private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS): Promise<CheckResult> {
-    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs }); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
-    catch (error) { return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
+    const finish = this.observeCommand(lease, 'Running project command', command);
+    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs }); finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
+    catch (error) { finish?.(signal.aborted ? 'interrupted' : 'failed'); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
   }
   private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {
     if (task.archiveState === 'archiving') throw new Error('This task is being archived.');
@@ -1084,7 +1122,7 @@ export class BossbenchRuntime {
       if(this.processes.recoveryIssues().some(issue=>issue.projectId===ctx.record.id && issue.taskId && ids.has(issue.taskId))) throw new Error('Archive requires verified shutdown of every previous worker and preview. Unknown process ownership remains fenced.');
       if(family.some(item=>this.scheduler.isActive(this.key(ctx.record.id,item.id)))) throw new Error('Archive is waiting for confirmed process shutdown. Its records and resources are retained.');
       await this.mutate(ctx,async()=>{for(const item of family) {if(item.stage!=='complete' && await this.noteAppliedCandidate(ctx,item)) {if(item.operation!.checks.some(check=>check.status!=='passed')) throw new Error('Applied changes require verification recovery before archival.');await this.completeReceipt(ctx,item,item.operation!.appliedCommit,true);} else if(item.stage==='applying') {item.stage=item.result?'results':'planning';item.integration='failed';if(item.operation)item.operation.status='failed';}item.archiveState='active';if(item.stage==='complete' || item.stage==='cancelled') {item.execution='idle';item.attention='none';delete item.intervention;} else if(item.stage==='results' && !item.operation) {item.execution='idle';item.attention='result-ready';delete item.intervention;} else item.execution='interrupted';for(const run of item.runs) if(run.status==='running') {run.status='interrupted';run.finishedAt=now();}}const archiveRecord=structuredClone(ctx.record);archiveRecord.revision++;archiveRecord.commandIds.push(command.commandId);ctx.record=await ctx.store.archive(archiveRecord,[...ids]);this.emit();});
-      for (const item of family) await this.worktrees.archive(ctx.path,this.workspace(ctx,item.id,''));
+      for (const item of family) { this.activity.delete(this.key(ctx.record.id, item.id)); await this.worktrees.archive(ctx.path,this.workspace(ctx,item.id,'')); }
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of family) if(ctx.record.tasks.includes(item)) {item.archiveState='failed';this.block(item,`Archive could not finish; retained records remain available. ${String(error)}`);}await this.persist(ctx,'Record incomplete archive');});throw error;}
   }
   async waitForIdle(): Promise<void> {
@@ -1097,6 +1135,7 @@ export class BossbenchRuntime {
   }
   async shutdown(): Promise<void> {
     if (this.closed) return; this.closed = true;
+    clearTimeout(this.activityTimer); this.activityTimer = undefined;
     for (const job of this.jobs.values()) job.abort.abort();
     await Promise.all([...this.previews.keys()].map(key => this.processes.stopPreview(key)));
     this.previews.clear(); await this.waitForIdle();

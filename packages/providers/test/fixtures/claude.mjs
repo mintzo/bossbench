@@ -22,6 +22,10 @@ for await (const line of createInterface({input:process.stdin})) {
     send({type:'system',subtype:'init',session_id:'session',model:'test-model',effort:'low',claude_code_version:'test',permissionMode:'default',tools:[],mcp_servers:[],apiKeySource:'none',cwd:process.cwd()});
     if(mode==='hang') { send({type:'assistant',session_id:'session',message:{role:'assistant',content:[{type:'text',text:`waiting:${process.pid}`}]}}); continue; }
     if(mode==='approval') { send({type:'control_request',request_id:'permission',request:{subtype:'can_use_tool',tool_name:'Write',input:{file_path:'/outside-assigned-workspace/file.txt',content:'bad'},tool_use_id:'tool'}}); continue; }
+    if(mode==='activity') {
+      send({type:'assistant',session_id:'session',message:{role:'assistant',content:[{type:'tool_use',id:'read',name:'Read',input:{file_path:'README.md'}}]}});
+      send({type:'user',session_id:'session',message:{role:'user',content:[{type:'tool_result',tool_use_id:'read',content:'Private file contents',is_error:false}]}});
+    }
     finish({summary:'ok'});
   }
   if(message.type==='control_response'&&message.response.request_id==='permission') finish({decision:message.response.response.behavior});

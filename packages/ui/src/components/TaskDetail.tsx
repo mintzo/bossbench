@@ -7,6 +7,7 @@ import { ResultPanel, resultRevisions } from './ResultPanel';
 import { TaskConfiguration } from './TaskConfiguration';
 import { UsagePanel } from './UsagePanel';
 import { RecoveryPanel } from './RecoveryPanel';
+import { TaskActivityPanel } from './TaskActivity';
 
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; initialResultId?: string;
@@ -39,6 +40,7 @@ export function TaskDetail(props: Props) {
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
       <div className="detail-agent"><span className="agent-avatar"><Icon name="activity" size={13}/></span>{configLabel(task.configuration)}<span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
+      <TaskActivityPanel key={task.id} task={task} activity={project.taskActivity?.[task.id]}/>
       {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
         <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>

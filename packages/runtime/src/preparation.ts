@@ -11,7 +11,7 @@ const optionalFile = async (file: string) => readFile(file, 'utf8').catch(error 
 /** Setup is owned by the runtime, before agents and before verification. */
 export class WorkspacePreparation {
   private customPrepared = new Map<string, string>();
-  constructor(private directory: string, private processes: ProcessResources) {}
+  constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => ((status: 'complete' | 'failed' | 'interrupted') => void) | undefined) {}
 
   private async installation(workspace: string): Promise<string | undefined> {
     const lock = await optionalFile(join(workspace, 'node_modules', '.package-lock.json'));
@@ -29,7 +29,11 @@ export class WorkspacePreparation {
   }
 
   async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = 10 * 60_000): Promise<void> {
-    const run = (command: CommandSpec, env?: NodeJS.ProcessEnv) => this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs });
+    const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv) => {
+      const finish = this.observe?.(lease, command);
+      try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); finish?.('complete'); return output; }
+      catch (error) { finish?.(signal?.aborted ? 'interrupted' : 'failed'); throw error; }
+    };
     try {
       const packageText = await optionalFile(join(workspace, 'package.json'));
       const pkg = packageText ? JSON.parse(packageText) : undefined;

@@ -10,6 +10,7 @@ import { abortError, command, findExecutable } from './process.js';
 import { ClaudeProcess } from './claude-process.js';
 import { claudePartialUsage, claudeUsage } from './usage.js';
 import { claudeGitServer } from './claude-git.js';
+import { claudeToolActivity } from './activity.js';
 
 export interface ClaudeOptions { executable?: string; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
 export const claudePermissionSettings = (cwd: string, roots: string[]): Settings => ({ disableAllHooks: true, disableClaudeAiConnectors: true, permissions: { ask: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'mcp__bossbench_git__workspace'], deny: ['Bash', 'PowerShell', 'Agent', 'Task', 'WebFetch', 'WebSearch', 'NotebookEdit'], blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, workingDirectoriesAsGiven: [cwd, ...roots] } });
@@ -141,6 +142,7 @@ export class ClaudeAdapter implements AgentAdapter {
     request.onEvent?.({type:'progress',text:`Claude initialized (${connection.initialized.account.apiProvider ?? 'native'}); validating the selected model.`});
     let usage: Usage = { status: 'unavailable' }; let actualConfiguration: AgentConfig | undefined; let sessionId: string | undefined;
     const messageUsage = new Map<string, Parameters<typeof claudePartialUsage>[0] extends Iterable<infer T> ? T : never>();
+    const activeTools = new Map<string, ReturnType<typeof claudeToolActivity>>();
     let timedOut = false; const stop = () => sdk.close();
     request.signal?.addEventListener('abort', stop, { once: true });
     const timeout = setTimeout(() => { timedOut = true; sdk.close(); }, this.options.runTimeoutMs ?? 20 * 60_000);
@@ -160,10 +162,23 @@ export class ClaudeAdapter implements AgentAdapter {
         if (event.type === 'auth_status' && event.error) throw new Error(`Claude authentication failed: ${event.error}. Use the installed CLI's authentication flow, then retry.`);
         if (event.type === 'system' && event.subtype === 'init') { sessionId = event.session_id; actualConfiguration = { provider: 'claude', model: event.model, ...(event.effort ? { effort: event.effort } : {}) }; }
         if (event.type === 'assistant') {
-          for (const block of event.message.content) if (block.type === 'text') request.onEvent?.({ type: 'progress', text: block.text });
+          for (const block of event.message.content) {
+            if (block.type === 'text') request.onEvent?.({ type: 'progress', text: block.text });
+            if (block.type === 'tool_use') {
+              const activity = claudeToolActivity(block.id, block.name, block.input);
+              activeTools.set(block.id, activity); request.onEvent?.({ type: 'tool', activity });
+            }
+          }
           if (event.message.id && event.message.usage) {
             messageUsage.set(event.message.id, { model: event.message.model, usage: event.message.usage });
             usage = claudePartialUsage(messageUsage.values(), request.id); request.onEvent?.({ type: 'usage', usage });
+          }
+        }
+        if (event.type === 'tool_progress') request.onEvent?.({ type: 'progress' });
+        if (event.type === 'user' && Array.isArray(event.message.content)) {
+          for (const block of event.message.content) if (block.type === 'tool_result') {
+            const activity = activeTools.get(block.tool_use_id);
+            if (activity) { request.onEvent?.({ type: 'tool', activity: { ...activity, status: block.is_error ? 'failed' : 'complete' } }); activeTools.delete(block.tool_use_id); }
           }
         }
         if (event.type === 'result') {

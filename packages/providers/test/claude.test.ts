@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeAdapter, claudeToolPermission } from '../src/claude.js';
 import { claudePartialUsage, claudeUsage } from '../src/usage.js';
-import type { AgentRunRequest } from '../../contracts/src/index.js';
+import type { AgentEvent, AgentRunRequest } from '../../contracts/src/index.js';
 const fixture=fileURLToPath(new URL('./fixtures/claude.mjs',import.meta.url));
 const dirs:string[]=[];
 beforeAll(()=>chmod(fixture,0o755));
@@ -13,6 +13,16 @@ afterEach(async()=>{await Promise.all(dirs.splice(0).map(path=>rm(path,{recursiv
 const request=(extra:Partial<AgentRunRequest>={}):AgentRunRequest=>({id:'claude-test',role:'worker',cwd:tmpdir(),prompt:'Return output.',config:{provider:'claude'},outputSchema:{type:'object'},...extra});
 const mock=(mode='success')=>new ClaudeAdapter({executable:fixture,env:{CLAUDE_MOCK_MODE:mode},requestTimeoutMs:3000,runTimeoutMs:5000});
 describe('Claude installed CLI bridge',()=>{
+  it('observes native tool starts and results without retaining file contents',async()=>{
+    const events:AgentEvent[]=[];
+    const response=await mock('activity').run(request({onEvent:event=>events.push(event)}));
+    expect(events.filter(event=>event.activity?.id==='read').map(event=>event.activity)).toEqual([
+      {id:'read',label:'Reading file',detail:'README.md',status:'running'},
+      {id:'read',label:'Reading file',detail:'README.md',status:'complete'},
+    ]);
+    expect(JSON.stringify(events)).not.toContain('Private file contents');
+    expect(response.usage?.totalTokens).toBe(19);
+  });
   it('resolves concrete native default, verifies role settings, and normalizes cumulative usage',async()=>{
     const provider=mock(); expect(await provider.resolveConfiguration({provider:'claude'})).toMatchObject({configuration:{provider:'claude',model:'test-model'}});
     const result=await provider.run(request());expect(result.structured).toEqual({summary:'ok'});

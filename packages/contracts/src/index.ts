@@ -6,7 +6,10 @@ export interface ProviderStatus { id: ProviderId; installed: boolean; ready: boo
 export interface ModelUsage { model: string; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteInputTokens?: number; reasoningOutputTokens?: number; totalTokens?: number; cost?: number }
 export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string; source?: string; measuredAt?: string; costKind?: 'estimated' | 'reported'; currency?: string; models?: ModelUsage[]; measurementId?: string }
 export interface ProviderAllowance { provider: ProviderId; status: 'available' | 'stale' | 'unavailable'; scope: 'account'; windows: { id: string; label: string; usedPercent?: number; remainingPercent?: number; resetsAt?: string; windowMinutes?: number }[]; updatedAt?: string; refreshedAt: string; message?: string }
-export interface AgentEvent { type: 'progress' | 'tool' | 'usage'; text?: string; usage?: Usage }
+export interface AgentEvent { type: 'progress' | 'tool' | 'usage'; text?: string; usage?: Usage; activity?: { id: string; label: string; detail?: string; status: 'running' | 'complete' | 'failed' } }
+export interface ActivityEntry { id: string; label: string; detail?: string; source: 'agent' | 'runtime'; role?: RunRole; parentId?: string; status: 'running' | 'complete' | 'failed' | 'interrupted'; startedAt: string; updatedAt: string }
+/** Transient observations only. Never saved to project records or sent to an agent. */
+export interface TaskActivity { entries: ActivityEntry[]; lastEventAt?: string }
 export type RunRole = 'boss' | 'worker' | 'reviewer' | 'integrator';
 export interface AgentRunRequest {
   id: string; role: RunRole; cwd: string; prompt: string; config: AgentConfig;
@@ -64,7 +67,7 @@ export interface Task {
 }
 export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
 export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
-export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string }
+export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string; taskActivity?: Record<string, TaskActivity> }
 export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
 export interface ArtifactContent { filename: string; mediaType: string; base64: string }
 export type AppCommand =

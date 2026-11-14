@@ -56,15 +56,19 @@ npm run smoke:m2-ui
 npm run smoke:m3-ui
 npm run smoke:m5-ui
 npm run smoke:boss-chat-ui
+npm run smoke:activity-ui
 ```
 
 Tests use temporary repositories and fake provider processes; the standard test suite does not call a model. SQLite may print an experimental-API warning under some supported Node versions.
 
 `smoke:boss-chat-ui` checks ordinary conversation without tasks, saved context after restart, linked backlog creation, and the separate Add task form in Electron. `smoke:boss-chat-real` checks those conversation semantics with installed Codex and sends an explicit report request through the normal worker/reviewer workflow. Set `BOSSBENCH_CHAT_PROVIDER=claude` for the native Claude discussion/backlog probe. Real-provider smoke commands consume account usage. See [the project-conversation decision](docs/adr/008-project-conversation.md).
 
+`smoke:activity-ui` uses the deterministic sample to check collapsed activity, keyboard access, live setup/check commands, and completion. It runs with an isolated desktop profile and makes no model requests.
+
 ## Implemented behavior
 
 - Multiple project connections, persistent Boss chat, direct Add task, backlog, board, task details, questions, result cards, and project settings.
+- Optional **View activity** on ticket cards and task details shows current agent/tool actions, local setup/check commands, elapsed time, and the last reported update. It stays collapsed until opened and uses existing events without extra model calls or tokens. The bounded recent-activity feed lives only in memory and resets on restart; durable task history remains available separately.
 - Durable planning, automatic delegation after answers, independent review runs, written results, configured checks, and sample web previews.
 - Boss-created ticket graphs with isolated prerequisite assembly and one combined result. Accepting the combined result explicitly accepts its listed current ticket revisions; source changes reach primary only after verified completion.
 - Immutable result history, feedback, downstream evidence invalidation, historical previews, and new acceptance when a reconciled result changes.

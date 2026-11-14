@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexAdapter, FakeAdapter } from '../src/index.js';
 import { command } from '../src/process.js';
-import type { AgentRunRequest } from '../../contracts/src/index.js';
+import type { AgentEvent, AgentRunRequest } from '../../contracts/src/index.js';
 import { ProcessResources } from '../../processes/src/index.js';
 import { RepositoryService, git } from '../../git/src/index.js';
 
@@ -16,6 +16,16 @@ const request = (extra: Partial<AgentRunRequest> = {}): AgentRunRequest => ({ id
 const mock = (mode = 'success') => new CodexAdapter({ executable: process.execPath, args: [fixture, mode], requestTimeoutMs: 2000, runTimeoutMs: 5000 });
 
 describe('Codex adapter protocol', () => {
+  it('observes native command lifecycles without retaining output or changing token usage', async () => {
+    const events: AgentEvent[] = [];
+    const response = await mock('activity').run(request({ onEvent: event => events.push(event) }));
+    expect(events.filter(event => event.activity?.id === 'command').map(event => event.activity)).toEqual([
+      { id: 'command', label: 'Running command', detail: 'npm test', status: 'running' },
+      { id: 'command', label: 'Running command', detail: 'npm test', status: 'failed' },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('Private tool output');
+    expect(response.usage?.totalTokens).toBe(16);
+  });
   it('freezes provider defaults and preserves a stale account snapshot on refresh failure', async () => {
     const options = { executable: process.execPath, args: [fixture, 'success'], requestTimeoutMs: 2000 };
     const provider = new CodexAdapter(options);

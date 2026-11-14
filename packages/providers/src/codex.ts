@@ -4,6 +4,7 @@ import { abortError, command, findExecutable, StdioRpc, type RpcMessage, type Rp
 import { startProviderProcess, validateProviderResources } from '../../processes/src/index.js';
 import { codexUsage } from './usage.js';
 import { workspaceGitWriteRoots } from '../../git/src/index.js';
+import { codexActivity } from './activity.js';
 
 interface CatalogModel { id: string; model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string; supportedReasoningEfforts: { reasoningEffort: string }[] }
 export interface CodexOptions { executable?: string; args?: string[]; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
@@ -105,6 +106,11 @@ export class CodexAdapter implements AgentAdapter {
       const params = message.params ?? {};
       if (params.threadId && threadId && params.threadId !== threadId) return;
       if (message.method === 'turn/started') turnId = params.turn?.id;
+      if ((message.method === 'item/started' || message.method === 'item/completed') && params.item) {
+        const activity = codexActivity(params.item, message.method === 'item/completed');
+        if (activity) request.onEvent?.({ type: 'tool', activity });
+      }
+      if (message.method === 'item/commandExecution/outputDelta' || message.method === 'item/mcpToolCall/progress') request.onEvent?.({ type: 'progress' });
       if (message.method === 'item/agentMessage/delta') {
         const previous = messages.get(params.itemId) ?? { text: '' };
         messages.set(params.itemId, { ...previous, text: previous.text + (params.delta ?? '') });

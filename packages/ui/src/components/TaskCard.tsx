@@ -1,10 +1,11 @@
 import React from 'react';
-import type { Task } from '../../../contracts/src/index';
+import type { Task, TaskActivity } from '../../../contracts/src/index';
 import { canComplete, isWaiting, latestUpdate, needsAnswer, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { Icon } from './primitives';
 import { summarizeRuns } from '../usage';
+import { TaskActivityPanel } from './TaskActivity';
 
-export function TaskCard({ task, busy, onOpen, onComplete, onStart, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
+export function TaskCard({ task, activity, busy, onOpen, onComplete, onStart, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; activity?: TaskActivity; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
   const ready = canComplete(task), issue = needsAnswer(task) || needsRecovery(task);
   const usage = summarizeRuns([...task.runs, ...(children || []).flatMap(child => child.runs)]);
   return <article data-task-id={task.id} className={`task-card ${issue ? 'needs-attention' : ''} ${task.stage === 'complete' ? 'completed-card' : ''}`} draggable={ready && !busy} onDragStart={event => { event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; onDrag(); }} onDragEnd={onDragEnd}>
@@ -13,6 +14,7 @@ export function TaskCard({ task, busy, onOpen, onComplete, onStart, onRetry, onD
     {task.stage === 'applying' && task.execution === 'running' && <div className="inline-progress"><span className="small-spinner"/> Applying accepted changes</div>}
     {issue && <button className="card-question" onClick={onOpen}><Icon name="chat" size={15}/><span>{task.intervention?.recovery?.summary || task.intervention?.prompt || task.operation?.error || latestUpdate(task)}</span><Icon name="chevron" size={12}/></button>}
     {isWaiting(task) && <div className="card-waiting"><Icon name="clock" size={14}/><span>{task.waitingReason || (task.execution === 'queued' ? 'Queued for an available slot' : 'Waiting for prerequisite work')}</span></div>}
+    {task.stage !== 'backlog' && <TaskActivityPanel task={task} activity={activity} compact/>}
     {!!task.dependsOn?.length && <button className="dependency-badge" onClick={onOpen}>{task.dependsOn.length} {task.dependsOn.length === 1 ? 'prerequisite' : 'prerequisites'}</button>}
     {!!children?.length && <button className="ticket-progress" onClick={onToggleChildren}><span>{children.filter(child => child.stage === 'complete').length}/{children.length} tickets complete</span><span>{expanded ? 'Hide tickets' : 'Show tickets'} <Icon name="chevron" size={11}/></span></button>}
     <div className="card-meta"><span className="agent-avatar"><Icon name={task.stage === 'planning' ? 'spark' : 'activity'} size={12}/></span><button className="card-config" onClick={onOpen} title={[providerNames[task.configuration.provider], task.configuration.model, task.configuration.effort].filter(Boolean).join(' · ')}>{task.stage === 'planning' ? 'Boss' : providerNames[task.configuration.provider]}{task.configurationMode === 'override' && <span> · custom</span>}</button><span className="card-time">{timeLabel(task.updatedAt)}</span></div>

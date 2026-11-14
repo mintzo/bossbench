@@ -34,6 +34,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     for (let n = 0; n < 2; n++) send({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread', tokenUsage: { total: { inputTokens: 12, outputTokens: 4, totalTokens: 16 } } } });
+    if (mode === 'activity') {
+      const item = { id: 'command', type: 'commandExecution', command: 'npm test', status: 'inProgress' };
+      send({ method: 'item/started', params: { threadId: 'thread', item } });
+      send({ method: 'item/commandExecution/outputDelta', params: { threadId: 'thread', itemId: 'command', delta: 'Private tool output' } });
+      send({ method: 'item/completed', params: { threadId: 'thread', item: { ...item, status: 'completed', exitCode: 1, aggregatedOutput: 'Private tool output' } } });
+    }
     finish(mode === 'invalid' ? 'not valid json' : mode === 'resources' ? JSON.stringify({ roots: message.params.sandboxPolicy.writableRoots, runId: process.env.BOSSBENCH_RUN_ID, temp: process.env.TMPDIR }) : JSON.stringify({ summary: 'ok', sandbox: message.params.sandboxPolicy.type }));
   }
   if (message.id === approval && message.result) finish(JSON.stringify({ decision: message.result.decision }));
