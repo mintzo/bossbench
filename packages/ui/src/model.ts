@@ -20,7 +20,7 @@ export function columnFor(task: Task): ColumnId {
 }
 export function canComplete(task: Task): boolean {
   return task.stage === 'results' && task.evidence === 'ready' && !!task.result &&
-    !['running', 'queued'].includes(task.execution) && !['queued', 'preparing', 'applying', 'applied'].includes(task.integration);
+    !['running', 'queued', 'blocked', 'failed', 'interrupted'].includes(task.execution) && !['queued', 'preparing', 'applying', 'applied'].includes(task.integration);
 }
 export function needsAnswer(task: Task): boolean { return task.intervention?.kind === 'question' || task.intervention?.kind === 'permission'; }
 export function needsRecovery(task: Task): boolean {

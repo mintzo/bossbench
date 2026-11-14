@@ -28,8 +28,8 @@ export class WorkspacePreparation {
     } catch { return undefined; }
   }
 
-  async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal): Promise<void> {
-    const run = (command: CommandSpec, env?: NodeJS.ProcessEnv) => this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs: 10 * 60_000 });
+  async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = 10 * 60_000): Promise<void> {
+    const run = (command: CommandSpec, env?: NodeJS.ProcessEnv) => this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs });
     try {
       const packageText = await optionalFile(join(workspace, 'package.json'));
       const pkg = packageText ? JSON.parse(packageText) : undefined;

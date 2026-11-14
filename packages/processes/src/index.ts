@@ -16,6 +16,9 @@ export interface RecoveryIssue { leaseId: string; processId: string; key?: strin
 export interface ManagedPreview { key: string; url: string; port: number; pid: number; leaseId: string; stop(): Promise<void> }
 export interface ProcessOptions { directory: string; stopGraceMs?: number; killGraceMs?: number }
 export interface RunOptions { command: CommandSpec; cwd: string; lease: ResourceLease; signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv }
+export class CommandTimeoutError extends Error {
+  constructor(message:string,readonly timeoutMs:number) { super(message); this.name='CommandTimeoutError'; }
+}
 export interface PreviewOptions extends RunOptions { key: string; readinessPath?: string; preferredPort?: number; onExit?: (reason: string, status?: 'stopped' | 'unknown') => void }
 interface ProcessRecord { schemaVersion: 1; id: string; leaseId: string; managerId: string; launchToken: string; kind: 'command' | 'preview' | 'provider'; key?: string; projectId?: string; taskId?: string; attemptId?: string; cwd: string; command: string; startedAt: string; parentPid: number; pid?: number; port?: number; state: 'starting' | 'running' | 'stopping' | 'exited' | 'failed' | 'unknown'; exitCode?: number | null; signal?: string | null; finishedAt?: string; message?: string }
 interface Owned { record: ProcessRecord; child: ChildProcessWithoutNullStreams; closed: Promise<void>; write: Promise<void>; stopPromise?: Promise<void> }
@@ -169,13 +172,17 @@ export class ProcessResources {
     owned.child.stdout.on('data', capture); owned.child.stderr.on('data', capture); owned.child.stdin.end();
     const abort = () => { reason = 'abort'; void this.stop(owned).catch(stopFailed); };
     options.signal?.addEventListener('abort', abort, { once: true }); if (options.signal?.aborted) abort();
-    const timer = setTimeout(() => { reason = 'timeout'; void this.stop(owned).catch(stopFailed); }, options.timeoutMs ?? 120_000);
+    const timeoutMs = options.timeoutMs ?? 120_000;
+    const timer = setTimeout(() => { reason = 'timeout'; void this.stop(owned).catch(stopFailed); }, timeoutMs);
     try {
       await Promise.race([owned.closed, stopFailure]);
       // A command that backgrounds work must not return while those writers remain alive.
       if (this.owned.has(owned.record.id)) await this.stop(owned);
       if (reason === 'abort') throw interrupted();
-      if (reason === 'timeout') throw new Error(`Command timed out: ${options.command.command}`);
+      if (reason === 'timeout') {
+        const command = [options.command.command, ...options.command.args].map(argument => /\s|["']/.test(argument) ? JSON.stringify(argument) : argument).join(' ');
+        throw new CommandTimeoutError(`Command timed out after ${timeoutMs / 1000}s: ${command}${output.trim() ? `\nLast output:\n${output.trimEnd()}` : '\nNo output was captured.'}`,timeoutMs);
+      }
       if (owned.record.exitCode !== 0) throw new Error(`${options.command.command} exited ${owned.record.exitCode ?? 'without a code'}: ${owned.record.message ?? output}`);
       return output;
     } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', abort); }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunRequest, AppCommand, CommandSpec, ProjectView, RunRole, Task } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
@@ -51,6 +51,22 @@ describe('task retry checkpoints',()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});
   });
   afterEach(async()=>{await runtime.shutdown();await rm(root,{recursive:true,force:true});});
+
+  it('allows long project checks, captures, and integration checks beyond the short process deadline',async()=>{
+    // Accelerate just the two command deadlines, retaining real child processes.
+    // The old two-minute default expires before this command finishes; the
+    // project budget allows it to finish without a multi-minute regression test.
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis,'setTimeout').mockImplementation((callback,delay,...args)=>schedule(callback,delay===120_000?25:delay===30*60_000?5000:delay,...args));
+    try {
+      const slow={command:'node',args:['-e',"setTimeout(()=>console.log('long command completed'),200)"]};
+      await send({type:'updateRecipe',projectId:project.id,recipe:{check:[slow],capture:[slow]}});
+      let task=await create('Add a blue newsletter signup.');expect(task.stage,task.intervention?.prompt).toBe('results');
+      expect(task.result!.checks[0]!.output).toContain('long command completed');
+      await send({type:'complete',projectId:project.id,taskId:task.id,resultId:task.result!.id});await runtime.waitForIdle();task=await current(task.id);
+      expect(task.stage,task.intervention?.prompt).toBe('complete');expect(task.operation!.checks[0]!.output).toContain('long command completed');
+    } finally { timer.mockRestore(); }
+  },60000);
 
   it('resumes failed checks after restart without rerunning the plan, implementation, or passing checks',async()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[counter('passed'),counter('failed','ready')]}});

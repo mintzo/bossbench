@@ -36,6 +36,8 @@ export function validate(record: ProjectRecord): void {
   validateConversation(record);
   for (const task of record.tasks) {
     safeId(task.id); safeId(task.ticketId);
+    if(task.commandTimeoutMs!==undefined && (!Number.isSafeInteger(task.commandTimeoutMs) || task.commandTimeoutMs<=0 || task.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Task command time limits must be positive and no longer than two hours.');
+    if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
     const history = task.resultHistory ?? [];
     if (new Set(history.map(result => result.id)).size !== history.length) throw new RepositoryError('INVALID_RECORD', 'Historical result IDs must be unique.');
     const saved = history.find(result => result.id === task.result?.id);

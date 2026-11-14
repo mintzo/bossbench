@@ -13,7 +13,7 @@ const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result
 const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
 const noop = () => {};
 function detail(selected: Task, initialResultId?: string): string {
-  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onStart: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
   return renderToStaticMarkup(React.createElement(TaskDetail, props));
 }
 function buttonLabels(html: string): string[] {

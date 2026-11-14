@@ -19,10 +19,12 @@ export interface AgentRunResponse { text: string; structured?: unknown; usage?: 
 export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
-export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration' }
+export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
+export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number }
+export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
 export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[] }
-export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number }
+export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number }
 export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
 export interface ResultManifest {
   id: string; taskId: string; ticketId: string; runId: string; sourceCommit: string; baseCommit: string;
@@ -53,6 +55,8 @@ export interface Task {
   plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string }[];
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
   feedback?: string; acceptedResultId?: string;
+  commandTimeoutMs?: number;
+  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string };
   /** Task IDs identify the one accountable ticket in each outcome for M2. */
   dependsOn?: string[]; resources?: string[]; waitingReason?: string;
   parentTaskId?: string; childTaskIds?: string[]; configurationMode?: 'inherit' | 'override'; archiveState?: 'active' | 'archiving' | 'failed';
@@ -71,6 +75,7 @@ export type AppCommand =
   | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }
   | { type: 'retryBossMessage' | 'cancelBossMessage'; commandId: string; projectId: string; turnId: string }
   | { type: 'startTask' | 'retryTask' | 'cancelTask'; commandId: string; projectId: string; taskId: string }
+  | { type: 'resolveRecovery'; commandId: string; projectId: string; taskId: string; interventionId: string; action: RecoveryAction; instructions?: string }
   | { type: 'answer'; commandId: string; projectId: string; taskId: string; interventionId: string; answer: string }
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }
   | { type: 'requestChanges'; commandId: string; projectId: string; taskId: string; feedback: string }

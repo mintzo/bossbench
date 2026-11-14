@@ -20,7 +20,8 @@ export interface WorkspaceRecord {
   baseCommit: string;
   assembledCommit?: string;
   integration?: { commit: string; output: unknown };
-  execution?: { key: string; plan?: BossPlan };
+  execution?: { key: string; plan?: BossPlan; repairId?: string };
+  integrationRepairId?: string;
   result?: PreparedResult;
   verification?: { key: string; checks: CheckResult[]; review?: CheckResult };
 }

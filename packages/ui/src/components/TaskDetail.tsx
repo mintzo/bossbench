@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
-import type { AgentConfig, ProjectView, ProviderStatus, Task } from '../../../contracts/src/index';
+import type { AgentConfig, ProjectView, ProviderStatus, RecoveryAction, Task } from '../../../contracts/src/index';
 import { canComplete, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { TaskSchedulingSection } from '../scheduling';
 import { Icon, Modal } from './primitives';
 import { ResultPanel, resultRevisions } from './ResultPanel';
 import { TaskConfiguration } from './TaskConfiguration';
 import { UsagePanel } from './UsagePanel';
+import { RecoveryPanel } from './RecoveryPanel';
 
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; initialResultId?: string;
   onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onRetry: () => void; onStart: () => void; onCancel: () => void; onApprove: () => void;
+  onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
   onAnswer: (answer: string) => Promise<boolean>; onFeedback: (feedback: string) => Promise<boolean>;
   onScheduling: (dependsOn: string[], resources: string[]) => Promise<boolean>;
   onConfiguration: (configuration?: AgentConfig) => Promise<boolean>;
@@ -37,14 +39,15 @@ export function TaskDetail(props: Props) {
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
       <div className="detail-agent"><span className="agent-avatar"><Icon name="activity" size={13}/></span>{configLabel(task.configuration)}<span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
-      {task.intervention && <section className="question-panel">
-        <span className="section-kicker"><Icon name={task.intervention.kind === 'recovery' ? 'alert' : 'chat'} size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : task.intervention.kind === 'recovery' ? 'Recovery needed' : 'Needs your answer'}</span>
+      {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
+      {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
+        <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>
         <h3>{task.intervention.prompt}</h3>
         {task.intervention.kind === 'permission' && <p className="field-note">Permission to continue work is separate from accepting its result.</p>}
-        <div className="answer-choices">{task.intervention.choices.map(choice => <button className="secondary-button" key={choice} disabled={busy} onClick={() => { if (task.intervention?.kind === 'recovery') onRetry(); else void onAnswer(choice); }}>{choice}</button>)}</div>
+        <div className="answer-choices">{task.intervention.choices.map(choice => <button className="secondary-button" key={choice} disabled={busy} onClick={() => void onAnswer(choice)}>{choice}</button>)}</div>
         {task.intervention.kind === 'question' && <><label className="sr-only" htmlFor="custom-answer">Your answer</label><textarea id="custom-answer" rows={3} value={answer} onChange={event => setAnswer(event.target.value)} placeholder="Or share your answer…"/><button className="primary-button small" disabled={busy || !answer.trim()} onClick={async () => { if (await onAnswer(answer.trim())) setAnswer(''); }}>Send answer <Icon name="arrow" size={15}/></button></>}
       </section>}
-      {task.operation?.error && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes were applied; recovery is needed' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
+      {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes were applied; recovery is needed' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {task.stage === 'applying' && task.execution === 'running' && <div className="applying-panel"><span className="spinner"/><div><strong>Applying your accepted result</strong><p>A worker is integrating the change and checking the committed outcome.</p></div></div>}
       {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(child => child.stage === 'complete').length}/{children.length} complete</span></div>
         {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child)}</span><Icon name="chevron" size={13}/></button>)}
@@ -69,7 +72,7 @@ export function TaskDetail(props: Props) {
       {!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage) && <section className="archive-task"><div><h3>Finished with this task?</h3><p>Archive it to remove it from the active board. Retained records and results stay recoverable.</p></div><button className="secondary-button small" disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>{task.archiveState === 'archiving' ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task'}</button></section>}
     </div>
     <div className="drawer-footer">
-      {!current ? <><span className="muted">Viewing an earlier revision</span><button className="primary-button" onClick={() => setSelectedId(null)}>Return to current result</button></> : ready ? <><button className="text-button" disabled={busy} onClick={() => setShowFeedback(true)}>Request changes</button><div><button className="secondary-button" disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button className="primary-button" disabled={busy} onClick={onComplete}><Icon name="check" size={16}/> Complete</button></div></> : task.stage === 'backlog' ? <><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button><button className="primary-button" disabled={busy} onClick={onStart}>Start task <Icon name="arrow" size={16}/></button></> : needsRecovery(task) ? <><span className="muted">Your task history is preserved.</span><div>{task.stage === 'applying' && task.execution === 'blocked' && task.integration !== 'applied' && <button className="text-button" disabled={busy} onClick={() => setShowFeedback(true)}>Request changes</button>}<button className="primary-button" disabled={busy} onClick={onRetry}><Icon name="retry" size={16}/> Retry</button></div></> : task.stage === 'complete' ? <span className="complete-note"><Icon name="check"/> Applied and verified</span> : task.stage === 'cancelled' ? <span className="muted">Cancelled. Your task records are retained.</span> : <><span className="muted">{task.intervention ? 'Waiting for your answer' : 'Updates appear automatically'}</span><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button></>}
+      {!current ? <><span className="muted">Viewing an earlier revision</span><button className="primary-button" onClick={() => setSelectedId(null)}>Return to current result</button></> : ready ? <><button className="text-button" disabled={busy} onClick={() => setShowFeedback(true)}>Request changes</button><div><button className="secondary-button" disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button className="primary-button" disabled={busy} onClick={onComplete}><Icon name="check" size={16}/> Complete</button></div></> : task.stage === 'backlog' ? <><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button><button className="primary-button" disabled={busy} onClick={onStart}>Start task <Icon name="arrow" size={16}/></button></> : needsRecovery(task) ? <><span className="muted">Choose a fix above to continue.</span><button className="text-button" disabled={busy || !!task.operation?.appliedCommit} onClick={onCancel}>Cancel task</button></> : task.stage === 'complete' ? <span className="complete-note"><Icon name="check"/> Applied and verified</span> : task.stage === 'cancelled' ? <span className="muted">Cancelled. Your task records are retained.</span> : <><span className="muted">{task.intervention ? 'Waiting for your answer' : 'Updates appear automatically'}</span><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button></>}
     </div>
   </Modal>;
 }

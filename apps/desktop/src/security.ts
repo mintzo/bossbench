@@ -94,6 +94,14 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     return;
   }
   if (['startTask', 'retryTask', 'cancelTask'].includes(v.type)) return;
+  if (v.type === 'resolveRecovery') {
+    if (!text(v.interventionId, 200) || !v.interventionId.trim() ||
+      !['repair', 'extend-timeout', 'resume'].includes(String(v.action)) || typeof v.action !== 'string' ||
+      (v.instructions !== undefined && (typeof v.instructions !== 'string' || v.instructions.length > 20_000)) ||
+      Object.keys(v).some(key => !['type', 'commandId', 'projectId', 'taskId', 'interventionId', 'action', 'instructions'].includes(key)))
+      throw new Error('Choose a valid recovery action and provide at most 20,000 characters of guidance.');
+    return;
+  }
   if (v.type === 'complete' || v.type === 'approve') {
     if (!text(v.resultId, 200)) throw new Error('Choose a stable result first.');
     return;

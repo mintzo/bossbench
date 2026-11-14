@@ -11,6 +11,7 @@ describe('result acceptance controls', () => {
     expect(canComplete({ ...ready, execution: 'running' })).toBe(false);
     expect(canComplete({ ...ready, evidence: 'superseded' })).toBe(false);
     expect(canComplete({ ...ready, result: undefined })).toBe(false);
+    for(const execution of ['blocked','failed','interrupted'] as const)expect(canComplete({...ready,execution})).toBe(false);
   });
   it('keeps applying work out of the Complete column', () => {
     const applying = { ...ready, stage: 'applying' as const, integration: 'applying' as const };

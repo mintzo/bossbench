@@ -132,6 +132,20 @@ describe('execution resource isolation', () => {
     const records = await Promise.all((await readdir(join(directory, 'manifests'))).filter(name => name.endsWith('.json')).map(async name => JSON.parse(await readFile(join(directory, 'manifests', name), 'utf8'))));
     expect(records).toHaveLength(1); expect(records[0]).toMatchObject({ state: 'exited', signal: 'SIGKILL' });
   });
+  it('reports the full timed-out command and partial output after stopping its process', async () => {
+    const { manager, lease, cwd, directory } = await setup();
+    const script = join(cwd,'slow check.cjs');
+    await writeFile(script,"console.log('last progress before timeout');console.error('diagnostic on stderr');process.on('SIGTERM',()=>{});setInterval(()=>{},1000);");
+    const error = await manager.run({command:{command:'node',args:[script,'run','test']},cwd,lease,timeoutMs:1000}).catch(error=>error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('Command timed out after 1s: node');
+    expect(error.message).toContain(`${JSON.stringify(script)} run test`);
+    expect(error.message).toContain('last progress before timeout');
+    expect(error.message).toContain('diagnostic on stderr');
+    const records = await Promise.all((await readdir(join(directory,'manifests'))).map(async name=>JSON.parse(await readFile(join(directory,'manifests',name),'utf8'))));
+    expect(records).toHaveLength(1);expect(records[0]).toMatchObject({state:'exited',signal:'SIGKILL'});
+    expect(()=>process.kill(records[0].pid,0)).toThrow();
+  });
   it('reaps background children even after their launch process has exited', async () => {
     const { manager, lease, cwd } = await setup();
     const output = await manager.run({ command: { command: 'node', args: ['-e', `const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{stdio:'ignore'});console.log(child.pid);setTimeout(()=>process.exit(0),100);`] }, cwd, lease });

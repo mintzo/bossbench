@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
+import type { AppCommand } from '../../../packages/contracts/src/index';
 
 describe('desktop security boundaries', () => {
   it('restricts preview addresses to local HTTP origins without credentials', () => {
@@ -29,6 +30,50 @@ describe('desktop security boundaries', () => {
   it('rejects unknown privileged commands and malformed configuration', () => {
     expect(() => validateCommand({ type: 'shell', commandId: 'c', projectId: 'p', taskId: 't' })).toThrow();
     expect(() => validateCommand({ type: 'updateDefaults', commandId: 'c', projectId: 'p', configuration: { provider: 'unknown' } })).toThrow();
+  });
+  it('accepts each recovery action and rejects malformed or expanded requests', () => {
+    const command = { type: 'resolveRecovery', commandId: 'c', projectId: 'p', taskId: 't', interventionId: 'issue', action: 'repair', instructions: 'Investigate the failing test.' };
+    for (const action of ['repair', 'extend-timeout', 'resume']) {
+      expect(() => validateCommand({ ...command, action })).not.toThrow();
+      expect(() => validateCommand({ ...command, action, instructions: undefined })).not.toThrow();
+    }
+    for (const action of [undefined, '', 'shell', 'grant-permissions', {}, 1]) expect(() => validateCommand({ ...command, action })).toThrow();
+    for (const interventionId of [undefined, '', ' ', 1, 'x'.repeat(201)]) expect(() => validateCommand({ ...command, interventionId })).toThrow();
+    for (const instructions of [null, {}, 1, 'x'.repeat(20001)]) expect(() => validateCommand({ ...command, instructions })).toThrow();
+    expect(() => validateCommand({ ...command, instructions: 'x'.repeat(20000) })).not.toThrow();
+    expect(() => validateCommand({ ...command, projectId: undefined })).toThrow();
+    expect(() => validateCommand({ ...command, taskId: undefined })).toThrow();
+    expect(() => validateCommand({ ...command, cwd: '/elsewhere' })).toThrow();
+  });
+  it('supports every application command at the desktop boundary', () => {
+    const common = { commandId: 'c', projectId: 'p', taskId: 't' };
+    // A new contract command must add a fixture here and pass desktop validation.
+    const commands = {
+      connectProject: { type:'connectProject',commandId:'c',path:'/project',provider:'fake' },
+      refreshProviders: { type:'refreshProviders',commandId:'c' },
+      createSample: { type:'createSample',commandId:'c',provider:'fake' },
+      createTask: { type:'createTask',commandId:'c',projectId:'p',description:'Do the work',start:true },
+      sendBossMessage: { type:'sendBossMessage',commandId:'c',projectId:'p',message:'Hello' },
+      retryBossMessage: { type:'retryBossMessage',commandId:'c',projectId:'p',turnId:'turn' },
+      cancelBossMessage: { type:'cancelBossMessage',commandId:'c',projectId:'p',turnId:'turn' },
+      startTask: { ...common,type:'startTask' },
+      retryTask: { ...common,type:'retryTask' },
+      cancelTask: { ...common,type:'cancelTask' },
+      resolveRecovery: { ...common,type:'resolveRecovery',interventionId:'issue',action:'repair' },
+      answer: { ...common,type:'answer',interventionId:'issue',answer:'Yes' },
+      complete: { ...common,type:'complete',resultId:'result' },
+      approve: { ...common,type:'approve',resultId:'result' },
+      requestChanges: { ...common,type:'requestChanges',feedback:'Adjust the result' },
+      updateDefaults: { type:'updateDefaults',commandId:'c',projectId:'p',configuration:{provider:'fake'} },
+      updateTaskConfiguration: { ...common,type:'updateTaskConfiguration' },
+      updateRecipe: { type:'updateRecipe',commandId:'c',projectId:'p',recipe:{check:[]} },
+      prepareCombinedResult: { ...common,type:'prepareCombinedResult' },
+      archiveTask: { ...common,type:'archiveTask' },
+      restoreTask: { ...common,type:'restoreTask' },
+      updateTaskScheduling: { ...common,type:'updateTaskScheduling',dependsOn:[],resources:[] },
+      updateScheduling: { type:'updateScheduling',commandId:'c',projectId:'p',projectLimit:2,globalLimit:4,providerLimits:{fake:2} },
+    } satisfies { [K in AppCommand['type']]: AppCommand & { type: K } };
+    for (const command of Object.values(commands)) expect(() => validateCommand(command),command.type).not.toThrow();
   });
   it('validates scheduling limits at the privileged boundary', () => {
     const command = { type: 'updateScheduling', commandId: 'c', projectId: 'p', projectLimit: 2, globalLimit: 4, providerLimits: { codex: 2 } };

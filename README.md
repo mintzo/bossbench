@@ -93,6 +93,10 @@ Project settings → **How this project runs** controls setup. Automatic npm dep
 
 Use **Prepare** commands for custom setup or other package managers. An explicit package-manager install command takes precedence over automatic npm setup. Custom preparation runs for each attempt and again when its tracked source changes, including before combined-result checks, integration checks, and previews. Turn off automatic npm installation to manage dependencies entirely through those commands.
 
+Verification and evidence-capture commands have a 30-minute timeout per command, including during integration. Timeout errors show the full command, its time limit, and the last captured output. Retry resumes the failed check using the saved implementation.
+
+Failed tasks present **Choose how to fix this** with the failure details. **Fix with agent** makes one repair attempt using the existing plan, files, and your optional guidance, then runs fresh verification. **Allow more time** increases that task's command budget (up to two hours) and resumes the saved check. You can also edit project settings or correct the issue yourself, then choose **Continue after my fix**. An unsuccessful repair returns to the prompt instead of looping. Repairs never bypass required checks or grant permissions; if an integration repair changes an accepted result, it requires fresh review and acceptance before publication. Existing saved failures receive the new recovery prompt when the app restarts.
+
 An optional `.worktreeinclude` file in your repository root uses Git ignore patterns to select ignored local setup files to copy into new worktrees. Only matching ignored files are copied; symlinks are skipped and existing files are never overwritten. For example:
 
 ```gitignore

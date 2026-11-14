@@ -1,0 +1,113 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateCommand } from '../../../apps/desktop/src/security.js';
+import type { AgentRunRequest, AppCommand, ProjectView, RecoveryAction, Task } from '../../contracts/src/index.js';
+import { git } from '../../git/src/index.js';
+import { CommandTimeoutError, ProcessResources } from '../../processes/src/index.js';
+import { FakeAdapter } from '../../providers/src/fake.js';
+import { BossbenchRuntime } from './index.js';
+import { CheckFailure, recoveryFor } from './recovery.js';
+
+type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
+const identity=['-c','user.name=Recovery fixture','-c','user.email=fix@example.test','-c','commit.gpgSign=false'];
+class RepairProvider extends FakeAdapter {
+  requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;
+  override async run(request:AgentRunRequest) {
+    this.requests.push(request);
+    if(request.context?.repair && this.fix && ['worker','integrator'].includes(request.role)) {
+      await writeFile(join(request.cwd,'fixed.txt'),'repaired');await git(request.cwd,['add','fixed.txt']);
+      await git(request.cwd,[...identity,'commit',...(request.role==='integrator'?['--amend','--no-edit']:['-m','Repair reported failure'])]);
+      if(request.role==='integrator')return {text:'Repaired candidate',structured:{status:'integrated',commit:await git(request.cwd,['rev-parse','HEAD']),summary:'Repaired candidate',writtenResult:null,question:null}};
+    }
+    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:'The expected repair is missing.'}};
+    return super.run(request);
+  }
+}
+describe('actionable task recovery',()=>{
+  let root:string,runtime:BossbenchRuntime,provider:RepairProvider,project:ProjectView;
+  const send=(command:Input<AppCommand>)=>{
+    const request={...command,commandId:randomUUID()};
+    // Exercise the same command boundary as the recovery buttons in Electron.
+    validateCommand(request);
+    return runtime.command(request);
+  };
+  const current=async(id:string)=>(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===id)!;
+  const count=(role:string)=>provider.requests.filter(request=>request.role===role).length;
+  const check={command:'node',args:['-e',"if(!require('node:fs').existsSync('fixed.txt'))throw new Error('expected repair is missing')"]};
+  async function create(description='Add a blue newsletter signup.'):Promise<Task>{const snapshot=await send({type:'createTask',projectId:project.id,description,start:true});const id=snapshot.projects[0]!.tasks.at(-1)!.id;await runtime.waitForIdle();return current(id);}
+  async function resolve(task:Task,action:RecoveryAction,instructions?:string){await send({type:'resolveRecovery',projectId:project.id,taskId:task.id,interventionId:task.intervention!.id,action,instructions});await runtime.waitForIdle();return current(task.id);}
+  async function restart(){await runtime.shutdown();runtime=new BossbenchRuntime({dataDirectory:root,adapters:[provider]});await runtime.initialize();}
+  beforeEach(async()=>{root=await mkdtemp('/private/tmp/bossbench-recovery-');provider=new RepairProvider();runtime=new BossbenchRuntime({dataDirectory:root,adapters:[provider]});await runtime.initialize();project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});});
+  afterEach(async()=>{vi.restoreAllMocks();await runtime.shutdown();await rm(root,{recursive:true,force:true});});
+
+  it('offers a timeout fix across restart and resumes saved checks without another worker',async()=>{
+    const run=ProcessResources.prototype.run;let timedOut=false;
+    vi.spyOn(ProcessResources.prototype,'run').mockImplementation(function(this:ProcessResources,options){
+      if(options.command.args.includes("console.log('timeout fixture')") && !timedOut){timedOut=true;return Promise.reject(new CommandTimeoutError('Command timed out after 120s: npm run test',120_000));}
+      return run.call(this,options);
+    });
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['-e',"console.log('timeout fixture')"]}]}});
+    let task=await create();const intervention=task.intervention!;
+    expect(intervention.recovery).toMatchObject({kind:'timeout',nextTimeoutMs:30*60_000,actions:['extend-timeout','repair','resume']});
+    await restart();task=await current(task.id);expect(task.intervention!.id).toBe(intervention.id);
+    task=await resolve(task,'extend-timeout');expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.commandTimeoutMs).toBe(30*60_000);expect(count('worker')).toBe(1);expect(count('boss')).toBe(1);
+    await expect(send({type:'resolveRecovery',projectId:project.id,taskId:task.id,interventionId:intervention.id,action:'repair'})).rejects.toThrow(/no longer active/);
+  },60000);
+
+  it('repairs failed checks in the same worktree with the saved plan and supplied guidance',async()=>{
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    let task=await create();expect(task.intervention!.recovery!.kind).toBe('checks');const cwd=provider.requests.find(request=>request.role==='worker')!.cwd;
+    await restart();task=await resolve(await current(task.id),'repair','Create the missing fixture without weakening checks.');
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('worker')).toBe(2);
+    const repair=provider.requests.findLast(request=>request.role==='worker')!;expect(repair.cwd).toBe(cwd);expect(repair.context!.repair).toMatchObject({instructions:'Create the missing fixture without weakening checks.',failure:expect.stringContaining('expected repair is missing')});
+    expect(repair.prompt).toContain('Do not disable, skip, or weaken');expect(task.result!.checks.every(item=>item.status==='passed')).toBe(true);expect(task.repair).toBeUndefined();
+  },60000);
+
+  it('returns to a fresh fix prompt after an unsuccessful repair without looping',async()=>{
+    provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    let task=await create();const previous=task.intervention!.id;task=await resolve(task,'repair');
+    expect(task.execution).toBe('blocked');expect(task.intervention!.id).not.toBe(previous);expect(task.intervention!.recovery!.actions).toContain('repair');expect(count('worker')).toBe(2);expect(count('boss')).toBe(1);
+    await runtime.waitForIdle();expect(count('worker')).toBe(2);
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});task=await resolve(task,'resume');
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(2);
+  },60000);
+
+  it('allows repair of setup failures before requiring setup to pass again',async()=>{
+    await send({type:'updateRecipe',projectId:project.id,recipe:{prepare:[check],check:[check]}});
+    let task=await create();expect(count('worker')).toBe(0);expect(task.intervention!.recovery!.kind).toBe('setup');
+    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(1);
+  },60000);
+
+  it('uses review findings to request a repair and runs a fresh review',async()=>{
+    provider.reviewFinding=true;let task=await create();expect(task.intervention!.recovery!.kind).toBe('review');
+    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
+  },60000);
+
+  it('requires fresh acceptance when an integration repair changes the accepted delta',async()=>{
+    const gate=join(root,'integration-only');
+    const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[guarded]}});
+    let task=await create();const accepted=task.result!.id;const primary=await git(project.repositoryPath,['rev-parse','main']);await writeFile(gate,'yes');
+    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted});await runtime.waitForIdle();task=await current(task.id);expect(task.intervention!.recovery!.kind).toBe('checks');const prompt=task.intervention!.id;
+    await restart();task=await current(task.id);expect(task.intervention!.id).toBe(prompt);expect(task.intervention!.recovery!.kind).toBe('checks');
+    await expect(send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted})).rejects.toThrow(/Resolve the current task issue/);
+    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.id).not.toBe(accepted);expect(task.acceptedResultId).toBeUndefined();expect(task.operation).toBeUndefined();
+    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(primary);expect(count('integrator')).toBe(2);
+  },90000);
+});
+
+describe('recovery choices',()=>{
+  const task={stage:'validation'} as Task;
+  it('bounds timeout increases and does not treat test output as a permissions failure',()=>{
+    expect(recoveryFor(task,'Required checks failed. Command timed out after 1800s: npm test\npermission sandbox tests').nextTimeoutMs).toBe(3600_000);
+    expect(recoveryFor(task,'Command timed out after 7200s: npm test').actions).not.toContain('extend-timeout');
+    const message='Required checks failed. Assertion expected "Command timed out"';
+    expect(recoveryFor(task,message,new CheckFailure(message,[{command:'npm test',status:'failed',output:message}])).kind).toBe('checks');
+  });
+  it('offers manual recovery for authentication, process ownership, and applied changes',()=>{
+    for(const text of ['Authentication expired','A previous process is still running','Your checkout has uncommitted changes'])expect(recoveryFor(task,text).actions).toEqual(['resume']);
+    expect(recoveryFor({...task,operation:{appliedCommit:'a'.repeat(40)}} as Task,'Required checks failed.').actions).toEqual(['resume']);
+  });
+});
