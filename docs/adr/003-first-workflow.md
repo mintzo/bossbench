@@ -1,5 +1,7 @@
 # First workflow implementation boundaries
 
+The clone-based workspace details below describe the original implementation. [ADR 009](009-managed-worktrees.md) supersedes them with native Git worktrees and runtime-owned setup.
+
 The first milestone uses one ticket per task and a provider-independent runtime. Each role is a distinct run: Boss planning, implementation worker, reviewer, and integration worker. Questions are durable structured planning results; answering one starts a new planning run from saved context.
 
 The desktop hosts the runtime in Electron utilityProcess and uses a narrow IPC bridge. SQLite records machine-specific project locations; the state branch records task intent, answers, results, configuration, and completion operations. Ordinary application components have no direct provider or Git access.

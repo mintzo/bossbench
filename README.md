@@ -2,7 +2,7 @@
 
 Bossbench is a local macOS workspace for directing coding agents. Describe an outcome to Boss, answer a necessary question, and let a worker prepare a result. Complete accepts the selected result and delegates a verified commit to the project's primary branch.
 
-Bossbench provides complete task workflows, parallel delegated tickets, combined results, revision feedback, and portable project records. It uses Electron, React, TypeScript, a separate local runtime, repository-owned records, SQLite operational state, and isolated worker clones. Installer packaging and public distribution are deferred.
+Bossbench provides complete task workflows, parallel delegated tickets, combined results, revision feedback, and portable project records. It uses Electron, React, TypeScript, a separate local runtime, repository-owned records, SQLite operational state, and managed Git worktrees. Installer packaging and public distribution are deferred.
 
 ## Run locally
 
@@ -72,7 +72,7 @@ Tests use temporary repositories and fake provider processes; the standard test 
 - Fair scheduling across projects with configurable project, global, and provider limits. Defaults allow two jobs per project and four globally; each job runs its Boss, worker, and reviewer sequentially within one slot.
 - Codex app-server and installed Claude Agent SDK adapters, provider/model/effort discovery, immutable requested and actual run settings, structured output, cancellation, and explicit permission boundaries.
 - Task and project consumption, retained archived usage, model breakdowns, and separately scoped account-limit windows with unavailable/stale states.
-- Separate worker clones with no source remote. Agents create their commits; the runtime validates and publishes accepted candidates.
+- Detached Git worktrees attached directly to the selected repository for tasks, Boss chat, assembly, integration, and previews. Agents create their commits; the runtime validates and publishes accepted candidates.
 - Direct Complete, Applying progress, clean-checkout publication, dirty-checkout blockers, retry, and reconciliation of a commit applied before its receipt was saved.
 - A separate `bossbench/state` branch containing portable task records and readable results. Local SQLite stores project locations; preview processes and URLs are transient.
 - Isolated preview windows without the application's privileged bridge, Node integration, or provider credentials.
@@ -80,6 +80,27 @@ Tests use temporary repositories and fake provider processes; the standard test 
 - Repository-retained artifacts with size limits and integrity checks, outcome-family archival/restoration, version migration, and self-contained project bundles.
 
 To try dependencies in the desktop, add two independent tasks to Backlog, then add a third and select both under its dependencies. Start all three. The third shows its waiting reason until both prerequisite results are completed. Concurrency settings are in Project settings. Shared-resource keys serialize execution and integration jobs that access the same external mutable resource; preview recipes must use their separately assigned runtime directories.
+
+## Worktrees and project setup
+
+Bossbench uses `git worktree add --detach` directly on your repository. It does not clone projects or fetch task commits between repositories. Git shares commit objects and maintains each worktree's separate HEAD and index. Your branches, remotes, and repository configuration stay unchanged until an accepted result is published through the existing guarded completion flow.
+
+Task worktrees are reused across retries, restarts, and revision feedback when their primary base and prerequisite results still match. Retry resumes saved stages: a completed plan is reused, a committed implementation proceeds directly to verification, and successful checks and review are retained. An interrupted worker continues its partial files in the same worktree. These checkpoints survive app restarts on the same machine; older attempts without checkpoints cannot recover stages retroactively. New feedback invalidates the implementation checkpoint, and changed source or project commands invalidate verification.
+
+A changed base, missing worktree, or interrupted Git operation requires a new worktree; the earlier files are preserved. Dirty files are reused only for a retry with a matching task checkpoint. Previews use separate worktrees pinned to the selected result so later task edits cannot change an open result. Archive removes clean managed worktrees with `git worktree remove` after retaining their commits; dirty or busy worktrees are preserved. Existing clones from older versions remain untouched and are not reused for new runs.
+
+Project settings → **How this project runs** controls setup. Automatic npm dependency setup is enabled by default, including for existing projects. Bossbench runs `npm ci --include=dev` when a lockfile exists, otherwise `npm install --include=dev --package-lock=false`, before starting the agent. It reuses a completed installation while package manifests, lockfiles, npm configuration, and the Node/npm toolchain match. Missing package directories trigger installation again. The runtime keeps a shared npm download cache while each worktree owns its own `node_modules`. Setup failures stop execution before an agent starts.
+
+Use **Prepare** commands for custom setup or other package managers. An explicit package-manager install command takes precedence over automatic npm setup. Custom preparation runs for each attempt and again when its tracked source changes, including before combined-result checks, integration checks, and previews. Turn off automatic npm installation to manage dependencies entirely through those commands.
+
+An optional `.worktreeinclude` file in your repository root uses Git ignore patterns to select ignored local setup files to copy into new worktrees. Only matching ignored files are copied; symlinks are skipped and existing files are never overwritten. For example:
+
+```gitignore
+.env.local
+config/local.json
+```
+
+See [the worktree decision](docs/adr/009-managed-worktrees.md). `node --import tsx scripts/worktree-sandbox-smoke.ts` checks the installed Codex OS sandbox against disposable worktrees without model inference.
 
 ## Current boundaries
 
@@ -98,7 +119,7 @@ Artifacts are limited to 10 MiB per file and 50 MiB of distinct content per task
 - `apps/desktop`: Electron shell, preload bridge, isolated previews, utility-process host.
 - `packages/contracts` and `packages/domain`: shared types, schema validation, state invariants.
 - `packages/runtime`: durable workflow orchestration, local registry, checks, previews, recovery.
-- `packages/git` and `packages/records`: isolated clones, guarded publication, repository records.
+- `packages/git` and `packages/records`: Git worktrees, guarded publication, repository records.
 - `packages/providers`: installed Codex and Claude adapters, deterministic sample provider, and protocol fixtures.
 - `packages/processes`: writable resource leases, owned subprocesses, preview ports and recovery manifests.
 - `packages/ui`: reusable web interface.

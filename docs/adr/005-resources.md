@@ -1,5 +1,7 @@
 # ADR 005: Per-attempt resources and owned processes
 
+The clone-based workspace details below describe the original implementation. [ADR 009](009-managed-worktrees.md) supersedes them with native Git worktrees and runtime-owned setup.
+
 Status: M2 implementation. Date: 2026-11-13.
 
 Each execution attempt receives a machine-local resource lease outside its immutable source clone. The lease creates separate data, temporary, browser-profile and cache directories. Recipes and provider processes receive `BOSSBENCH_RUN_DATA_DIR`, `BOSSBENCH_RUN_BROWSER_DIR`, `BOSSBENCH_RUN_CACHE_DIR`, `BOSSBENCH_RUN_DATABASE_PATH`, and `BOSSBENCH_RUN_ID`, together with `TMPDIR`, `TMP`, `TEMP`, and `XDG_CACHE_HOME`. These variables do not alter the user's home directory, credentials, or global provider settings. Applications must use the assigned paths in their recipe; a hard-coded external database or file is a shared resource and must have a scheduler resource key.

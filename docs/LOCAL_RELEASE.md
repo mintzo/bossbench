@@ -30,6 +30,6 @@ For direct completion, request a written assessment of the sample, wait for Read
 | Runtime and SQLite | Development Electron app and restart journeys | Verify bundled Node/SQLite on supported architecture and OS versions. |
 | Agent discovery/authentication | Installed Codex and native Claude, with explicit compatibility notes | Discover native executable paths outside terminal PATH; exercise advertised authentication modes. |
 | Process ownership | Owned process groups, cancellation, loopback ports, and unknown-process recovery tests | Implement and test platform-specific identity/termination and occupied-port detection. |
-| Filesystem/Git | Isolated clones, dirty-index preservation, guarded publication, artifact path checks, bundles | Verify case sensitivity, drive/UNC paths, permissions, symlinks, locks, and atomic rename behavior. |
+| Filesystem/Git | Detached worktrees, dependency preparation, dirty-index preservation, guarded publication, artifact path checks, bundles | Verify case sensitivity, drive/UNC paths, permissions, symlinks, locks, and atomic rename behavior. |
 | Desktop security | Isolated preview/artifact windows and validated IPC in native journeys | Repeat sandbox, navigation, permission, file-dialog, lifecycle, and privileged-bridge checks. |
 | Distribution | Deferred | Select native installer/update mechanisms; validate signing and clean install only when requested. |

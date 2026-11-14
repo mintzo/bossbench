@@ -15,7 +15,7 @@ export interface ResourceLease { id: string; root: string; env: Record<string, s
 export interface RecoveryIssue { leaseId: string; processId: string; key?: string; pid?: number; projectId?: string; taskId?: string; attemptId?: string; message: string }
 export interface ManagedPreview { key: string; url: string; port: number; pid: number; leaseId: string; stop(): Promise<void> }
 export interface ProcessOptions { directory: string; stopGraceMs?: number; killGraceMs?: number }
-export interface RunOptions { command: CommandSpec; cwd: string; lease: ResourceLease; signal?: AbortSignal; timeoutMs?: number }
+export interface RunOptions { command: CommandSpec; cwd: string; lease: ResourceLease; signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv }
 export interface PreviewOptions extends RunOptions { key: string; readinessPath?: string; preferredPort?: number; onExit?: (reason: string, status?: 'stopped' | 'unknown') => void }
 interface ProcessRecord { schemaVersion: 1; id: string; leaseId: string; managerId: string; launchToken: string; kind: 'command' | 'preview' | 'provider'; key?: string; projectId?: string; taskId?: string; attemptId?: string; cwd: string; command: string; startedAt: string; parentPid: number; pid?: number; port?: number; state: 'starting' | 'running' | 'stopping' | 'exited' | 'failed' | 'unknown'; exitCode?: number | null; signal?: string | null; finishedAt?: string; message?: string }
 interface Owned { record: ProcessRecord; child: ChildProcessWithoutNullStreams; closed: Promise<void>; write: Promise<void>; stopPromise?: Promise<void> }
@@ -162,7 +162,7 @@ export class ProcessResources {
   }
   async run(options: RunOptions): Promise<string> {
     if (options.signal?.aborted) throw interrupted();
-    const owned = await this.start(options.lease, options.command, options.cwd, 'command');
+    const owned = await this.start(options.lease, options.command, options.cwd, 'command', { env: options.env });
     let output = ''; let reason: 'abort' | 'timeout' | undefined; let stopFailed!: (error: Error) => void;
     const stopFailure = new Promise<never>((_accept, reject) => { stopFailed = reject; });
     const capture = (data: Buffer) => { output = (output + data.toString()).slice(-128000); };

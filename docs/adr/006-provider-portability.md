@@ -1,5 +1,7 @@
 # ADR 006: Installed providers, immutable configuration, and usage
 
+The clone-based workspace details below describe the original implementation. [ADR 009](009-managed-worktrees.md) supersedes them with native Git worktrees and runtime-owned setup.
+
 Date: 2026-11-14. Status: implemented; live verification is recorded below separately from protocol tests. Supersedes the Claude and usage milestone limitations in ADR 002.
 
 ## Provider boundary

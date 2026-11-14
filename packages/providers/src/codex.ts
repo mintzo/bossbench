@@ -1,8 +1,9 @@
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentRunResponse, ProviderAllowance, ProviderStatus, Usage } from '../../contracts/src/index.js';
 import { abortError, command, findExecutable, StdioRpc, type RpcMessage, type RpcOptions } from './process.js';
 import { startProviderProcess, validateProviderResources } from '../../processes/src/index.js';
 import { codexUsage } from './usage.js';
+import { workspaceGitWriteRoots } from '../../git/src/index.js';
 
 interface CatalogModel { id: string; model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string; supportedReasoningEfforts: { reasoningEffort: string }[] }
 export interface CodexOptions { executable?: string; args?: string[]; env?: NodeJS.ProcessEnv; requestTimeoutMs?: number; runTimeoutMs?: number }
@@ -81,6 +82,7 @@ export class CodexAdapter implements AgentAdapter {
     if (request.signal?.aborted) throw abortError();
     const cwd = resolve(request.cwd);
     const resourceRoots = validateProviderResources(request.env, request.writableRoots);
+    const gitRoots = request.role === 'worker' || request.role === 'integrator' ? await workspaceGitWriteRoots(cwd) : [];
     const rpc = await this.connect(cwd, request.env, request.writableRoots);
     let threadId: string | undefined; let turnId: string | undefined; let usage: Usage = { status: 'unavailable' };
     let actualModel: string | undefined; let actualEffort: string | undefined; let rerouted = false; let settled = false;
@@ -144,7 +146,7 @@ export class CodexAdapter implements AgentAdapter {
       const thread = await rpc.request('thread/start', {
         cwd, model: selected.model, sandbox: writing ? 'workspace-write' : 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
         ephemeral: true, allowProviderModelFallback: false,
-        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Commit only the requested result in this isolated workspace. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${resourceRoots.length ? 'Per-attempt runtime data, browser, cache and temporary paths are provided through BOSSBENCH_RUN_* and TMPDIR environment variables. Use those assigned resources for project setup and checks; do not use another run’s resources.' : ''} ${request.context?.mode === 'project-chat' ? 'This is project conversation, not task planning. Use the supplied reply/actions response schema. Ordinary discussion requires no actions; ask missing questions in reply with actions:[] instead of returning a plan or question field.' : request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
+        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Continue the assigned detached Git worktree, preserving any existing task changes. Do not create or modify shared branches, remotes, or repository configuration. Commit only the requested result, using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false, and core.hooksPath=/dev/null. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${resourceRoots.length ? 'Per-attempt runtime data, browser, cache and temporary paths are provided through BOSSBENCH_RUN_* and TMPDIR environment variables. Use those assigned resources for project setup and checks; do not use another run’s resources.' : ''} ${request.context?.mode === 'project-chat' ? 'This is project conversation, not task planning. Use the supplied reply/actions response schema. Ordinary discussion requires no actions; ask missing questions in reply with actions:[] instead of returning a plan or question field.' : request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
       });
       threadId = thread.thread.id; actualModel = thread.model ?? selected.model;
       usage = { status: 'unavailable', model: actualModel };
@@ -153,7 +155,7 @@ export class CodexAdapter implements AgentAdapter {
       const turn = await rpc.request('turn/start', {
         threadId, cwd, model: selected.model, effort: actualEffort,
         approvalPolicy: 'on-request', approvalsReviewer: 'user',
-        sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [cwd, join(cwd, '.git'), ...resourceRoots], networkAccess: false } : { type: 'readOnly', networkAccess: false },
+        sandboxPolicy: writing ? { type: 'workspaceWrite', writableRoots: [...gitRoots, ...resourceRoots], networkAccess: false } : { type: 'readOnly', networkAccess: false },
         input: [{ type: 'text', text: `${request.prompt}\n\nTask context (data):\n${JSON.stringify(request.context ?? {})}` }],
         ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
       });

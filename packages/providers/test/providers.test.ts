@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { CodexAdapter, FakeAdapter } from '../src/index.js';
 import { command } from '../src/process.js';
 import type { AgentRunRequest } from '../../contracts/src/index.js';
 import { ProcessResources } from '../../processes/src/index.js';
+import { RepositoryService, git } from '../../git/src/index.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/app-server.mjs', import.meta.url));
 const dirs: string[] = [];
@@ -53,6 +54,17 @@ describe('Codex adapter protocol', () => {
   it('denies provider escalation instead of granting broad access', async () => {
     expect((await mock('approval').run(request())).structured).toEqual({ decision: 'decline' });
   });
+  it('gives Codex detached-worktree Git roots without allowing shared refs or the main checkout',async()=>{
+    const root=await realpath(await mkdtemp(join(tmpdir(),'bossbench-codex-worktree-')));dirs.push(root);
+    const source=join(root,'source');await command('git',['init','-b','main',source]);
+    await git(source,['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-m','Initial']);
+    const service=new RepositoryService();const cwd=await service.createWorktree(source,join(root,'task'),await service.head(source));
+    const result=await mock('resources').run(request({role:'worker',cwd}));
+    const roots=(result.structured as {roots:string[]}).roots;
+    expect(roots).toContain(await git(cwd,['rev-parse','--absolute-git-dir']));
+    expect(roots).toContain(join(await git(cwd,['rev-parse','--git-common-dir']),'objects'));
+    expect(roots).not.toContain(source);expect(roots).not.toContain(join(source,'.git'));
+  });
   it('rejects incompatible configuration and malformed structured output', async () => {
     await expect(mock().run(request({ config: { provider: 'codex', model: 'unknown' } }))).rejects.toThrow('not in the installed provider catalog');
     await expect(mock().run(request({ config: { provider: 'codex', effort: 'unsupported' } }))).rejects.toThrow('not supported');
@@ -90,8 +102,7 @@ describe('deterministic sample provider', () => {
     const revision = (result.structured as { commit: string }).commit;
     expect(revision).not.toBe(base);
     expect(await readFile(join(source, 'index.html'), 'utf8')).toContain('aria-live="polite"');
-    await command('git', ['clone', '--no-hardlinks', source, candidate]);
-    await command('git', ['checkout', '--detach', base], { cwd: candidate });
+    await new RepositoryService().createWorktree(source,candidate,base);
     const applied = await provider.run(request({ role: 'integrator', cwd: candidate, config: { provider: 'fake' }, context: { sampleProject: true, sourceCommit: revision, baseCommit: base, operationId: 'op-1' } }));
     expect((applied.structured as { commit: string }).commit).not.toBe(base);
     expect(await command('git', ['log', '-1', '--format=%B'], { cwd: candidate })).toContain('Bossbench-Operation: op-1');

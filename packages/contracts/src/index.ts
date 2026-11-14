@@ -1,7 +1,7 @@
 export type ProviderId = 'fake' | 'codex' | 'claude';
 export interface AgentConfig { provider: ProviderId; model?: string; effort?: string }
 export interface CommandSpec { command: string; args: string[] }
-export interface ProjectRecipe { prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec; capture?: CommandSpec[]; artifacts?: string[]; inspection?: string }
+export interface ProjectRecipe { dependencySetup?: 'auto' | 'manual'; prepare?: CommandSpec[]; check: CommandSpec[]; preview?: CommandSpec; capture?: CommandSpec[]; artifacts?: string[]; inspection?: string }
 export interface ProviderStatus { id: ProviderId; installed: boolean; ready: boolean; version?: string; message?: string; defaultModel?: string; models?: { id: string; name: string; efforts: string[]; isDefault?: boolean; defaultEffort?: string }[] }
 export interface ModelUsage { model: string; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteInputTokens?: number; reasoningOutputTokens?: number; totalTokens?: number; cost?: number }
 export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string; source?: string; measuredAt?: string; costKind?: 'estimated' | 'reported'; currency?: string; models?: ModelUsage[]; measurementId?: string }

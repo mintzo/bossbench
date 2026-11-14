@@ -13,12 +13,14 @@ import { createAdapters } from '../../providers/src/index.js';
 import { createSampleRepository } from './sample.js';
 import { FairScheduler, validateDependencyChange, type ScheduledJob, type SchedulerLimits } from './scheduler.js';
 import { ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
+import { TaskWorkspaces, fingerprint, type ManagedWorkspace } from './workspaces.js';
+import { WorkspacePreparation } from './preparation.js';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
 const configSchema = z.object({ provider: z.enum(['fake', 'codex', 'claude']), model: z.string().min(1).optional(), effort: z.string().min(1).optional() }).strict();
 const commandSpec = z.object({ command: z.string().min(1), args: z.array(z.string()) }).strict();
-const recipeSchema = z.object({ prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), preview: commandSpec.optional(), capture: z.array(commandSpec).optional(), artifacts: z.array(z.string().min(1)).optional(), inspection: z.string().optional() }).strict();
+const recipeSchema = z.object({ dependencySetup: z.enum(['auto', 'manual']).optional(), prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), preview: commandSpec.optional(), capture: z.array(commandSpec).optional(), artifacts: z.array(z.string().min(1)).optional(), inspection: z.string().optional() }).strict();
 const common = { commandId: z.string().min(1).max(200) };
 const taskCommand = { ...common, projectId: z.string(), taskId: z.string() };
 const schedulingList = z.array(z.string().trim().min(1).max(200)).max(100).refine(items => new Set(items).size === items.length, 'Entries must be unique.');
@@ -49,10 +51,12 @@ interface ProjectContext { path: string; repositoryKey: string; sample: boolean;
 interface Preview extends ManagedPreview { taskId: string; projectId: string }
 export interface RuntimeOptions { dataDirectory: string; adapters?: AgentAdapter[]; afterPublish?: () => Promise<void>; providerTimeoutMs?: number }
 
-/** The sole task-state writer. Agents receive isolated clones and return proposals/results. */
+/** The sole task-state writer. Agents receive detached Git worktrees and return proposals/results. */
 export class BossbenchRuntime {
   private readonly directory: string;
   private readonly git = new RepositoryService();
+  private readonly worktrees = new TaskWorkspaces(this.git);
+  private readonly preparation: WorkspacePreparation;
   private readonly adapters: Map<string, AgentAdapter>;
   private readonly projects = new Map<string, ProjectContext>();
   private readonly listeners = new Set<(snapshot: Snapshot) => void>();
@@ -74,6 +78,7 @@ export class BossbenchRuntime {
   constructor(private readonly options: RuntimeOptions) {
     this.directory = resolve(options.dataDirectory);
     this.processes = new ProcessResources({ directory: join(this.directory, 'processes') });
+    this.preparation = new WorkspacePreparation(join(this.directory, 'environments'), this.processes);
     this.adapters = new Map((options.adapters ?? createAdapters()).map(adapter => [adapter.id, adapter]));
   }
   async initialize(): Promise<void> {
@@ -124,7 +129,7 @@ export class BossbenchRuntime {
     if(resumeQueued && (task.execution==='queued' || task.execution==='waiting') && !task.intervention && (task.stage==='planning' || task.stage==='ready' || (task.stage==='applying' && task.operation?.status==='queued')) && !running) {this.enqueue(ctx,task.id,task.stage==='applying');return changed;}
     if(running || task.execution==='running' || task.execution==='queued' || (!resumeQueued && task.execution==='waiting') || task.stage==='applying') {
       task.execution='interrupted';task.attention='recovery';
-      task.intervention={id:id('question'),kind:'recovery',prompt:resumeQueued?'The previous run was interrupted. Retry to recover from its saved result or start a new isolated attempt.':'This project was reconstructed from retained records. Retry explicitly to resume its saved work; no replacement agent was started.',choices:['Retry'],createdAt:now()};
+      task.intervention={id:id('question'),kind:'recovery',prompt:resumeQueued?'The previous run was interrupted. Retry to continue from its last saved checkpoint.':'This project was reconstructed from retained records. Retry explicitly to resume its saved work; no replacement agent was started.',choices:['Retry'],createdAt:now()};
       for(const run of task.runs) if(run.status==='running'){if(run.usage && run.usage.status!=='unavailable')run.usage.status='partial';run.status='interrupted';run.finishedAt=now();}
       this.history(task,resumeQueued?'Run interrupted by shutdown; no replacement was started automatically.':'Reconstructed interrupted work without launching a duplicate run.');changed=true;
     }
@@ -328,7 +333,7 @@ export class BossbenchRuntime {
           const integration = !!task.operation && task.acceptedResultId === task.result?.id;
           delete task.intervention; task.attention = 'none'; task.execution = 'queued'; task.stage = integration ? 'applying' : 'planning';
           if (integration && task.operation) task.operation.status = 'queued';
-          this.history(task, integration ? 'Retrying the saved completion operation.' : 'Starting a new isolated attempt.'); dispatch = { taskId: task.id, integration };
+          this.history(task, integration ? 'Retrying the saved completion operation.' : command.type === 'retryTask' ? 'Resuming from the last saved task checkpoint.' : 'Starting a new task.'); dispatch = { taskId: task.id, integration };
         }
       }
       ctx.record.commandIds.push(command.commandId); await this.persist(ctx, `Command: ${command.type}`);
@@ -440,8 +445,9 @@ export class BossbenchRuntime {
   private async executeChat(ctx:ProjectContext,turnId:string,lease:ResourceLease,signal:AbortSignal):Promise<BossChatResponse> {
     const turn=this.chatTurn(ctx,turnId);this.checkChatActive(ctx,turnId,signal);
     const adapter=this.requireProvider(turn.configuration,ctx.sample);const resolved=await adapter.resolveConfiguration?.(turn.configuration)??{configuration:turn.configuration};
-    const info=await this.git.inspect(ctx.path);ctx.dirty=info.dirty;const workspace=this.workspace(ctx,turnId,id('chat'));
-    await this.git.createWorkspace(ctx.path,workspace,info.head);
+    const info=await this.git.inspect(ctx.path);ctx.dirty=info.dirty;
+    const workspace=(await this.worktrees.acquire(ctx.path,this.workspace(ctx,'boss-chat',''),'chat',info.head,{})).path;
+    await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
     const run:RunRecord={id:id('run'),role:'boss',status:'running',configuration:structuredClone(resolved.configuration),requestedConfiguration:structuredClone(turn.configuration),providerVersion:resolved.providerVersion,startedAt:now()};
     await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turnId,signal);this.conversation(ctx).runs.push(run);turn.runIds.push(run.id);await this.persist(ctx,'Start read-only Boss chat run');});
     const conversation=this.conversation(ctx);const position=conversation.turns.findIndex(item=>item.id===turnId);const messages=conversation.turns.slice(0,position+1).flatMap(item=>conversation.messages.filter(message=>message.id===item.userMessageId||message.inReplyTo===item.userMessageId));
@@ -722,7 +728,6 @@ export class BossbenchRuntime {
     const included = selected.map(child => this.included(child));
     for (const child of selected) { try { await repositoryCommand(ctx.path,['merge-base','--is-ancestor',child.result!.primaryBaseCommit ?? child.result!.baseCommit,base]); } catch { throw new Error('A delegated result was prepared on primary history that is no longer present. Request changes to prepare fresh evidence.'); } }
     const sources=[];for(const source of included) {const selectedTask=this.task(ctx,source.taskId);const applied=selectedTask.operation?.status==='applied' && selectedTask.acceptedResultId===source.resultId ? selectedTask.operation.appliedCommit : undefined;let present=false;if(applied) {try{await repositoryCommand(ctx.path,['merge-base','--is-ancestor',applied,base]);present=true;}catch{/* Rebuild scope still verified below. */}}if(!present)sources.push(source);}
-    for (const source of included) await this.git.importCandidate(workspace,ctx.path,source.sourceCommit,`refs/bossbench/assembly/${source.taskId}/${source.resultId}`);
     if (sources.some(source => source.sourceCommit !== source.baseCommit)) {
       const prerequisiteOnly=!task.childTaskIds?.length;
       const changedPaths=[...new Set((await Promise.all(sources.map(async source=>(await repositoryCommand(workspace,['diff','--name-only','-z',source.baseCommit,source.sourceCommit,'--'])).split('\0').filter(Boolean)))).flat())];
@@ -760,49 +765,109 @@ export class BossbenchRuntime {
     const primaryBase = initial.head;
     const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
     if (dependency) throw new Error(dependency.reason);
-    const workspace = this.workspace(ctx, taskId, id('attempt'));
-    await this.git.createWorkspace(ctx.path, workspace, primaryBase);
+    const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
+    const inputs = { description: task.description, included: selected.map(child => this.included(child)) };
+    const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
+    const previous = !selected.length && task.result && (task.result.primaryBaseCommit ?? task.result.baseCommit) === primaryBase ? task.result.sourceCommit : primaryBase;
+    let managed = await this.worktrees.acquire(ctx.path, this.workspace(ctx,taskId,''), 'worker', primaryBase, inputs, previous, false, executionKey);
+    if (selected.length && !managed.record.assembledCommit && await this.git.head(managed.path) !== primaryBase) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'worker',primaryBase,inputs,primaryBase,true);
+    const workspace = managed.path;
+    if (managed.record.execution?.key !== executionKey) {
+      managed.record.execution = { key: executionKey };
+      delete managed.record.result; delete managed.record.verification;
+      await managed.save();
+    }
+    await this.mutate(ctx,async()=>{this.history(task,managed.reused?'Reusing the task worktree and checking its environment.':'Preparing a new task worktree and its environment.');await this.persist(ctx,'Prepare task environment');});
+    await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
+    const saved = managed.record.result;
+    if (saved) {
+      const unchanged = await this.unchangedSource(workspace,saved.sourceCommit);
+      // Capture may leave untracked evidence files. Earlier stages must still
+      // have a clean checkout before reusing the completed implementation.
+      const clean = unchanged && (managed.record.verification?.review?.status === 'passed' || !await this.git.changed(workspace));
+      if (clean) {
+        await this.mutate(ctx,async()=>{this.history(task,'Resuming verification of the saved implementation.');await this.persist(ctx,'Resume saved implementation');});
+        await this.prepareResult(ctx,task,managed,saved.baseCommit,saved.primaryBaseCommit,saved.output,saved.included,saved.kind,signal);
+        return;
+      }
+      delete managed.record.result; delete managed.record.verification; await managed.save();
+    }
     let included: NonNullable<ResultManifest['includedResults']> = [];
     let base = primaryBase;
-    if (task.childTaskIds?.length) {
-      const assembled = await this.compose(ctx,task,workspace,primaryBase,this.orderedTickets(ctx,task.childTaskIds),signal); included=assembled.included;
-      if (!task.feedback) { await this.prepareResult(ctx,task,workspace,primaryBase,primaryBase,{summary:`${task.childTaskIds.length} delegated tickets are ready together.`,writtenResult:task.childTaskIds.map(childId=>{const child=this.task(ctx,childId);return `${child.title}: ${child.result!.writtenResult}`;}).join('\n\n')},included,'combined',signal); return; }
-    } else if (task.parentTaskId) {
-      const dependencies=this.internalDependencies(ctx,task);
-      if (dependencies.length) { const assembled=await this.compose(ctx,task,workspace,primaryBase,dependencies,signal); base=assembled.commit; included=assembled.included; }
+    if (selected.length) {
+      if (!managed.record.assembledCommit) {
+        const assembled = await this.compose(ctx,task,workspace,primaryBase,selected,signal);
+        managed.record.assembledCommit = assembled.commit; await managed.save();
+      }
+      included=selected.map(child=>this.included(child));
+      if (!task.childTaskIds?.length) base=managed.record.assembledCommit;
+      await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
     }
-    if (task.feedback && task.result) await this.git.importCandidate(workspace, ctx.path, task.result.sourceCommit, `refs/bossbench/previous/${task.id}`);
-    let plan = task.parentTaskId ? task.plan! : undefined;
+    if (task.childTaskIds?.length) {
+      if (!task.feedback) { await this.prepareResult(ctx,task,managed,primaryBase,primaryBase,{summary:`${task.childTaskIds.length} delegated tickets are ready together.`,writtenResult:task.childTaskIds.map(childId=>{const child=this.task(ctx,childId);return `${child.title}: ${child.result!.writtenResult}`;}).join('\n\n')},included,'combined',signal); return; }
+    }
+    let plan = managed.record.execution!.plan ?? (task.parentTaskId ? task.plan! : undefined);
     if (!plan) {
       const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Plan the user's outcome with acceptance criteria and actionable steps. For a feature with separable concerns delegate up to 12 small tickets using unique keys and explicit dependency keys; each ticket must have concrete scope, criteria and steps. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
       plan = parsePlan(structuredOutput(planResponse));
       if (task.childTaskIds?.length) delete plan.tickets;
     }
-    await this.mutate(ctx, async () => { task.plan = plan; task.title = plan.title; this.history(task, `Boss: ${plan.summary}`);
+    await this.mutate(ctx, async () => { task.plan = plan; task.title = plan.title; this.history(task, managed.record.execution!.plan ? 'Resuming implementation with the saved plan.' : `Boss: ${plan.summary}`);
       if (plan.question) { task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', ...plan.question, createdAt: now() }; this.history(task, plan.question.prompt); }
       else { task.stage = 'execution'; task.execution = 'queued'; task.attention = 'none'; delete task.intervention; }
       await this.persist(ctx, 'Record ticket plan'); });
     if (plan.question) return;
+    managed.record.execution!.plan = plan; await managed.save();
     if (plan.tickets?.length && !task.parentTaskId && !task.childTaskIds?.length) { await this.delegate(ctx,task,plan); return; }
-    for (const command of ctx.record.recipe.prepare ?? []) { const result = await this.runCommand(command, workspace, signal, lease); if (result.status !== 'passed') throw new Error(`Project preparation failed: ${result.output}`); }
-    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback }, prompt: `Implement this ticket in your assigned isolated repository. Keep changes within its scope; preserve unrelated files. Run relevant checks. Commit your changes yourself using git (use per-command user.name=Bossbench Worker and user.email=worker@bossbench.local if needed; do not change global settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback }, prompt: `Implement this ticket in your assigned detached Git worktree. Continue any existing task changes and keep changes within its scope; preserve unrelated files. Run relevant checks. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output = z.object({ summary: z.string().min(1), writtenResult: z.string().min(1) }).parse(structuredOutput(result));
-    await this.prepareResult(ctx,task,workspace,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
+    await this.prepareResult(ctx,task,managed,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
   }
-  private async prepareResult(ctx:ProjectContext,task:Task,workspace:string,base:string,primaryBase:string,output:{summary:string;writtenResult:string},included:NonNullable<ResultManifest['includedResults']>,kind:NonNullable<ResultManifest['kind']>,signal:AbortSignal):Promise<void> {
+  private async unchangedSource(workspace:string,source:string):Promise<boolean> {
+    if (await this.git.head(workspace) !== source) return false;
+    try { await repositoryCommand(workspace,['diff','--quiet','HEAD','--']); return true; }
+    catch (error) { if ((error as {code?:number}).code === 1) return false; throw error; }
+  }
+  private async savedChecks(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,scope:unknown,signal:AbortSignal):Promise<NonNullable<ManagedWorkspace['record']['verification']>> {
+    const key = fingerprint({scope,recipe:ctx.record.recipe,configuration:this.configuration(ctx,task),node:process.version,platform:process.platform,arch:process.arch});
+    if (managed.record.verification?.key !== key) {
+      managed.record.verification = {key,checks:[]}; await managed.save();
+    }
+    const saved = managed.record.verification;
+    for (const [index,command] of ctx.record.recipe.check.entries()) {
+      if (saved.checks[index]?.status === 'passed') continue;
+      saved.checks[index] = await this.runCommand(command,managed.path,signal,this.lease(ctx,task.id));
+      this.checkActive(task,signal); await managed.save();
+    }
+    return saved;
+  }
+  private async prepareResult(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,base:string,primaryBase:string,output:{summary:string;writtenResult:string},included:NonNullable<ResultManifest['includedResults']>,kind:NonNullable<ResultManifest['kind']>,signal:AbortSignal):Promise<void> {
+    const workspace = managed.path;
     const taskId=task.id; const lease=this.lease(ctx,taskId); const plan=task.plan;
-    if (await this.git.changed(workspace)) throw new Error('The worker left uncommitted changes. Retry so a worker can prepare a stable committed result.');
     const source = await this.git.head(workspace);
-    await this.git.importCandidate(ctx.path, workspace, source, `refs/bossbench/results/${task.id}/${source}`);
+    if (!managed.record.result || managed.record.result.sourceCommit !== source) {
+      if (await this.git.changed(workspace)) throw new Error('The worker left uncommitted changes. Retry so a worker can finish and commit its existing work.');
+      await this.git.retainCommit(ctx.path, source, `refs/bossbench/results/${task.id}/${source}`);
+      managed.record.result = {sourceCommit:source,baseCommit:base,primaryBaseCommit:primaryBase,output,included,kind};
+      delete managed.record.verification; await managed.save();
+    }
+    if (!await this.unchangedSource(workspace,source)) throw new Error('The saved implementation has uncommitted edits. Retry to finish those edits before verification.');
+    await this.git.retainCommit(ctx.path, source, `refs/bossbench/results/${task.id}/${source}`);
     await this.mutate(ctx, async () => { task.stage = 'validation'; task.evidence = 'preparing'; await this.persist(ctx, 'Prepare result checks'); });
-    const checks: CheckResult[] = [];
-    for (const command of ctx.record.recipe.check) checks.push(await this.runCommand(command, workspace, signal, lease));
+    await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
+    const verification = await this.savedChecks(ctx,task,managed,{source,base,primaryBase,output,included,plan,kind},signal);
+    const checks = [...verification.checks];
     if (checks.some(check => check.status !== 'passed')) throw new Error(`Required checks failed. ${checks.filter(check => check.status !== 'passed').map(check => check.output).join('\n')}`);
-    const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: workspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, includedResults: included, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. Return {passed:boolean,summary:string}; fail for material gaps. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
-    const reviewResult = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
-    checks.push({ command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary });
-    if (!reviewResult.passed) throw new Error(`Review needs changes: ${reviewResult.summary}`);
-    if (await this.git.changed(workspace) || await this.git.head(workspace) !== source) throw new Error('Verification changed the prepared workspace. A worker must commit and verify a stable result before it is ready.');
+    if (verification.review?.status !== 'passed') {
+      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: workspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, includedResults: included, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. Return {passed:boolean,summary:string}; fail for material gaps. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
+      const reviewResult = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
+      if (await this.git.changed(workspace) || await this.git.head(workspace) !== source) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
+      verification.review = { command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary };
+      await managed.save();
+      if (!reviewResult.passed) throw new Error(`Review needs changes: ${reviewResult.summary}`);
+    }
+    checks.push(verification.review!);
+    if (!await this.unchangedSource(workspace,source)) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
     this.assertIncludedCurrent(ctx,{includedResults:included} as ResultManifest);
     const resultId=id('result');
     for (const command of ctx.record.recipe.capture ?? []) { const capture=await this.runCommand(command,workspace,signal,lease); if(capture.status !== 'passed') throw new Error(`Evidence capture failed: ${capture.output}`); }
@@ -812,7 +877,7 @@ export class BossbenchRuntime {
     const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary, writtenResult: output.writtenResult, checks, artifacts, createdAt: now() };
     await this.mutate(ctx, async () => { this.checkActive(task, signal); this.retireResult(task); task.result = manifest; this.rememberResult(task,manifest); task.evidence = 'ready'; task.stage = 'results'; task.execution = 'idle'; task.attention = 'result-ready'; task.decision = 'none'; delete task.intervention; this.history(task, output.summary); await this.persist(ctx, 'Prepare immutable ticket result'); });
     if (ctx.record.recipe.preview && source !== manifest.baseCommit) {
-      try { await this.startPreview(ctx, task, workspace, signal); } catch (error) { task.result!.preview = { status: 'failed', message: String(error) }; }
+      try { await this.getPreviewUrl(ctx.record.id,taskId,undefined,signal); } catch (error) { task.result!.preview = { status: 'failed', message: String(error) }; }
       await this.mutate(ctx, () => this.persist(ctx, 'Record preview availability'));
     }
   }
@@ -856,10 +921,12 @@ export class BossbenchRuntime {
     if (dependency) throw new Error(dependency.reason);
     if (info.dirty) throw new Error('Your checkout has uncommitted changes. Save or commit them yourself, then retry this completion. Bossbench has left them untouched.');
     await this.mutate(ctx, async () => { if (op.candidateCommit) (task.operationHistory ??= []).push(structuredClone(op)); delete op.candidateCommit; op.expectedBase = info.head; op.epoch++; op.status = 'preparing'; delete op.error; task.integration = 'preparing'; task.execution = 'running'; this.history(task, 'A worker is preparing the accepted change on the current primary branch.'); await this.persist(ctx, 'Begin integration attempt'); });
-    const candidate = this.workspace(ctx, taskId, id('integration'));
-    await this.git.createWorkspace(ctx.path, candidate, info.head);
-    await this.git.importCandidate(candidate,ctx.path,result.sourceCommit,`refs/bossbench/sources/${task.id}/${result.id}`);
-    const response=await this.agent(ctx, taskId, { role: 'integrator', cwd: candidate, signal, outputSchema: INTEGRATION_SCHEMA, context: { description:task.description,plan:task.plan,sourceCommit: result.sourceCommit, baseCommit: result.baseCommit, expectedBase: info.head, operationId: op.id, answers:task.answers }, prompt: `You are the integration worker. Apply the accepted delta between ${result.baseCommit} and ${result.sourceCommit} to this isolated candidate (currently ${info.head}). Source objects are present. Use git diff --binary --full-index and git apply --3way --index, preserving unrelated primary changes. Create one final commit yourself directly on ${info.head} with a Bossbench-Operation: ${op.id} trailer when application changes remain. If the exact accepted changes are already present in the current committed tree, return integrated with commit=${info.head} and explain that no application commit is needed; do not invent an empty commit. Use per-command identity if needed. Never update another repository. Resolve routine mechanical conflicts in scope. If resolution changes the accepted result, return status=revised with writtenResult explaining exactly what changed; the user must accept new evidence before publication. If product intent is ambiguous, do not guess: return needs-decision, a question, and commit=null. Otherwise return integrated, summary, commit, writtenResult=null, question=null.\nAccepted result: ${result.writtenResult}\nAnswers: ${JSON.stringify(task.answers)}\nChecks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    const inputs = { resultId: result.id, answers: task.answers };
+    let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs);
+    if (await this.git.head(managed.path) !== (managed.record.integration?.commit ?? info.head)) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs,info.head,true);
+    const candidate = managed.path;
+    await this.preparation.prepare(candidate,ctx.record.recipe,lease,signal);
+    const response=managed.record.integration ? { structured: managed.record.integration.output, text: '' } : await this.agent(ctx, taskId, { role: 'integrator', cwd: candidate, signal, outputSchema: INTEGRATION_SCHEMA, context: { description:task.description,plan:task.plan,sourceCommit: result.sourceCommit, baseCommit: result.baseCommit, expectedBase: info.head, operationId: op.id, answers:task.answers }, prompt: `You are the integration worker. Apply the accepted delta between ${result.baseCommit} and ${result.sourceCommit} to this isolated candidate (currently ${info.head}). Source objects are present. Use git diff --binary --full-index and git apply --3way --index, preserving unrelated primary changes. Create one final commit yourself directly on ${info.head} with a Bossbench-Operation: ${op.id} trailer when application changes remain. If the exact accepted changes are already present in the current committed tree, return integrated with commit=${info.head} and explain that no application commit is needed; do not invent an empty commit. Use per-command identity if needed. Never update another repository. Resolve routine mechanical conflicts in scope. If resolution changes the accepted result, return status=revised with writtenResult explaining exactly what changed; the user must accept new evidence before publication. If product intent is ambiguous, do not guess: return needs-decision, a question, and commit=null. Otherwise return integrated, summary, commit, writtenResult=null, question=null.\nAccepted result: ${result.writtenResult}\nAnswers: ${JSON.stringify(task.answers)}\nChecks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output=integrationOutput.parse(structuredOutput(response));
     if (output.status === 'needs-decision') {
       if (!output.question) throw new Error('The integration worker requested a decision without a usable question.');
@@ -867,30 +934,37 @@ export class BossbenchRuntime {
     }
     if (await this.git.changed(candidate)) throw new Error('The integration worker left uncommitted changes; the primary branch was not updated.');
     const candidateCommit = await this.git.head(candidate);
+    managed.record.integration = { commit: candidateCommit, output }; await managed.save();
     const parents=(await repositoryCommand(candidate,['rev-list','--parents','-n','1',candidateCommit])).split(' ');
     if (candidateCommit !== info.head && (parents.length !== 2 || parents[1] !== info.head)) throw new Error('The integration candidate must be one worker-created commit on current primary.');
     let revised=output.status === 'revised'; let revisionReason='';
     try { await this.git.verifyAcceptedCandidate(candidate,candidateCommit,info.head,result.baseCommit,result.sourceCommit,result.primaryBaseCommit ?? result.baseCommit); }
     catch(error) { if (error instanceof RepositoryError && ['ACCEPTED_CHANGE_CONFLICT','ACCEPTED_CHANGE_MISMATCH'].includes(error.code)) { revised=true; revisionReason=error.message; } else throw error; }
     if (revised) {
-      await this.prepareResult(ctx,task,candidate,info.head,info.head,{summary:output.summary,writtenResult:output.writtenResult || `The integration worker revised the accepted result while reconciling current primary. ${revisionReason}\n\n${result.writtenResult}`},result.includedResults ?? [],result.kind === 'combined' ? 'combined' : 'reconciliation',signal);
+      await this.prepareResult(ctx,task,managed,info.head,info.head,{summary:output.summary,writtenResult:output.writtenResult || `The integration worker revised the accepted result while reconciling current primary. ${revisionReason}\n\n${result.writtenResult}`},result.includedResults ?? [],result.kind === 'combined' ? 'combined' : 'reconciliation',signal);
       return;
     }
-    const checks: CheckResult[] = [];
-    for (const command of ctx.record.recipe.check) checks.push(await this.runCommand(command, candidate, signal, lease));
+    await this.preparation.prepare(candidate,ctx.record.recipe,lease,signal);
+    const verification = await this.savedChecks(ctx,task,managed,{candidateCommit,base:info.head,resultId:result.id,plan:task.plan,answers:task.answers},signal);
+    const checks = [...verification.checks];
     if (checks.some(check => check.status !== 'passed')) throw new Error(`Integration checks failed: ${checks.filter(check => check.status !== 'passed').map(check => check.output).join('\n')}`);
     if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Integration checks modified the candidate. The primary branch was not updated.');
     if (info.head !== result.baseCommit || candidateCommit === info.head) {
-      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. Return {passed:boolean,summary:string}.\nCandidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
-      const reviewed = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
-      checks.push({ command: 'Independent integrated-result review', status: reviewed.passed ? 'passed' : 'failed', output: reviewed.summary });
-      if (!reviewed.passed) throw new Error(`Integrated result needs changes: ${reviewed.summary}`);
+      if (verification.review?.status !== 'passed') {
+        const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. Return {passed:boolean,summary:string}.\nCandidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
+        const reviewed = z.object({ passed: z.boolean(), summary: z.string().min(1) }).parse(structuredOutput(review));
+        if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Verification changed the integration candidate. Prepare new evidence before publication.');
+        verification.review = { command: 'Independent integrated-result review', status: reviewed.passed ? 'passed' : 'failed', output: reviewed.summary };
+        await managed.save();
+        if (!reviewed.passed) throw new Error(`Integrated result needs changes: ${reviewed.summary}`);
+      }
+      checks.push(verification.review!);
     }
     this.assertIncludedCurrent(ctx,result); this.checkActive(task,signal);
     if (task.result?.id !== result.id || task.acceptedResultId !== result.id || task.operation?.id !== op.id) throw new Error('This integration result is stale. Prepare and accept the current revision.');
     if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Verification changed the integration candidate. Prepare new evidence before publication.');
     await this.git.verifyAcceptedCandidate(candidate, candidateCommit, info.head, result.baseCommit, result.sourceCommit,result.primaryBaseCommit ?? result.baseCommit);
-    await this.git.importCandidate(ctx.path, candidate, candidateCommit, `refs/bossbench/integrations/${op.id}/${op.epoch}`);
+    await this.git.retainCommit(ctx.path, candidateCommit, `refs/bossbench/integrations/${op.id}/${op.epoch}`);
     await this.mutate(ctx, async () => { this.checkActive(task, signal); this.assertIncludedCurrent(ctx,result); op.candidateCommit = candidateCommit; op.workerRunId = task.runs.findLast(run => run.role === 'integrator')!.id; op.checks = checks; op.status = 'applying'; task.integration = 'applying'; await this.persist(ctx, 'Persist verified integration candidate before publication'); });
     this.checkActive(task, signal);
     await this.git.publish(ctx.path, ctx.record.primaryBranch, info.head, candidateCommit);
@@ -912,6 +986,10 @@ export class BossbenchRuntime {
     const lease = await this.processes.allocate({ projectId: ctx.record.id, taskId: task.id, attemptId: id('preview') });
     const resultId = manifest.id;
     try {
+      await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
+      await repositoryCommand(workspace,['diff','--quiet']);
+      await repositoryCommand(workspace,['diff','--cached','--quiet']);
+      if (await this.git.head(workspace) !== manifest.sourceCommit) throw new Error('Preview preparation changed the recorded source revision.');
       const preview = await this.processes.startPreview({ key, command: recipe, cwd: workspace, lease, signal, onExit: (reason, status) => {
         if (this.previews.get(key)?.leaseId !== lease.id) return;
         this.previews.delete(key);
@@ -924,14 +1002,14 @@ export class BossbenchRuntime {
       this.emit(); return preview.url;
     } catch (error) { await this.processes.release(lease.id); throw error; }
   }
-  async getPreviewUrl(projectId: string, taskId: string, resultId?: string): Promise<string> {
+  async getPreviewUrl(projectId: string, taskId: string, resultId?: string, signal?: AbortSignal): Promise<string> {
     const ctx = this.context(projectId); const task = this.task(ctx, taskId);
     const manifest = resultId ? task.result?.id === resultId ? task.result : task.resultHistory?.find(result=>result.id===resultId) : task.result;
     if (!manifest) throw new Error('This result revision is unavailable.');
     const key=`${this.key(projectId,taskId)}/${manifest.id}`; const existing=this.previews.get(key); if(existing) return existing.url;
-    const workspace = this.workspace(ctx, taskId, id('preview'));
-    await this.git.createWorkspace(ctx.path, workspace, manifest.sourceCommit);
-    return this.startPreview(ctx, task, workspace,undefined,manifest);
+    let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,manifest.sourceCommit,{});
+    if (await this.git.head(managed.path) !== manifest.sourceCommit) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,manifest.sourceCommit,{},manifest.sourceCommit,true);
+    return this.startPreview(ctx, task, managed.path,signal,manifest);
   }
   async readArtifact(projectId:string,taskId:string,resultId:string,artifactPath:string):Promise<{filename:string;mediaType:string;base64:string}> {
     const ctx=this.context(projectId); const task=ctx.record.tasks.find(task=>task.id===taskId) ?? await ctx.store.readArchived(taskId);
@@ -962,6 +1040,7 @@ export class BossbenchRuntime {
       if(this.processes.recoveryIssues().some(issue=>issue.projectId===ctx.record.id && issue.taskId && ids.has(issue.taskId))) throw new Error('Archive requires verified shutdown of every previous worker and preview. Unknown process ownership remains fenced.');
       if(family.some(item=>this.scheduler.isActive(this.key(ctx.record.id,item.id)))) throw new Error('Archive is waiting for confirmed process shutdown. Its records and resources are retained.');
       await this.mutate(ctx,async()=>{for(const item of family) {if(item.stage!=='complete' && await this.noteAppliedCandidate(ctx,item)) {if(item.operation!.checks.some(check=>check.status!=='passed')) throw new Error('Applied changes require verification recovery before archival.');await this.completeReceipt(ctx,item,item.operation!.appliedCommit,true);} else if(item.stage==='applying') {item.stage=item.result?'results':'planning';item.integration='failed';if(item.operation)item.operation.status='failed';}item.archiveState='active';if(item.stage==='complete' || item.stage==='cancelled') {item.execution='idle';item.attention='none';delete item.intervention;} else if(item.stage==='results' && !item.operation) {item.execution='idle';item.attention='result-ready';delete item.intervention;} else item.execution='interrupted';for(const run of item.runs) if(run.status==='running') {run.status='interrupted';run.finishedAt=now();}}const archiveRecord=structuredClone(ctx.record);archiveRecord.revision++;archiveRecord.commandIds.push(command.commandId);ctx.record=await ctx.store.archive(archiveRecord,[...ids]);this.emit();});
+      for (const item of family) await this.worktrees.archive(ctx.path,this.workspace(ctx,item.id,''));
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of family) if(ctx.record.tasks.includes(item)) {item.archiveState='failed';this.block(item,`Archive could not finish; retained records remain available. ${String(error)}`);}await this.persist(ctx,'Record incomplete archive');});throw error;}
   }
   async waitForIdle(): Promise<void> {

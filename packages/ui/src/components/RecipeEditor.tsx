@@ -28,6 +28,8 @@ export function RecipeEditor({ value, onChange }: { value: ProjectRecipe; onChan
     </section>;
   };
   return <section className="settings-section recipe-editor"><h3>How this project runs</h3><p className="intro-copy">Reusable setup and verification instructions help each worker prepare a result you can use.</p>
+    <label><input type="checkbox" checked={value.dependencySetup !== 'manual'} onChange={event => onChange({ ...value, dependencySetup: event.target.checked ? 'auto' : 'manual' })}/> Install npm dependencies automatically</label>
+    <p className="field-note">Prepare each worktree before work begins. Existing installations are reused while dependencies and tools match. Use Prepare commands for other package managers or custom setup.</p>
     {commands('prepare', 'Prepare')}{commands('check', 'Verify')}{commands('capture', 'Capture evidence')}
     <section className="recipe-group"><div className="section-heading"><h4>Web preview</h4>{!value.preview && <button type="button" className="text-button" onClick={() => onChange({ ...value, preview: { command: '', args: [] } })}><Icon name="plus" size={13}/> Add preview</button>}</div>
       {value.preview ? <CommandFields label="Preview" value={value.preview} onChange={preview => onChange({ ...value, preview })} onRemove={() => { const { preview: _preview, ...rest } = value; onChange(rest); }}/> : <p className="field-note">Written results and retained artifacts work without a web preview.</p>}

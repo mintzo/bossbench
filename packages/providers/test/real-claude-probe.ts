@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ClaudeAdapter } from '../src/index.js';
 import { command } from '../src/process.js';
+import { RepositoryService } from '../../git/src/index.js';
 const root = await mkdtemp(join(tmpdir(), 'bossbench-claude-probe-')); const cwd = join(root, 'worker');
 const adapter = new ClaudeAdapter({ runTimeoutMs: 180_000 });
 const identity = ['-c', 'user.name=Bossbench Probe', '-c', 'user.email=probe@bossbench.local', '-c', 'commit.gpgsign=false'];
@@ -21,7 +22,7 @@ try {
   const reviewer = await adapter.run({ id: 'claude-reviewer-probe', role: 'reviewer', cwd, config: configuration, prompt: 'Read sample.txt and verify its exact content is verified followed by one newline. Return passed true only after inspecting it. Do not write any files.', outputSchema:{type:'object',additionalProperties:false,required:['passed','summary'],properties:{passed:{type:'boolean'},summary:{type:'string'}}} });
   assert.equal((reviewer.structured as {passed:boolean}).passed,true); assert.equal((await git(['rev-parse','HEAD'])).trim(),source); assert.equal((await git(['status','--porcelain'])).trim(),'');
   console.log(JSON.stringify({phase:'reviewer',verifiedReadOnly:true,usage:reviewer.usage}));
-  const candidate=join(root,'candidate'); await command('git',['clone','--no-hardlinks',cwd,candidate]); await git(['checkout','--detach',base],candidate);
+  const candidate=join(root,'candidate'); await new RepositoryService().createWorktree(cwd,candidate,base);
   const integrated=await adapter.run({id:'claude-integrator-probe',role:'integrator',cwd:candidate,config:configuration,context:{baseCommit:base,sourceCommit:source,operationId:'probe'},prompt:'Use your scoped Git tool to integrate the accepted source and commit the result. Verify sample.txt is exactly verified followed by a newline.',outputSchema:schema});
   assert.equal(await readFile(join(candidate,'sample.txt'),'utf8'),'verified\n'); assert.notEqual((await git(['rev-parse','HEAD'],candidate)).trim(),base); assert.equal((await git(['status','--porcelain'],candidate)).trim(),'');
   console.log(JSON.stringify({phase:'integrator',verifiedCommit:true,usage:integrated.usage}));

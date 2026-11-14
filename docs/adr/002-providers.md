@@ -1,5 +1,7 @@
 # ADR 002: Local provider integration
 
+The clone-based workspace details below describe the original implementation. [ADR 009](009-managed-worktrees.md) supersedes them with native Git worktrees and runtime-owned setup.
+
 Date: 2026-11-13. Status: M1 implementation; individual real-worker probe passed, complete runtime workflow verified separately.
 
 Bossbench owns task lifecycle and Git publication. Each run uses a separate provider session and the requested project/task settings; adapters do not modify global provider configuration or read credential files. Native provider subagents are not the ticket scheduler. Missing planning requirements return a structured question so the runtime can persist it and restart planning with the answer.

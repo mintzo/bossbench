@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, open, realpath, rm } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, open, realpath, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,24 @@ export class RepositoryError extends Error {
 }
 export interface RepositoryInspection { root: string; primaryBranch: string; head: string; dirty: boolean }
 export interface PublicationReceipt { commit: string; alreadyApplied: boolean }
+
+const managedWorktrees = new Map<string, { gitDirectory: string; commonDirectory: string }>();
+
+/** Only registered worktrees may grant a provider access outside its checkout. */
+export async function workspaceGitWriteRoots(workspace: string): Promise<string[]> {
+  const root = await realpath(workspace);
+  const registered = managedWorktrees.get(root);
+  if (!registered) {
+    if ((await lstat(path.join(root, '.git')).catch(() => undefined))?.isFile()) throw new RepositoryError('UNREGISTERED_WORKTREE', 'This worktree must be registered by the runtime before a worker can write to Git.');
+    return [workspace, path.join(workspace, '.git')];
+  }
+  const gitDirectory = await realpath(await git(root, ['rev-parse', '--absolute-git-dir']));
+  const commonDirectory = await realpath(path.resolve(root, await git(root, ['rev-parse', '--git-common-dir'])));
+  if (gitDirectory !== registered.gitDirectory || commonDirectory !== registered.commonDirectory) throw new RepositoryError('WORKTREE_CHANGED', 'The assigned worktree Git metadata changed.');
+  // Detached commits need this worktree's index/HEAD and the shared object store.
+  // Do not grant the shared refs, config, other worktree indexes, or main checkout.
+  return [workspace, path.join(workspace, '.git'), gitDirectory, path.join(commonDirectory, 'objects')];
+}
 
 /** All Git arguments are passed directly, without a shell. */
 export async function git(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}): Promise<string> {
@@ -79,46 +98,90 @@ export class RepositoryService {
     return { root, primaryBranch, head: await commit(root, `refs/heads/${primaryBranch}`), dirty: await this.changed(root) };
   }
 
-  async createWorkspace(repo: string, workspacePath: string, baseCommit: string): Promise<string> {
+  async createWorktree(repo: string, workspacePath: string, baseCommit: string): Promise<string> {
     oid(baseCommit);
     const source = await realpath(repo);
     const destination = path.resolve(workspacePath);
-    if (destination === source || destination.startsWith(source + path.sep)) throw new RepositoryError('UNSAFE_WORKSPACE', 'Worker clones must be outside the source checkout.');
+    if (destination === source || destination.startsWith(source + path.sep)) throw new RepositoryError('UNSAFE_WORKSPACE', 'Task worktrees must be outside the source checkout.');
     if (await exists(destination)) throw new RepositoryError('WORKSPACE_EXISTS', 'A worker workspace already exists at the requested location.');
     await mkdir(path.dirname(destination), { recursive: true });
-    // --no-local prevents hardlinks and alternates, including for a local source.
-    await git(source, ['clone', '--no-local', '--no-hardlinks', '--no-checkout', '--', source, destination]);
+    await git(source, ['worktree', 'add', '--detach', '--', destination, baseCommit]);
+    await this.registerWorktree(source, destination);
+    await this.copyIncludedFiles(source, destination);
+    return destination;
+  }
+
+  async registerWorktree(repo: string, workspace: string): Promise<void> {
+    const root = await realpath(workspace);
+    const commonDirectory = await realpath(path.resolve(repo, await git(repo, ['rev-parse', '--git-common-dir'])));
+    const actualCommon = await realpath(path.resolve(root, await git(root, ['rev-parse', '--git-common-dir'])));
+    const gitDirectory = await realpath(await git(root, ['rev-parse', '--absolute-git-dir']));
+    const registeredRoots = await Promise.all((await worktrees(repo)).map(item => realpath(item.root).catch(() => item.root)));
+    if (actualCommon !== commonDirectory || path.dirname(gitDirectory) !== path.join(commonDirectory, 'worktrees') || !registeredRoots.includes(root)) throw new RepositoryError('INVALID_WORKTREE', 'The workspace is not a linked worktree of this project.');
+    if ((await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])) !== 'HEAD') throw new RepositoryError('WORKTREE_BRANCH_CHANGED', 'The managed worktree is no longer detached. Its files and branch have been preserved.');
+    managedWorktrees.set(root, { gitDirectory, commonDirectory });
+  }
+
+  async reusableWorktree(repo: string, workspace: string, base: string, allowDirty = false): Promise<boolean> {
     try {
-      // Custom pinned refs are not necessarily copied by clone. Fetch the exact ID.
-      await git(destination, ['fetch', '--no-tags', 'origin', baseCommit]);
-      await git(destination, ['checkout', '-b', 'bossbench/work', baseCommit]);
-      await git(destination, ['remote', 'remove', 'origin']);
-      await rm(path.join(destination, '.git', 'FETCH_HEAD'), { force: true });
-      await git(destination, ['config', '--local', 'user.name', 'Bossbench Worker']);
-      await git(destination, ['config', '--local', 'user.email', 'worker@bossbench.local']);
-      await git(destination, ['config', '--local', 'commit.gpgSign', 'false']);
-      return destination;
-    } catch (error) {
-      // Preserve a failed clone for diagnosis; never silently reuse a partial one.
-      try { await git(destination, ['remote', 'remove', 'origin']); } catch { /* Already absent. */ }
-      throw error;
+      await this.registerWorktree(repo, workspace);
+      await assertNoOperation(workspace);
+      await git(workspace, ['merge-base', '--is-ancestor', oid(base), 'HEAD']);
+      return allowDirty || !await this.changed(workspace);
+    } catch { return false; }
+  }
+
+  async removeWorktree(repo: string, workspace: string): Promise<void> {
+    await this.registerWorktree(repo, workspace);
+    const root = await realpath(workspace);
+    await assertNoOperation(root);
+    await git(repo, ['worktree', 'remove', '--', root]);
+    managedWorktrees.delete(root);
+  }
+
+  private async copyIncludedFiles(source: string, destination: string): Promise<void> {
+    const include = path.join(source, '.worktreeinclude');
+    if (!(await lstat(include).catch(() => undefined))?.isFile()) return;
+    // Git itself interprets the ignore patterns. Intersect with the project's
+    // ignored files so ordinary untracked files never get copied implicitly.
+    const selected = await git(source, ['ls-files', '--others', '--ignored', `--exclude-from=${include}`, '-z']);
+    if (!selected) return;
+    let ignored: string;
+    try { ignored = await git(source, ['check-ignore', '--stdin', '-z'], { input: selected }); }
+    catch (error) { if ((error as { code?: number }).code === 1) return; throw error; }
+    for (const file of ignored.split('\0').filter(Boolean)) {
+      const parts = file.split('/');
+      if (parts.some(part => !part || part === '..' || part === '.git') || path.isAbsolute(file)) continue;
+      let safe = true;
+      for (let i = 1; i <= parts.length; i++) {
+        const entry = await lstat(path.join(source, ...parts.slice(0, i))).catch(() => undefined);
+        const target = await lstat(path.join(destination, ...parts.slice(0, i))).catch(() => undefined);
+        if (!entry || entry.isSymbolicLink() || target?.isSymbolicLink() || (i < parts.length && target && !target.isDirectory())) { safe = false; break; }
+      }
+      if (!safe || !(await lstat(path.join(source, file))).isFile()) continue;
+      const target = path.join(destination, file);
+      await mkdir(path.dirname(target), { recursive: true });
+      try { await copyFile(path.join(source, file), target, constants.COPYFILE_EXCL); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
   }
 
   async head(workspace: string): Promise<string> { return commit(workspace, 'HEAD'); }
   async changed(workspace: string): Promise<boolean> { return (await git(workspace, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).length > 0; }
 
-  async importCandidate(repo: string, workspace: string, candidateCommit: string, refName: string): Promise<string> {
+  async retainCommit(repo: string, candidateCommit: string, refName: string): Promise<string> {
     oid(candidateCommit);
-    if (!refName.startsWith('refs/bossbench/')) throw new RepositoryError('INVALID_REFERENCE', 'Imported results must use a Bossbench reference.');
+    if (!refName.startsWith('refs/bossbench/')) throw new RepositoryError('INVALID_REFERENCE', 'Retained results must use a Bossbench reference.');
     try { await git(repo, ['check-ref-format', refName]); } catch { throw new RepositoryError('INVALID_REFERENCE', 'The result reference is invalid.'); }
-    await commit(workspace, candidateCommit);
-    await git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', '--', await realpath(workspace), candidateCommit]);
+    // All task worktrees already share their objects with the project. Never
+    // fetch, clone, or alter a remote to retain a candidate.
+    await commit(repo, candidateCommit);
     let previous: string | undefined;
     try { previous = await commit(repo, refName); } catch { /* New pin. */ }
     if (previous === candidateCommit) return candidateCommit;
     if (previous) throw new RepositoryError('REFERENCE_CONFLICT', 'A retained result reference cannot be replaced by another commit.');
-    await git(repo, ['update-ref', refName, candidateCommit, '0'.repeat(candidateCommit.length)]);
+    try { await git(repo, ['update-ref', refName, candidateCommit, '0'.repeat(candidateCommit.length)]); }
+    catch (error) { if (await commit(repo, refName).catch(() => undefined) !== candidateCommit) throw error; }
     return candidateCommit;
   }
 

@@ -1,5 +1,7 @@
 # ADR 001: durable records and guarded Git publication
 
+The clone-based workspace details below describe the original implementation. [ADR 009](009-managed-worktrees.md) supersedes them with native Git worktrees and runtime-owned setup.
+
 Status: accepted for the first local milestone.
 
 The source repository stores structured project/task records and readable brief, plan, and result documents on an ordinary `bossbench/state` branch. A single RecordsStore serializes saves; commits use an isolated index and compare-and-swap of that branch. It never stages the user's checkout. Record revisions must increase on changed saves. Failed commits do not acknowledge durable milestones. A fresh RecordsStore reconstructs state directly from Git, without its disposable local indexes.
