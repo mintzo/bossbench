@@ -61,6 +61,18 @@ npm run smoke:activity-ui
 
 Tests use temporary repositories and fake provider processes; the standard test suite does not call a model. SQLite may print an experimental-API warning under some supported Node versions.
 
+For faster feedback while developing:
+
+```sh
+npm run test:quick         # Type checking followed by unit tests; suitable for a fast Bossbench check
+npm run test:unit          # UI, domain, security, and other in-memory tests
+npm run test:watch         # Watch the unit tests affected by edits
+npm run test:changed       # Tests affected by uncommitted changes (may include integration tests)
+npm test -- packages/runtime/src/chat.test.ts  # One test file
+```
+
+`npm test` still runs every test. `npm run test:integration` runs just the Git, subprocess, persistence, and workflow tests. The full suite keeps two workers: higher concurrency can cause contention and timeout failures in the Git/process fixtures. Run the full suite before merging changes; affected-test selection cannot detect every fixture or subprocess dependency.
+
 `smoke:boss-chat-ui` checks ordinary conversation without tasks, saved context after restart, linked backlog creation, and the separate Add task form in Electron. `smoke:boss-chat-real` checks those conversation semantics with installed Codex and sends an explicit report request through the normal worker/reviewer workflow. Set `BOSSBENCH_CHAT_PROVIDER=claude` for the native Claude discussion/backlog probe. Real-provider smoke commands consume account usage. See [the project-conversation decision](docs/adr/008-project-conversation.md).
 
 `smoke:activity-ui` uses the deterministic sample to check collapsed activity, keyboard access, live setup/check commands, and completion. It runs with an isolated desktop profile and makes no model requests.
