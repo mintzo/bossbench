@@ -28,6 +28,7 @@
     "smoke:m5-ui": "node --import tsx scripts/m5-ui-smoke.ts",
     "smoke:boss-chat-ui": "node --import tsx scripts/boss-chat-ui-smoke.ts",
     "smoke:activity-ui": "node --import tsx scripts/activity-ui-smoke.ts",
+    "smoke:header-ui": "node --import tsx scripts/header-ui-smoke.ts",
     "smoke:boss-chat-real": "node --import tsx packages/providers/test/real-boss-chat-runtime.ts"
   },
   "dependencies": {
