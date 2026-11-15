@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 const port = Number(process.env.PORT);
+if (process.argv.includes('--expected-port') && Number(process.argv[process.argv.indexOf('--expected-port')+1]) !== port) throw new Error('Preview port argument was not substituted.');
 if (process.argv.includes('--fail')) { console.error('Intentional startup failure'); process.exit(12); }
 if (process.argv.includes('--ignore-term')) process.on('SIGTERM', () => {});
 let descendant;

@@ -18,13 +18,14 @@ import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from '.
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
 import { ActivityLog } from './activity.js';
 import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
+import { USER_GUIDANCE_PROMPT, userGuidance } from './guidance.js';
 import { REASSESSMENT_SCHEMA, REASSESSMENT_PROMPT, parseReassessment, reassessmentDecision } from './reassessment.js';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
 const configSchema = z.object({ provider: z.enum(['fake', 'codex', 'claude']), model: z.string().min(1).optional(), effort: z.string().min(1).optional() }).strict();
 const commandSpec = z.object({ command: z.string().min(1), args: z.array(z.string()) }).strict();
-const recipeSchema = z.object({ commandTimeoutMs: z.number().int().min(60_000).max(MAX_COMMAND_TIMEOUT_MS).optional(), dependencySetup: z.enum(['auto', 'manual']).optional(), prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), preview: commandSpec.optional(), capture: z.array(commandSpec).optional(), artifacts: z.array(z.string().min(1)).optional(), inspection: z.string().optional() }).strict();
+const recipeSchema = z.object({ commandTimeoutMs: z.number().int().min(60_000).max(MAX_COMMAND_TIMEOUT_MS).optional(), dependencySetup: z.enum(['auto', 'manual']).optional(), prepare: z.array(commandSpec).optional(), check: z.array(commandSpec), browserCheck: z.array(commandSpec).optional(), preview: commandSpec.optional(), capture: z.array(commandSpec).optional(), artifacts: z.array(z.string().min(1)).optional(), inspection: z.string().optional() }).strict().refine(recipe => !recipe.browserCheck?.length || !!recipe.preview, 'Browser checks require a web preview command.');
 const common = { commandId: z.string().min(1).max(200) };
 const taskCommand = { ...common, projectId: z.string(), taskId: z.string() };
 const schedulingList = z.array(z.string().trim().min(1).max(200)).max(100).refine(items => new Set(items).size === items.length, 'Entries must be unique.');
@@ -405,7 +406,7 @@ export class BossbenchRuntime {
             const guidance=intervention.recovery?.guidance;
             const instructions=[guidance?.repairInstructions ?? task.automaticRepair?.reassessment?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
             task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
-            if(command.instructions && guidance) task.answers.push({question:guidance.userRequest || guidance.issue,answer:command.instructions});
+            if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
           } else if(command.action==='extend-timeout') {
@@ -908,7 +909,10 @@ export class BossbenchRuntime {
     await this.mutate(ctx, async () => { this.checkActive(task, request.signal!); task.runs.push(run); task.execution = 'running'; this.history(task, `${request.role === 'boss' ? 'Boss' : request.role} started.`); await this.persist(ctx, `Start ${request.role} run`); });
     const lease = this.lease(ctx, taskId);
     let usageSaveQueued=false;
-    const response = await adapter.run({ ...request, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, sampleProject: ctx.sample }, onEvent:event=>{request.onEvent?.(event);if(event.type==='usage' && event.usage) {run.usage=structuredClone(event.usage);this.emit();if(!usageSaveQueued && !this.closed) {usageSaveQueued=true;void this.mutate(ctx,async()=>{try {if(ctx.record.tasks.some(item=>item.id===taskId)) await this.persist(ctx,'Record cumulative run usage');}finally{usageSaveQueued=false;}}).catch(error=>console.error(`Usage persistence needs recovery: ${String(error)}`));}}} });
+    const guidance = userGuidance(ctx.record,task);
+    const browserChecks = ctx.record.recipe.browserCheck ?? [];
+    const prompt = `${request.prompt}\n\n${USER_GUIDANCE_PROMPT}\nUser guidance: ${JSON.stringify(guidance)}\nConfigured browser checks: ${JSON.stringify(browserChecks)}. Bossbench runs these with the configured preview before independent review. Do not launch them inside the agent sandbox or request broader permissions. If an unconfigured browser test cannot launch, report that environment limitation; do not repeat the same denied launch. Ask for a configured Browser checks command or the user's verification decision instead of asking for unavailable sandbox permissions.`;
+    const response = await adapter.run({ ...request, prompt, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, userGuidance: guidance, projectChecks: ctx.record.recipe.check, browserChecks, sampleProject: ctx.sample }, onEvent:event=>{request.onEvent?.(event);if(event.type==='usage' && event.usage) {run.usage=structuredClone(event.usage);this.emit();if(!usageSaveQueued && !this.closed) {usageSaveQueued=true;void this.mutate(ctx,async()=>{try {if(ctx.record.tasks.some(item=>item.id===taskId)) await this.persist(ctx,'Record cumulative run usage');}finally{usageSaveQueued=false;}}).catch(error=>console.error(`Usage persistence needs recovery: ${String(error)}`));}}} });
     this.checkActive(task, request.signal!);
     await this.mutate(ctx, async () => { this.checkActive(task, request.signal!); run.status = 'complete'; run.finishedAt = now(); run.usage = response.usage?.status !== 'unavailable' && response.usage ? response.usage : run.usage ?? response.usage ?? { status: 'unavailable' }; run.sessionId = response.sessionId; if(response.actualConfiguration) run.actualConfiguration = structuredClone(response.actualConfiguration); run.providerVersion = response.providerVersion ?? run.providerVersion; run.summary = response.text.slice(0, 12000); await this.persist(ctx, `Finish ${request.role} run`); });
     return response;
@@ -1095,7 +1099,7 @@ export class BossbenchRuntime {
     if (task.childTaskIds?.length) {
       if (!task.feedback && !repair) { await this.prepareResult(ctx,task,managed,primaryBase,primaryBase,{summary:`${task.childTaskIds.length} delegated tickets are ready together.`,writtenResult:task.childTaskIds.map(childId=>{const child=this.task(ctx,childId);return `${child.title}: ${child.result!.writtenResult}`;}).join('\n\n')},included,'combined',signal); return; }
     }
-    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback, repair, commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}Implement this ticket in your assigned detached Git worktree. Continue any existing task changes and keep changes within its scope; preserve unrelated files. Run the configured project checks and fix failures before returning. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback, repair, commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}Implement this ticket in your assigned detached Git worktree. Continue any existing task changes and keep changes within its scope; preserve unrelated files. Bossbench runs the configured project checks after you return; do not duplicate them unless diagnosing a reported failure. Fix reported failures before returning. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output = z.object({ summary: z.string().min(1), writtenResult: z.string().min(1) }).parse(structuredOutput(result));
     await this.prepareResult(ctx,task,managed,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
   }
@@ -1106,7 +1110,7 @@ export class BossbenchRuntime {
   }
   private async savedChecks(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,scope:unknown,signal:AbortSignal):Promise<NonNullable<ManagedWorkspace['record']['verification']>> {
     const { commandTimeoutMs: _timeout, ...recipe } = ctx.record.recipe;
-    const key = fingerprint({scope,recipe,configuration:this.configuration(ctx,task),node:process.version,platform:process.platform,arch:process.arch});
+    const key = fingerprint({scope,recipe,userGuidance:userGuidance(ctx.record,task),configuration:this.configuration(ctx,task),node:process.version,platform:process.platform,arch:process.arch});
     if (managed.record.verification?.key !== key) {
       managed.record.verification = {key,checks:[]}; await managed.save();
     }
@@ -1115,6 +1119,29 @@ export class BossbenchRuntime {
       if (saved.checks[index]?.status === 'passed') continue;
       saved.checks[index] = await this.runCommand(command,managed.path,signal,this.lease(ctx,task.id),this.commandTimeout(ctx,task));
       this.checkActive(task,signal); await managed.save();
+    }
+    const browserChecks = recipe.browserCheck ?? [];
+    const offset = recipe.check.length;
+    if (saved.checks.slice(0,offset).some(check => check.status !== 'passed') || !browserChecks.some((_command,index) => saved.checks[offset+index]?.status !== 'passed')) return saved;
+    if (!recipe.preview) throw new Error('Browser checks require a configured web preview command.');
+    const lease = this.lease(ctx,task.id);
+    const previewKey = `${this.key(ctx.record.id,task.id)}/browser-checks/${lease.id}`;
+    const finish = this.observeCommand(lease,'Starting browser-check preview',recipe.preview);
+    try {
+      const preview = await this.processes.startPreview({key:previewKey,command:recipe.preview,cwd:managed.path,lease,signal}).catch(async error => {
+        finish?.(signal.aborted ? 'interrupted' : 'failed');
+        if (signal.aborted) throw error;
+        const check = {command:'Browser-check preview',status:'failed' as const,output:String(error)};
+        throw new CheckFailure(`Browser-check preview failed. ${check.output}`,[check],await repositoryCommand(managed.path,['rev-parse','HEAD^{tree}']));
+      });
+      finish?.('complete');
+      for (const [index,command] of browserChecks.entries()) {
+        if (saved.checks[offset+index]?.status === 'passed') continue;
+        saved.checks[offset+index] = await this.runCommand(command,managed.path,signal,lease,this.commandTimeout(ctx,task),{BOSSBENCH_PREVIEW_URL:preview.url});
+        this.checkActive(task,signal); await managed.save();
+      }
+    } finally {
+      await this.processes.stopPreview(previewKey);
     }
     return saved;
   }
@@ -1260,9 +1287,9 @@ export class BossbenchRuntime {
     if (!await this.git.isApplied(ctx.path, ctx.record.primaryBranch, candidateCommit)) throw new Error('The expected commit was not found on the primary branch.');
     await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
-  private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS): Promise<CheckResult> {
+  private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS, env?:NodeJS.ProcessEnv): Promise<CheckResult> {
     const finish = this.observeCommand(lease, 'Running project command', command);
-    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs }); finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
+    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
     catch (error) { finish?.(signal.aborted ? 'interrupted' : 'failed'); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
   }
   private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {

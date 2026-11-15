@@ -11,6 +11,14 @@ function findInput(node:React.ReactNode):React.ReactElement<{onChange:(event:{ta
   return findInput(node.props.children);
 }
 describe('project command timeout setting',()=>{
+  it('requires a preview for browser checks and displays the local execution setting',()=>{
+    const browserCheck=[{command:'node',args:['browser-smoke.cjs']}];
+    expect(validRecipe({check:[],browserCheck})).toBe(false);
+    const value={check:[],browserCheck,preview:{command:'npm',args:['run','preview','--','--port','{port}']}};
+    expect(validRecipe(value)).toBe(true);
+    const html=renderToStaticMarkup(RecipeEditor({value,onChange:vi.fn()}));
+    expect(html).toContain('Browser checks');expect(html).toContain('BOSSBENCH_PREVIEW_URL');
+  });
   it('shows the default and saves minutes as a duration without losing configured commands',()=>{
     const value:ProjectRecipe={check:[{command:'npm',args:['test']}],dependencySetup:'manual'};
     const onChange=vi.fn();const tree=RecipeEditor({value,onChange});

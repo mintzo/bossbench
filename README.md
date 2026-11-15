@@ -128,6 +128,30 @@ Failed reviews explicitly distinguish agent-fixable defects from missing human i
 
 **Continue with agent** sends your reply and makes one repair attempt using the existing plan and files, then runs fresh verification. **Allow more time** increases that task's command budget (up to two hours) and resumes the saved check. You can also edit project settings or correct the issue yourself, then choose **Recheck after my fix**. An unsuccessful repair returns to the prompt instead of looping. Repairs never bypass required checks or grant permissions; if an integration repair changes an accepted result, it requires fresh review and acceptance before publication.
 
+Your explicit recovery guidance reaches the worker and reviewer, survives restart, and accompanies combined results and integration. For example, “I will check browser behavior manually in review; do not run that browser smoke” revises the agent-generated verification plan. The result can proceed to review with that verification honestly marked pending. It does not claim the test passed or accept the result for you. Commands explicitly configured under **Verify** and **Browser checks** still run; change those in project settings when needed.
+
+### Browser checks
+
+Agent shell commands can encounter macOS sandbox restrictions before Chrome opens a page (for example, Crashpad `bootstrap_check_in` permission errors). Giving a browser a writable profile alone does not remove those restrictions. Configure **Browser checks** and a **Web preview** in **How this project runs** to run browser verification through Bossbench's local command runner. As with setup and Verify commands, these are trusted project commands running on the host; the agent's sandbox permissions stay unchanged. No commands are inferred from task text or permission requests.
+
+Bossbench starts the configured preview in the prepared worktree, verifies its owned loopback listener, passes `BOSSBENCH_PREVIEW_URL` to browser checks, records their output before independent review, and stops the preview afterward, including on failure or cancellation. Browser checks use the same timeout, repair, restart, and integration verification rules as other configured checks. Failed ordinary checks prevent browser checks from starting. The browser executable must already be installed.
+
+For a Vite client, configure this preview command (each argument is a separate entry in the editor):
+
+```json
+{"command":"npm","args":["--prefix","client","run","preview","--","--host","127.0.0.1","--port","{port}","--strictPort"]}
+```
+
+`{port}` is replaced with the allocated preview port without invoking a shell. Configure a browser check such as `node scripts/tests/browser-smoke.cjs`. The script should read `process.env.BOSSBENCH_PREVIEW_URL`, use a fresh profile under `process.env.BOSSBENCH_RUN_BROWSER_DIR`, close the browser in `finally`, and exit nonzero on failed assertions. Existing scripts with a different URL variable can map it to `BOSSBENCH_PREVIEW_URL` before starting. Use synthetic fixtures and retain any desired output via **Retained result files**. Capture commands still run after independent review; use Browser checks for evidence that the reviewer needs to see.
+
+For an existing `ux-account-gallery-smoke.cjs` that reads `UX_PREVIEW_URL`, this browser-check command connects it to the allocated preview without changing the script:
+
+```json
+{"command":"node","args":["-e","process.env.UX_PREVIEW_URL=process.env.BOSSBENCH_PREVIEW_URL;require('./scripts/tests/ux-account-gallery-smoke.cjs')"]}
+```
+
+For an opt-in check of the browser execution path, `node --import tsx scripts/browser-runtime-smoke.ts` launches Playwright Chromium against a disposable local fixture, checks navigation and interaction, then verifies preview cleanup. Set `BOSSBENCH_SMOKE_BROWSER_EXECUTABLE` to an installed Chrome executable if Playwright's bundled browser is unavailable. This uses no model and does not operate on connected projects.
+
 An optional `.worktreeinclude` file in your repository root uses Git ignore patterns to select ignored local setup files to copy into new worktrees. Only matching ignored files are copied; symlinks are skipped and existing files are never overwritten. For example:
 
 ```gitignore
