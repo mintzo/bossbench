@@ -25,7 +25,8 @@ export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
 export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
-export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number }
+export interface RecoveryGuidance { issue: string; userRequest: string }
+export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance }
 export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
 export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[] }

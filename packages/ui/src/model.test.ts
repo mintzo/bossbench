@@ -4,6 +4,29 @@ import { canComplete, canEditTaskScheduling, canMoveToBacklog, columnFor, latest
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
+  it('separates tasks needing a decision or recovery from active work and ready results', () => {
+    for (const execution of ['blocked', 'failed', 'interrupted'] as const) {
+      expect(columnFor({...ready, stage:'validation', execution})).toBe('attention');
+      expect(columnFor({...ready, execution})).toBe('attention');
+    }
+    for (const kind of ['question', 'permission', 'recovery'] as const) {
+      const task = {...ready, stage:'execution', execution:'waiting', intervention:{kind}} as Task;
+      expect(columnFor(task)).toBe('attention');
+    }
+    expect(columnFor({...ready, stage:'applying', integration:'failed'})).toBe('attention');
+    expect(columnFor({...ready, stage:'execution', execution:'running'})).toBe('progress');
+    expect(columnFor({...ready, stage:'ready', execution:'queued'})).toBe('progress');
+    expect(columnFor(ready)).toBe('results');
+    expect(columnFor({...ready, stage:'complete'})).toBe('complete');
+    expect(columnFor({...ready, stage:'backlog'})).toBe('backlog');
+  });
+  it('makes a blocked delegated ticket visible through its parent and clears it after recovery', () => {
+    const parent = {...ready, id:'parent', stage:'execution', execution:'waiting', childTaskIds:['child']} as Task;
+    const child = {...ready, id:'child', parentTaskId:'parent', stage:'validation', execution:'blocked'} as Task;
+    expect(columnFor(parent, [parent, child])).toBe('attention');
+    expect(columnFor(parent, [parent, {...child, execution:'running'}])).toBe('progress');
+    expect(columnFor({...parent, childTaskIds:[]}, [child])).toBe('progress');
+  });
   it('offers backlog only for unfinished execution, never accepted integrations or finished results', () => {
     for (const stage of ['planning', 'ready', 'execution', 'validation'] as const) {
       expect(canMoveToBacklog({ ...ready, stage })).toBe(true);

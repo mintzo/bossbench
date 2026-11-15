@@ -9,11 +9,13 @@ export const stageNames: Record<Stage, string> = {
 export const columns = [
   { id: 'backlog', label: 'Backlog', description: 'Ideas for when you’re ready', dot: 'slate' },
   { id: 'progress', label: 'In progress', description: 'Your team is on it', dot: 'blue' },
+  { id: 'attention', label: 'Needs attention', description: 'See what is needed from you', dot: 'amber' },
   { id: 'results', label: 'Ready for review', description: 'Inspect or complete directly', dot: 'amber' },
   { id: 'complete', label: 'Complete', description: 'Applied and verified', dot: 'green' },
 ] as const;
 export type ColumnId = typeof columns[number]['id'];
-export function columnFor(task: Task): ColumnId {
+export function columnFor(task: Task, tasks: readonly Task[] = []): ColumnId {
+  if (needsAttention(task) || tasks.some(child => task.childTaskIds?.includes(child.id) && needsAttention(child))) return 'attention';
   if (task.stage === 'complete') return 'complete';
   if (task.stage === 'backlog' || task.stage === 'cancelled') return 'backlog';
   if (task.stage === 'results') return 'results';
@@ -25,8 +27,9 @@ export function canComplete(task: Task): boolean {
 }
 export function needsAnswer(task: Task): boolean { return task.intervention?.kind === 'question' || task.intervention?.kind === 'permission'; }
 export function needsRecovery(task: Task): boolean {
-  return ['failed', 'interrupted', 'blocked'].includes(task.execution) || task.integration === 'failed';
+  return task.intervention?.kind === 'recovery' || ['failed', 'interrupted', 'blocked'].includes(task.execution) || task.integration === 'failed';
 }
+export function needsAttention(task: Task): boolean { return needsAnswer(task) || needsRecovery(task); }
 export function isWaiting(task: Task): boolean {
   return task.execution === 'queued' || task.execution === 'waiting';
 }

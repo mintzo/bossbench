@@ -1,4 +1,4 @@
-import type { CheckResult, Task, TaskRecovery } from '../../contracts/src/index.js';
+import type { CheckResult, RecoveryGuidance, Task, TaskRecovery } from '../../contracts/src/index.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 
 export const PROJECT_COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
@@ -8,7 +8,7 @@ export class CheckFailure extends Error {
   constructor(message:string,readonly checks:CheckResult[],readonly sourceTree?:string) { super(message); }
 }
 export class ReviewFailure extends Error {
-  constructor(message:string,readonly sourceTree:string,readonly writtenResult?:string) { super(message); }
+  constructor(message:string,readonly sourceTree:string,readonly writtenResult?:string,readonly guidance?:RecoveryGuidance) { super(message); }
 }
 export const failureDetails = (details:string):string => details.length>32000?`${details.slice(0,1000)}\n… log truncated …\n${details.slice(-30000)}`:details;
 
@@ -19,6 +19,11 @@ export function repairPrompt(repair?:Task['repair']):string {
 
 /** Describe a recovery without granting permissions, changing checks, or starting work. */
 export function recoveryFor(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {
+  const recovery = classifyRecovery(task,details,error,recordedTimeout);
+  return error instanceof ReviewFailure && error.guidance ? {...recovery,guidance:error.guidance} : recovery;
+}
+
+function classifyRecovery(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {
   // Test output may itself mention permissions or sandbox tests. Only a control
   // failure from the runtime can restrict the offered recovery actions.
   const control = /^(Required checks failed|Integration checks failed|Evidence capture failed)/i.test(details) ? '' : details.split('\n')[0]!;
@@ -33,7 +38,7 @@ export function recoveryFor(task:Task,details:string,error?:unknown,recordedTime
   }
   if (/Project preparation failed/i.test(details)) return {kind:'setup',summary:'Project setup failed. Ask the agent to fix the setup, or update the project settings before continuing.',details,actions:['repair','resume']};
   if (/Required checks failed|Integration checks failed|Evidence capture failed/i.test(details)) return {kind:'checks',summary:'A required check failed. Ask the agent to fix the cause, or make the correction yourself and continue.',details,actions:['repair','resume']};
-  if (/Review needs changes|Integrated result needs changes/i.test(details)) return {kind:'review',summary:'Review found an issue. Ask the agent to address the findings and prepare fresh checks.',details,actions:['repair','resume']};
+  if (/Review needs changes|Integrated result needs changes/i.test(details)) return {kind:'review',summary:'The automated review found an issue that needs to be resolved before your result is ready.',details,actions:['repair','resume']};
   if (task.stage==='execution' || task.stage==='validation' || task.stage==='applying') return {kind:'agent',summary:'Work stopped before this stage finished. Ask the agent to investigate, or resolve the issue yourself and continue.',details,actions:['repair','resume']};
   return {kind:'blocked',summary:'Resolve the issue below, then continue from the saved work. You can adjust project settings before continuing.',details,actions:['resume']};
 }

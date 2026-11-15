@@ -8,10 +8,11 @@ import { git } from '../../git/src/index.js';
 import { CommandTimeoutError, ProcessResources } from '../../processes/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
 import { BossbenchRuntime } from './index.js';
-import { CheckFailure, recoveryFor } from './recovery.js';
+import { CheckFailure, ReviewFailure, recoveryFor } from './recovery.js';
 
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 const identity=['-c','user.name=Recovery fixture','-c','user.email=fix@example.test','-c','commit.gpgSign=false'];
+const reviewGuidance={issue:'The required repair fixture is missing.',userRequest:'Choose Continue with agent to create the missing fixture, or explain where it should come from.'};
 class RepairProvider extends FakeAdapter {
   requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;progress=false;onRepair?: (request:AgentRunRequest)=>Promise<void>;
   override async run(request:AgentRunRequest) {
@@ -29,7 +30,7 @@ class RepairProvider extends FakeAdapter {
       if(request.role==='integrator')return {text:'Repaired candidate',structured:{status:'integrated',commit:await git(request.cwd,['rev-parse','HEAD']),summary:'Repaired candidate',writtenResult:null,question:null}};
       if(!this.fix)return {text:'Repair was inconclusive',structured:{summary:'Repair was inconclusive',writtenResult:'The existing implementation is preserved; required verification must still pass.'}};
     }
-    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:'The expected repair is missing.'}};
+    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:'The expected repair is missing.',guidance:reviewGuidance}};
     return super.run(request);
   }
 }
@@ -155,6 +156,23 @@ describe('actionable task recovery',()=>{
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
   },60000);
 
+  it('retains the reviewer request across restart and passes the owner’s reply to the repair worker',async()=>{
+    provider.reviewFinding=true;provider.fix=false;
+    let task=await create();expect(task.execution).toBe('blocked');
+    expect(task.intervention!.recovery!.guidance).toEqual(reviewGuidance);
+    const reviewers=count('reviewer');
+    await restart();task=await current(task.id);
+    expect(task.intervention!.recovery!.guidance).toEqual(reviewGuidance);
+    expect(count('reviewer')).toBe(reviewers);
+    provider.fix=true;task=await resolve(task,'repair','Create fixed.txt using the existing fixture format.');
+    expect(task.stage,task.intervention?.prompt).toBe('results');
+    expect(task.answers).toContainEqual({question:reviewGuidance.userRequest,answer:'Create fixed.txt using the existing fixture format.'});
+    const worker=provider.requests.findLast(request=>request.role==='worker')!;
+    expect(worker.context!.repair).toMatchObject({instructions:'Create fixed.txt using the existing fixture format.'});
+    expect(worker.context!.answers).toEqual(task.answers);
+    expect(count('reviewer')).toBe(reviewers+1);
+  },60000);
+
   it.each([true,false])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: %s)',async(automatic)=>{
     provider.fix=automatic;const gate=join(root,'integration-only');
     const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
@@ -172,6 +190,11 @@ describe('actionable task recovery',()=>{
 
 describe('recovery choices',()=>{
   const task={stage:'validation'} as Task;
+  it('retains review guidance without letting it grant recovery actions',()=>{
+    const message='Integrated result needs changes: Sandbox permission is missing.';
+    const recovery=recoveryFor(task,message,new ReviewFailure(message,'tree',undefined,reviewGuidance));
+    expect(recovery.guidance).toEqual(reviewGuidance);expect(recovery.actions).toEqual(['resume']);
+  });
   it('bounds timeout increases and does not treat test output as a permissions failure',()=>{
     expect(recoveryFor(task,'Required checks failed. Command timed out after 1800s: npm test\npermission sandbox tests').nextTimeoutMs).toBe(3600_000);
     expect(recoveryFor(task,'Command timed out after 7200s: npm test').actions).not.toContain('extend-timeout');
