@@ -57,6 +57,7 @@ npm run smoke:m3-ui
 npm run smoke:m5-ui
 npm run smoke:boss-chat-ui
 npm run smoke:activity-ui
+npm run smoke:task-interactions-ui
 npm run smoke:project-order-ui
 ```
 
@@ -77,6 +78,8 @@ npm test -- packages/runtime/src/chat.test.ts  # One test file
 `smoke:boss-chat-ui` checks ordinary conversation without tasks, saved context after restart, linked backlog creation, and the separate Add task form in Electron. `smoke:boss-chat-real` checks those conversation semantics with installed Codex and sends an explicit report request through the normal worker/reviewer workflow. Set `BOSSBENCH_CHAT_PROVIDER=claude` for the native Claude discussion/backlog probe. Real-provider smoke commands consume account usage. See [the project-conversation decision](docs/adr/008-project-conversation.md).
 
 `smoke:activity-ui` uses the deterministic sample to check collapsed activity, keyboard access, live setup/check commands, and completion. It runs with an isolated desktop profile and makes no model requests.
+
+`smoke:task-interactions-ui` checks whole-card opening, drawer dismissal, action-button isolation, menu dismissal, keyboard access, and drag/drop completion in an isolated desktop profile. Set `BOSSBENCH_VERIFY_NATIVE_CLOSE=1` to also pause for a native mouse click on the task drawer’s X; this checks macOS hit testing over the window drag region, which DOM clicks alone cannot verify.
 
 ## Implemented behavior
 

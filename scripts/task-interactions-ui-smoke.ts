@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { _electron, expect, type ElectronApplication } from '@playwright/test';
+import type { AppCommand } from '../packages/contracts/src/index';
+
+// Disposable desktop profile and sample provider; no model calls or user project changes.
+const directory = await mkdtemp('/private/tmp/bossbench-task-interactions-ui-');
+const evidence = resolve('.bossbench-local/task-interactions-ui');
+await mkdir(evidence, { recursive: true });
+const profile = join(directory, 'electron');
+await mkdir(profile);
+const entry = join(directory, 'launch.cjs');
+await writeFile(entry, `const { app } = require('electron');\napp.setPath('userData', ${JSON.stringify(profile)});\nrequire(${JSON.stringify(resolve('dist/desktop/main.cjs'))});\n`);
+
+let app: ElectronApplication | undefined;
+try {
+  app = await _electron.launch({ args: [entry], env: { ...process.env, BOSSBENCH_DATA_DIR: join(directory, 'runtime') }, timeout: 60_000 });
+  const page = await app.firstWindow();
+  const desktopWindow = await app.browserWindow(page);
+  const send = (command: AppCommand) => page.evaluate(command => window.bossbench!.command(command), command);
+  const snapshot = () => page.evaluate(() => window.bossbench!.snapshot());
+  const drawer = page.getByRole('dialog', { name: 'Task details', exact: true });
+  const noDialog = () => expect(page.getByRole('dialog')).toHaveCount(0);
+  const closeDrawer = async () => {
+    await expect(drawer).toBeVisible();
+    // The native titlebar can swallow clicks even when DOM hit testing succeeds.
+    await expect(page.locator('.drawer-overlay')).toHaveCSS('app-region', 'no-drag');
+    await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+    await noDialog();
+  };
+  await expect(page.getByRole('button', { name: 'Try the sample', exact: true })).toBeVisible({ timeout: 60_000 });
+  const project = (await send({ type: 'createSample', commandId: randomUUID(), provider: 'fake' })).projects[0];
+  const first = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Prepare a nonvisual written report.', start: false })).projects[0].tasks[0];
+  const second = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Keep this cancelled idea for later.', start: false })).projects[0].tasks.find(task => task.id !== first.id)!;
+  await send({ type: 'cancelTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
+  const card = page.locator(`[data-task-id="${first.id}"]`);
+  const other = page.locator(`[data-task-id="${second.id}"]`);
+
+  for (const [width, height] of [[1440, 940], [1040, 700]]) {
+    await desktopWindow.evaluate((win, size) => win.setSize(size.width, size.height), { width, height });
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+    for (const selector of ['.card-summary', '.task-stage', '.card-time', '.agent-avatar svg', '.card-title']) {
+      await card.locator(selector).click();
+      await expect(drawer.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
+      await closeDrawer();
+    }
+    await card.click({ position: { x: 5, y: 5 } });
+    await closeDrawer();
+    await expect(page.locator('.topbar')).toHaveCSS('app-region', 'drag');
+  }
+  await card.locator('.card-title').focus();
+  await page.keyboard.press('Enter');
+  await closeDrawer();
+  await expect(card.locator('.card-title')).toBeFocused();
+  await card.locator('.card-summary').click();
+  await page.keyboard.press('Escape');
+  await noDialog();
+  await card.locator('.card-summary').click();
+  await page.locator('.drawer-overlay').click({ position: { x: 300, y: 200 } });
+  await noDialog();
+
+  // Clicking a nested icon must only start work, without opening the card.
+  await card.getByRole('button', { name: 'Start task', exact: true }).locator('svg').first().click();
+  await noDialog();
+  await expect(card.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
+  await card.locator('.activity-toggle span').click();
+  await expect(card.locator('.activity-content')).toBeVisible();
+  await noDialog();
+  await card.getByRole('button', { name: 'Hide activity', exact: true }).focus();
+  await page.keyboard.press('Space');
+  await expect(card.locator('.activity-content')).toHaveCount(0);
+  await noDialog();
+
+  const menu = card.locator('.card-menu');
+  const trigger = menu.locator('summary');
+  const menuClosed = () => expect(menu).not.toHaveAttribute('open');
+  await trigger.click();
+  await expect(menu).toHaveAttribute('open');
+  await noDialog();
+  await page.locator('.board-toolbar').click();
+  await menuClosed();
+  await trigger.click();
+  await card.click({ position: { x: 5, y: 5 } });
+  await menuClosed();
+  await closeDrawer();
+  await trigger.click();
+  await page.keyboard.press('Escape');
+  await menuClosed();
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveAttribute('open');
+  await page.keyboard.press('Shift+Tab');
+  await menuClosed();
+  await trigger.click();
+  await other.locator('.card-menu > summary').click();
+  await menuClosed();
+  await expect(other.locator('.card-menu')).toHaveAttribute('open');
+  await trigger.click();
+  await expect(other.locator('.card-menu')).not.toHaveAttribute('open');
+  await menu.locator('div').click({ position: { x: 2, y: 2 } });
+  await expect(menu).toHaveAttribute('open');
+  await noDialog();
+  await menu.getByRole('button', { name: 'Approve only', exact: true }).click();
+  await menuClosed();
+  await noDialog();
+  await expect.poll(async () => (await snapshot()).projects[0].tasks.find(task => task.id === first.id)?.decision).toBe('approved');
+  await trigger.click();
+  await menu.getByRole('button', { name: 'Request changes', exact: true }).click();
+  await menuClosed();
+  await expect(drawer).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+  await noDialog();
+
+  // A real drag/drop completes the result without triggering the card's click action.
+  await desktopWindow.evaluate(win => win.setSize(1440, 940));
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1440);
+  const destination = page.locator('[data-column="complete"]');
+  const sourceBox = await card.boundingBox(), targetBox = await destination.boundingBox();
+  assert(sourceBox && targetBox);
+  await page.mouse.move(sourceBox.x + 10, sourceBox.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(sourceBox.x + 30, sourceBox.y + 15, { steps: 5 });
+  await expect(destination).toHaveClass(/drop-target/);
+  await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + 100, { steps: 12 });
+  await page.mouse.up();
+  await noDialog();
+  await expect(page.locator(`[data-column="complete"] [data-task-id="${first.id}"]`)).toBeVisible({ timeout: 60_000 });
+  await noDialog();
+  await page.screenshot({ path: join(evidence, 'board.png') });
+
+  // DOM input bypasses macOS hit testing. Opt in to also click the X with native input.
+  const nativeClose = process.env.BOSSBENCH_VERIFY_NATIVE_CLOSE === '1';
+  if (nativeClose) {
+    await card.locator('.card-summary').click();
+    await desktopWindow.evaluate(win => { win.setTitle('Bossbench — Task interaction smoke test'); win.show(); win.focus(); });
+    await expect(drawer).toBeVisible();
+    console.log(JSON.stringify({ status: 'awaiting-native-close', directory }));
+    await expect(drawer).toHaveCount(0, { timeout: 120_000 });
+  }
+  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Start and activity buttons without opening details', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details'] };
+  await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report, null, 2));
+} catch (error) {
+  await app?.windows()[0]?.screenshot({ path: join(evidence, 'failure.png') }).catch(() => undefined);
+  throw error;
+} finally { await app?.close(); }
