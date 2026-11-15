@@ -60,6 +60,11 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     return;
   }
   if (!text(v.projectId, 200)) throw new Error('Missing project.');
+  if (v.type === 'reorderProject') {
+    if ((v.beforeProjectId !== null && !text(v.beforeProjectId, 200)) || v.beforeProjectId === v.projectId)
+      throw new Error('Choose another project or the end of the list.');
+    return;
+  }
   if (v.type === 'sendBossMessage') {
     if (!text(v.message, 20_000) || !v.message.trim()) throw new Error('Write a message of up to 20,000 characters.');
     return;

@@ -33,6 +33,7 @@ const providerLimitsSchema = z.object({ fake: concurrency.optional(), codex: con
 const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('connectProject'), ...common, path: z.string().min(1), provider: configSchema.shape.provider, name: z.string().optional(), recipe: recipeSchema.optional() }).strict(),
   z.object({ type: z.literal('refreshProviders'), ...common }).strict(),
+  z.object({ type: z.literal('reorderProject'), ...common, projectId: z.string().min(1).max(200), beforeProjectId: z.string().min(1).max(200).nullable() }).strict(),
   z.object({ type: z.literal('createSample'), ...common, provider: configSchema.shape.provider }).strict(),
   z.object({ type: z.literal('sendBossMessage'), ...common, projectId:z.string(), message:z.string().trim().min(1).max(20000) }).strict(),
   ...(['retryBossMessage','cancelBossMessage'] as const).map(type=>z.object({type:z.literal(type),...common,projectId:z.string(),turnId:z.string()}).strict()),
@@ -64,6 +65,7 @@ export class BossbenchRuntime {
   private readonly preparation: WorkspacePreparation;
   private readonly adapters: Map<string, AgentAdapter>;
   private readonly projects = new Map<string, ProjectContext>();
+  private projectOrder: string[] = [];
   private readonly listeners = new Set<(snapshot: Snapshot) => void>();
   private readonly jobs = new Map<string, { promise: Promise<void>; abort: AbortController }>();
   private readonly previews = new Map<string, Preview>();
@@ -98,8 +100,10 @@ export class BossbenchRuntime {
       const parsed = z.object({ globalLimit: concurrency, providerLimits: providerLimitsSchema }).parse(JSON.parse(settings.value));
       this.scheduler.configure(parsed);
     }
+    const projectOrder = this.db.prepare('SELECT value FROM settings WHERE key=?').get('projectOrder') as { value: string } | undefined;
+    if (projectOrder) this.projectOrder = z.array(z.string()).parse(JSON.parse(projectOrder.value));
     await this.refreshProviders();
-    const rows = this.db.prepare('SELECT id,path,sample FROM projects').all() as { id: string; path: string; sample: number }[];
+    const rows = this.db.prepare('SELECT id,path,sample FROM projects ORDER BY rowid').all() as { id: string; path: string; sample: number }[];
     for (const row of rows) {
       try {
         const store = new RecordsStore(row.path, join(this.directory, 'projects', row.id, 'records'));
@@ -154,6 +158,9 @@ export class BossbenchRuntime {
       }));
       return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,archivedRuns,taskActivity,...(archivedUsageError?{archivedUsageError}:{})};
     }));
+    // Apply the latest order after asynchronous archive reads, including for in-flight snapshots.
+    const positions = new Map(this.projectOrder.map((projectId, index) => [projectId, index]));
+    projects.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
     return {projects,providers:structuredClone(this.statuses),updatedAt:now(),scheduling:this.scheduler.status(),allowances:structuredClone(this.allowances),readiness:{git:{...this.gitReadiness}}};
   }
   private async providerDeadline<T>(provider:string,operation:string,pending:Promise<T>):Promise<T> {
@@ -218,6 +225,23 @@ export class BossbenchRuntime {
     const command = commandSchema.parse(input) as AppCommand;
     await this.refreshRecoveryHolds();
     if (command.type === 'refreshProviders') { await this.refreshProviders(); return this.snapshot(); }
+    if (command.type === 'reorderProject') {
+      const reorder = this.globalQueue.then(() => {
+        this.context(command.projectId);
+        if (command.beforeProjectId !== null) this.context(command.beforeProjectId);
+        if (command.projectId === command.beforeProjectId) throw new Error('Choose another project or the end of the list.');
+        // Keep unavailable saved connections in the preference so they recover their place.
+        const order = [...new Set([...this.projectOrder, ...this.projects.keys()])].filter(projectId => projectId !== command.projectId);
+        const position = command.beforeProjectId === null ? order.length : order.indexOf(command.beforeProjectId);
+        order.splice(position, 0, command.projectId);
+        this.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projectOrder', JSON.stringify(order));
+        this.projectOrder = order;
+        this.emit();
+      });
+      this.globalQueue = reorder.catch(() => undefined);
+      await reorder;
+      return this.snapshot();
+    }
     if (command.type === 'connectProject' || command.type === 'createSample') {
       const connection = this.globalQueue.then(async () => {
         if (this.db.prepare('SELECT project_id FROM connections WHERE command_id=?').get(command.commandId)) return;

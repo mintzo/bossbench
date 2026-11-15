@@ -15,6 +15,15 @@ describe('desktop security boundaries', () => {
     expect(() => validateCommand({ type: 'complete', commandId: 'c', projectId: 'p', taskId: 't' })).toThrow();
     expect(() => validateCommand({ type: 'complete', commandId: 'c', projectId: 'p', taskId: 't', resultId: 'r' })).not.toThrow();
   });
+  it('validates project moves without accepting missing targets or self-drops', () => {
+    const command = { type: 'reorderProject', commandId: 'c', projectId: 'p', beforeProjectId: 'other' };
+    expect(() => validateCommand(command)).not.toThrow();
+    expect(() => validateCommand({ ...command, beforeProjectId: null })).not.toThrow();
+    for (const beforeProjectId of [undefined, '', 1, {}, 'p', 'x'.repeat(201)]) {
+      expect(() => validateCommand({ ...command, beforeProjectId })).toThrow();
+    }
+    expect(() => validateCommand({ ...command, projectId: undefined })).toThrow();
+  });
   it('accepts project conversation commands without a task and rejects malformed messages or reply IDs', () => {
     const send = { type: 'sendBossMessage', commandId: 'c', projectId: 'p', message: 'What should we focus on?' };
     expect(() => validateCommand(send)).not.toThrow();
@@ -51,6 +60,7 @@ describe('desktop security boundaries', () => {
     const commands = {
       connectProject: { type:'connectProject',commandId:'c',path:'/project',provider:'fake' },
       refreshProviders: { type:'refreshProviders',commandId:'c' },
+      reorderProject: { type:'reorderProject',commandId:'c',projectId:'p',beforeProjectId:null },
       createSample: { type:'createSample',commandId:'c',provider:'fake' },
       createTask: { type:'createTask',commandId:'c',projectId:'p',description:'Do the work',start:true },
       sendBossMessage: { type:'sendBossMessage',commandId:'c',projectId:'p',message:'Hello' },

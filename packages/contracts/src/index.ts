@@ -90,6 +90,7 @@ export interface ArtifactContent { filename: string; mediaType: string; base64: 
 export type AppCommand =
   | { type: 'connectProject'; commandId: string; path: string; provider: ProviderId; name?: string; recipe?: ProjectRecipe }
   | { type: 'refreshProviders'; commandId: string }
+  | { type: 'reorderProject'; commandId: string; projectId: string; beforeProjectId: string | null }
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
   | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }

@@ -9,6 +9,7 @@ import { BossConversationPanel } from './components/BossConversationPanel';
 import { projectRuns } from './usage';
 import { ConnectProject } from './components/ConnectProject';
 import { ProjectSettings } from './components/ProjectSettings';
+import { ProjectList } from './components/ProjectList';
 import { TaskDetail } from './components/TaskDetail';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
@@ -120,10 +121,9 @@ function App() {
       <div className="brand"><span className="brand-mark">b<span/></span><span>bossbench<span className="brand-dot">.</span></span></div>
       <div className="workspace-label"><span className="workspace-avatar">Y</span><div>Your workspace<small>Local on this Mac</small></div><span className="live-dot"/></div>
       <div className="sidebar-label">PROJECTS<button aria-label="Connect project" className="icon-button" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/></button></div>
-      <nav aria-label="Projects" className="project-list">
-        {snapshot?.projects.map(p => <button key={p.id} className={`project-link ${projectId === p.id ? 'selected' : ''}`} onClick={() => { setProjectId(p.id); setTaskId(null); setPanel(null); }}><span className="project-initial">{p.name.slice(0, 1).toUpperCase()}</span><span>{p.name}</span>{p.tasks.filter(task => needsAnswer(task) || needsRecovery(task)).length > 0 && <span className="attention-count">{p.tasks.filter(task => needsAnswer(task) || needsRecovery(task)).length}</span>}</button>)}
-        {!snapshot?.projects.length && <p className="sidebar-empty">Your projects will appear here.</p>}
-      </nav>
+      <ProjectList projects={snapshot?.projects ?? []} selectedId={projectId} busy={busy}
+        onSelect={projectId => { setProjectId(projectId); setTaskId(null); setPanel(null); }}
+        onReorder={(projectId, beforeProjectId) => send({ type: 'reorderProject', commandId: id(), projectId, beforeProjectId })}/>
       <button className="sidebar-add" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/> Connect a project</button>
       <div className="sidebar-bottom"><div className="sidebar-label">YOUR AGENTS</div>{snapshot?.providers.map(provider => <div className="provider-status" key={provider.id}><span className={`status-dot ${provider.ready ? 'green' : 'slate'}`}/><span>{providerNames[provider.id]}</span><small>{provider.ready ? 'Ready' : 'Unavailable'}</small></div>)}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div><div className="sidebar-footer"><span className="footer-avatar">Y</span><span>Your workspace</span><span className="version">Local</span></div></div>
     </aside>

@@ -57,6 +57,7 @@ npm run smoke:m3-ui
 npm run smoke:m5-ui
 npm run smoke:boss-chat-ui
 npm run smoke:activity-ui
+npm run smoke:project-order-ui
 ```
 
 Tests use temporary repositories and fake provider processes; the standard test suite does not call a model. SQLite may print an experimental-API warning under some supported Node versions.
@@ -80,6 +81,7 @@ npm test -- packages/runtime/src/chat.test.ts  # One test file
 ## Implemented behavior
 
 - Multiple project connections, persistent Boss chat, direct Add task, backlog, board, task details, questions, result cards, and project settings.
+- Drag projects in the sidebar to change their order. An insertion line shows the destination, and the order is saved locally across restarts. Reordering keeps the current project selected; keyboard users can focus a project and press Alt+Up or Alt+Down.
 - **Move to backlog** in an in-progress ticket's menu or details stops its work and retains saved progress. Use **Start task** to resume later. Moving a delegated outcome also pauses its unfinished tickets; accepted results already being applied must finish or recover first.
 - Drag tickets from **Backlog** to **In progress** to start them, from **In progress** or eligible **Needs attention** tickets to **Backlog** to pause them, and from **Ready for review** to **Complete** to accept and apply a result. Available destination columns highlight while dragging.
 - Optional **View activity** on ticket cards and task details shows current agent/tool actions, local setup/check commands, elapsed time, and the last reported update. It stays collapsed until opened and uses existing events without extra model calls or tokens. The bounded recent-activity feed lives only in memory and resets on restart; durable task history remains available separately.
