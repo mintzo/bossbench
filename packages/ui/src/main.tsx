@@ -118,6 +118,7 @@ function App() {
   };
   return <div className="app">
     <aside className="sidebar">
+      <div className="sidebar-titlebar" aria-hidden="true"/>
       <div className="brand"><span className="brand-mark">b<span/></span><span>bossbench<span className="brand-dot">.</span></span></div>
       <div className="workspace-label"><span className="workspace-avatar">Y</span><div>Your workspace<small>Local on this Mac</small></div><span className="live-dot"/></div>
       <div className="sidebar-label">PROJECTS<button aria-label="Connect project" className="icon-button" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/></button></div>
