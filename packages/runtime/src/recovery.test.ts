@@ -94,7 +94,7 @@ describe('actionable task recovery',()=>{
     provider.onReassessment=async request=>{
       const active=(await runtime.snapshot()).projects[0]!.tasks[0]!;
       expect(active.attention).toBe('none');expect(active.automaticRepair).toMatchObject({attempts:2,setup:{attempts:1},reassessment:{status:'running'}});
-      expect(request.role).toBe('boss');expect(request.prompt).toContain('read-only');expect(request.prompt).toContain('required checks');
+      expect(request.role).toBe('boss');expect(request.prompt).toContain('read-only');expect(request.prompt).toContain('configured project checks');
       expect((await runtime.snapshot()).projects[0]!.taskActivity![active.id]!.entries.some(entry=>entry.label==='Boss is reassessing the repair approach')).toBe(true);
       provider.fix=true;
     };
@@ -204,6 +204,10 @@ describe('actionable task recovery',()=>{
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('worker')).toBe(3);
     const repair=provider.requests.findLast(request=>request.role==='worker')!;expect(repair.cwd).toBe(cwd);expect(repair.context!.repair).toMatchObject({instructions:'Create the missing fixture without weakening checks.',failure:expect.stringContaining('expected repair is missing')});
     expect(repair.prompt).toContain('Do not disable, skip, or weaken');expect(task.result!.checks.every(item=>item.status==='passed')).toBe(true);expect(task.repair).toBeUndefined();
+    // Check failures have no reviewer guidance object; the owner's reply must
+    // still be durable once task.repair is cleared on success.
+    expect(task.answers).toContainEqual(expect.objectContaining({answer:'Create the missing fixture without weakening checks.'}));
+    await restart();expect((await current(task.id)).answers).toEqual(task.answers);
   },60000);
 
   it('returns to a fresh fix prompt after an unsuccessful repair without looping',async()=>{

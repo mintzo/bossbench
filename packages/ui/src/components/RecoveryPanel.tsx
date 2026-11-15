@@ -19,7 +19,7 @@ export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,o
       {recovery.actions.includes('extend-timeout') && recovery.nextTimeoutMs && <button className="primary-button" disabled={busy} onClick={()=>onResolve('extend-timeout')}>Allow {recovery.nextTimeoutMs/60000} minutes and continue</button>}
       {recovery.actions.includes('repair') && <button className={recovery.actions[0]==='repair'?'primary-button':'secondary-button'} disabled={busy} onClick={()=>onResolve('repair',instructions.trim() || undefined)}>Continue with agent</button>}
     </div>
-    {recovery.actions.includes('repair') && <p className="field-note">Continue with agent sends your reply and starts one repair attempt, followed by verification.</p>}
+    {recovery.actions.includes('repair') && <p className="field-note">Continue with agent sends your reply to the worker and reviewer. You can defer agent-planned tests to manual review; configured project checks still run.</p>}
     <div className="recovery-manual"><p>Already resolved the issue yourself? Recheck the saved work to continue.</p><div className="answer-choices"><button className="secondary-button" disabled={busy} onClick={onSettings}>Project settings</button><button className="secondary-button" disabled={busy || !recovery.actions.includes('resume')} onClick={()=>onResolve('resume')}>Recheck after my fix</button></div></div>
     <details className="recovery-details"><summary>Technical failure details</summary><pre>{recovery.details}</pre></details>
   </section>;

@@ -239,7 +239,8 @@ export class ProcessResources {
       const port = reservation.port;
       try { await reservation.release(); } catch (error) { this.reservedPorts.delete(port); throw error; }
       let owned: Owned;
-      try { owned = await this.start(options.lease, options.command, options.cwd, 'preview', { key: options.key, port, env: { PORT: String(port), HOST: '127.0.0.1', BOSSBENCH_PREVIEW_ATTEMPT: String(attempt + 1) } }); }
+      const command = { ...options.command, args: options.command.args.map(argument => argument.replaceAll('{port}', String(port))) };
+      try { owned = await this.start(options.lease, command, options.cwd, 'preview', { key: options.key, port, env: { PORT: String(port), HOST: '127.0.0.1', BOSSBENCH_PREVIEW_ATTEMPT: String(attempt + 1) } }); }
       catch (error) { this.reservedPorts.delete(port); throw error; }
       let errors = ''; let ready = false;
       owned.child.stdout.on('data', () => {}); owned.child.stderr.on('data', data => { errors = (errors + String(data)).slice(-4000); }); owned.child.stdin.end();

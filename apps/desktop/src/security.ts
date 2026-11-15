@@ -36,6 +36,7 @@ function recipe(value: unknown): boolean {
   const commands = (v: unknown) => Array.isArray(v) && v.length <= 100 && v.every(command);
   return (r.commandTimeoutMs === undefined || (typeof r.commandTimeoutMs === 'number' && Number.isSafeInteger(r.commandTimeoutMs) && r.commandTimeoutMs >= 60_000 && r.commandTimeoutMs <= MAX_COMMAND_TIMEOUT_MS)) &&
     commands(r.check) && (r.prepare === undefined || commands(r.prepare)) && (r.capture === undefined || commands(r.capture)) &&
+    (r.browserCheck === undefined || (commands(r.browserCheck) && (!(r.browserCheck as unknown[]).length || command(r.preview)))) &&
     (r.preview === undefined || command(r.preview)) && (r.inspection === undefined || (typeof r.inspection === 'string' && r.inspection.length <= 20000)) &&
     (r.artifacts === undefined || (Array.isArray(r.artifacts) && r.artifacts.length <= 100 && r.artifacts.every(isSafeArtifactPath)));
 }

@@ -121,6 +121,10 @@ describe('desktop security boundaries', () => {
     expect(() => validateCommand(command)).not.toThrow();
     expect(() => validateCommand({ ...command, recipe: { ...command.recipe, artifacts: ['../private'] } })).toThrow();
     expect(() => validateCommand({ ...command, recipe: { ...command.recipe, capture: [{ command: 'node', args: 'capture.mjs' }] } })).toThrow();
+    const browserCheck=[{command:'node',args:['browser-smoke.cjs']}];
+    expect(()=>validateCommand({...command,recipe:{...command.recipe,browserCheck}})).toThrow();
+    expect(()=>validateCommand({...command,recipe:{...command.recipe,browserCheck,preview:{command:'node',args:['preview.mjs']}}})).not.toThrow();
+    expect(()=>validateCommand({...command,recipe:{...command.recipe,browserCheck:[{command:'node',args:'browser-smoke.cjs'}],preview:{command:'node',args:['preview.mjs']}}})).toThrow();
     expect(() => validateCommand({ type: 'updateTaskConfiguration', commandId: 'c', projectId: 'p', taskId: 't' })).not.toThrow();
   });
 });
