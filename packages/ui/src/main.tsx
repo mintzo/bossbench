@@ -110,7 +110,7 @@ function App() {
   const renderCard = (task: Task, nested = false): React.ReactNode => {
     const children = (task.childTaskIds || []).map(childId => project!.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
     return <div className={nested ? 'nested-ticket' : 'task-group'} key={task.id}>
-      <TaskCard task={task} activity={project!.taskActivity?.[task.id]} busy={busy} onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)} onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onRetry={() => void taskCommand('retryTask', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
+      <TaskCard task={task} activity={project!.taskActivity?.[task.id]} providers={snapshot?.providers} busy={busy} onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)} onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onRetry={() => void taskCommand('retryTask', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
         onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)} children={children} expanded={expandedTasks.has(task.id)}
         onToggleChildren={() => setExpandedTasks(current => { const next = new Set(current); if (next.has(task.id)) next.delete(task.id); else next.add(task.id); return next; })}/>
       {expandedTasks.has(task.id) && children.map(child => renderCard(child, true))}

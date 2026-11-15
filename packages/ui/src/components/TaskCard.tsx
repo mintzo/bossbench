@@ -1,12 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import type { Task, TaskActivity } from '../../../contracts/src/index';
-import { canComplete, canDragTask, canMoveToBacklog, canStartTask, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
+import type { ProviderStatus, Task, TaskActivity } from '../../../contracts/src/index';
+import { canComplete, canDragTask, canMoveToBacklog, canStartTask, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, taskStatus, timeLabel } from '../model';
 import { recoveryIssue, taskRecovery } from '../recovery';
 import { Icon } from './primitives';
 import { summarizeRuns } from '../usage';
 import { TaskActivityPanel } from './TaskActivity';
+import { CardAgent } from './CardAgent';
 
-export function TaskCard({ task, activity, busy, onOpen, onComplete, onStart, onMoveToBacklog, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; activity?: TaskActivity; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
+export function TaskCard({ task, activity, providers, busy, onOpen, onComplete, onStart, onMoveToBacklog, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; activity?: TaskActivity; providers?: ProviderStatus[]; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -34,6 +35,8 @@ export function TaskCard({ task, activity, busy, onOpen, onComplete, onStart, on
   const ticketComplete = isTicketComplete(task), finished = ticketComplete || task.stage === 'complete';
   const draggable = !busy && canDragTask(task);
   const childrenNeedingAttention = children?.filter(needsAttention).length ?? 0;
+  const activeRun = task.runs.findLast(run => run.status === 'running');
+  const configuration = activeRun?.actualConfiguration || activeRun?.configuration || task.configuration;
   const usage = summarizeRuns([...task.runs, ...(children || []).flatMap(child => child.runs)]);
   return <article data-task-id={task.id} className={`task-card ${issue || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''}`} onClick={event => {
     if (!(event.target as Element).closest('button, a, input, select, textarea, summary, .card-menu')) onOpen();
@@ -50,7 +53,7 @@ export function TaskCard({ task, activity, busy, onOpen, onComplete, onStart, on
     {task.stage !== 'backlog' && <TaskActivityPanel task={task} tasks={children} activity={activity} compact/>}
     {!!task.dependsOn?.length && <button className="dependency-badge" onClick={onOpen}>{task.dependsOn.length} {task.dependsOn.length === 1 ? 'prerequisite' : 'prerequisites'}</button>}
     {!!children?.length && <button className="ticket-progress" onClick={onToggleChildren}><span>{children.filter(isTicketComplete).length}/{children.length} tickets complete</span><span>{expanded ? 'Hide tickets' : 'Show tickets'} <Icon name="chevron" size={11}/></span></button>}
-    <div className="card-meta"><span className="agent-avatar"><Icon name={task.stage === 'planning' ? 'spark' : 'activity'} size={12}/></span><button className="card-config" onClick={onOpen} title={[providerNames[task.configuration.provider], task.configuration.model, task.configuration.effort].filter(Boolean).join(' · ')}>{task.stage === 'planning' ? 'Boss' : providerNames[task.configuration.provider]}{task.configurationMode === 'override' && <span> · custom</span>}</button><span className="card-time">{timeLabel(task.updatedAt)}</span></div>
+    <div className="card-meta"><CardAgent configuration={configuration} providers={providers} custom={task.configurationMode === 'override'} onOpen={onOpen}/><span className="card-time">{timeLabel(task.updatedAt)}</span></div>
     {usage.totalTokens !== undefined && <button className="card-usage" onClick={onOpen}>{usage.totalTokens.toLocaleString()} tokens{usage.tokenStatus === 'partial' ? ' · partial' : ''}</button>}
     {(ready || ticketComplete && task.stage !== 'complete') && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button>{ready && <button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button>}</div>}
     {ticketComplete && task.stage !== 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Verified · no review needed</div>}
