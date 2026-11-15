@@ -1,8 +1,8 @@
 .project-list { flex-shrink: 0; padding-block: 4px; }
 .project-link { position: relative; flex-shrink: 0; min-width: 0; user-select: none; }
 .project-name { flex: 1; min-width: 0; }
-.project-drag-handle { display: flex; flex-shrink: 0; color: #8895ae; opacity: .55; cursor: grab; }
-.project-link:hover .project-drag-handle, .project-link:focus-visible .project-drag-handle { opacity: 1; color: #c8d4f2; }
+.project-drag-handle { display: flex; flex-shrink: 0; color: #8895ae; opacity: 0; cursor: grab; }
+.project-link:hover .project-drag-handle, .project-link:focus-visible .project-drag-handle, .project-link.is-dragging .project-drag-handle { opacity: 1; color: #c8d4f2; }
 .project-link:focus-visible { outline: 2px solid #a6b8ff; outline-offset: 1px; }
 .project-list.is-reordering, .project-list.is-reordering .project-link, .project-list.is-reordering .project-drag-handle { cursor: grabbing; }
 .project-link.is-dragging { opacity: .4; }
