@@ -1,5 +1,6 @@
 import type { Stage, Task } from '../../contracts/src/index';
-export { canMoveToBacklog } from '../../domain/src/task-state';
+import { canMoveToBacklog } from '../../domain/src/task-state';
+export { canMoveToBacklog };
 
 export const providerNames = { fake: 'Demo agent', codex: 'Codex', claude: 'Claude Code' } as const;
 export const stageNames: Record<Stage, string> = {
@@ -24,6 +25,21 @@ export function columnFor(task: Task, tasks: readonly Task[] = []): ColumnId {
 export function canComplete(task: Task): boolean {
   return task.stage === 'results' && task.evidence === 'ready' && !!task.result &&
     !['running', 'queued', 'blocked', 'failed', 'interrupted'].includes(task.execution) && !['queued', 'preparing', 'applying', 'applied'].includes(task.integration);
+}
+export type ColumnDropAction = 'startTask' | 'moveToBacklog' | 'complete';
+export const columnDropLabels: Record<ColumnDropAction, string> = {
+  startTask: 'Drop to start task',
+  moveToBacklog: 'Drop to move to backlog',
+  complete: 'Drop to accept and apply',
+};
+export function columnDropAction(task: Task, column: ColumnId): ColumnDropAction | undefined {
+  if (task.archiveState === 'archiving') return;
+  if (column === 'progress' && task.stage === 'backlog' && task.execution === 'idle' && !needsAttention(task)) return 'startTask';
+  if (column === 'backlog' && canMoveToBacklog(task)) return 'moveToBacklog';
+  if (column === 'complete' && canComplete(task)) return 'complete';
+}
+export function canDragTask(task: Task): boolean {
+  return columns.some(column => columnDropAction(task, column.id) !== undefined);
 }
 export function needsAnswer(task: Task): boolean { return task.intervention?.kind === 'question' || task.intervention?.kind === 'permission'; }
 export function needsRecovery(task: Task): boolean {

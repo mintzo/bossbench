@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AgentConfig, AppCommand, BossbenchAPI, ProjectView, ProviderId, ProviderStatus, SchedulingSettings, SchedulingStatus, Snapshot, Task } from '../../contracts/src/index';
-import { canComplete, columnFor, columns, isWaiting, latestUpdate, needsAnswer, needsRecovery, parseResourceKeys, providerNames, stageNames, taskStatus, timeLabel } from './model';
+import { canComplete, columnDropAction, columnDropLabels, columnFor, columns, isWaiting, latestUpdate, needsAnswer, needsRecovery, parseResourceKeys, providerNames, stageNames, taskStatus, timeLabel, type ColumnId } from './model';
 import { Icon, Modal } from './components/primitives';
 import { TaskCard } from './components/TaskCard';
 import { TaskComposer } from './components/TaskComposer';
@@ -53,6 +53,8 @@ function App() {
   }, [snapshot, projectId]);
   const project = snapshot?.projects.find(p => p.id === projectId);
   const selectedTask = project?.tasks.find(t => t.id === taskId);
+  const dragged = project?.tasks.find(task => task.id === draggedTask);
+  useEffect(() => { setDraggedTask(null); }, [projectId]);
   async function send(command: AppCommand): Promise<boolean> {
     if (!api) return false;
     setBusy(true); setError('');
@@ -70,6 +72,13 @@ function App() {
   const taskCommand = (type: 'startTask' | 'retryTask' | 'cancelTask' | 'moveToBacklog', task: Task) => send({ type, commandId: id(), projectId: project!.id, taskId: task.id });
   const complete = (task: Task) => {
     if (canComplete(task)) void send({ type: 'complete', commandId: id(), projectId: project!.id, taskId: task.id, resultId: task.result!.id });
+  };
+  const dropTask = (column: ColumnId) => {
+    setDraggedTask(null);
+    if (busy || !dragged) return;
+    const action = columnDropAction(dragged, column);
+    if (action === 'complete') complete(dragged);
+    else if (action) void taskCommand(action, dragged);
   };
   const openPreview = async (task: Task, resultId?: string) => {
     try { await api?.openPreview(project!.id, task.id, resultId); }
@@ -130,10 +139,11 @@ function App() {
         <div className="board-toolbar"><span>{rootTasks.length} {rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount ? ` · ${ticketCount} tickets` : ''}<span className="toolbar-divider"/>{providerNames[project.defaults.provider]}<span className="muted"> · project default</span></span><span className="updated">{snapshot.scheduling && <span className="queue-summary">{snapshot.scheduling.activeJobs}/{snapshot.scheduling.globalLimit} active · {snapshot.scheduling.queuedJobs} queued on this Mac</span>}<span className="status-dot green"/> Updated {timeLabel(snapshot.updatedAt)}</span></div>
         <section className="board" aria-label="Task board">{columns.map(column => {
           const tasks = project.tasks.filter(task => !task.parentTaskId && columnFor(task, project.tasks) === column.id);
-          return <div key={column.id} data-column={column.id} className={`board-column ${column.id === 'complete' && draggedTask ? 'drop-target' : ''}`} onDragOver={event => { if (column.id === 'complete' && draggedTask) event.preventDefault(); }} onDrop={event => { event.preventDefault(); if (column.id === 'complete') { const task = project.tasks.find(t => t.id === draggedTask); if (task) complete(task); } setDraggedTask(null); }}>
-            <div className="column-heading"><span className={`status-dot ${column.dot}`}/><h2>{column.label}</h2><span className="column-count">{tasks.length}</span>{column.id === 'backlog' && <button className="icon-button" aria-label="Add task to backlog" onClick={() => setPanel('task')}><Icon name="plus" size={16}/></button>}</div><p className="column-description">{column.description}</p>
+          const action = !busy && dragged ? columnDropAction(dragged, column.id) : undefined;
+          return <div key={column.id} data-column={column.id} className={`board-column ${action ? 'drop-target' : ''}`} onDragOver={event => { event.dataTransfer.dropEffect = action ? 'move' : 'none'; if (action) event.preventDefault(); }} onDrop={event => { event.preventDefault(); dropTask(column.id); }}>
+            <div className="column-heading"><span className={`status-dot ${column.dot}`}/><h2>{column.label}</h2><span className="column-count">{tasks.length}</span>{column.id === 'backlog' && <button className="icon-button" aria-label="Add task to backlog" onClick={() => setPanel('task')}><Icon name="plus" size={16}/></button>}</div><p className="column-description">{action ? columnDropLabels[action] : column.description}</p>
             <div className="column-cards">{tasks.map(task => renderCard(task))}</div>
-            {!tasks.length && <div className={`column-empty ${column.id === 'backlog' ? 'add-empty' : ''}`}>{column.id === 'backlog' ? <button onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add an idea</button> : <><Icon name={column.id === 'complete' ? 'check' : column.id === 'results' ? 'spark' : column.id === 'attention' ? 'alert' : 'clock'} size={20}/><span>{column.id === 'complete' && draggedTask ? 'Drop to accept and apply' : 'Nothing here yet'}</span></>}</div>}
+            {!tasks.length && <div className={`column-empty ${column.id === 'backlog' ? 'add-empty' : ''}`}>{column.id === 'backlog' && !action ? <button onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add an idea</button> : <><Icon name={column.id === 'complete' ? 'check' : column.id === 'results' ? 'spark' : column.id === 'attention' ? 'alert' : 'clock'} size={20}/><span>{action ? columnDropLabels[action] : 'Nothing here yet'}</span></>}</div>}
           </div>;
         })}</section>
         <div className="board-footer"><span><Icon name="check" size={14}/> Complete accepts and applies the selected result.</span><span>Inspecting results is always optional.</span></div>

@@ -81,6 +81,7 @@ npm test -- packages/runtime/src/chat.test.ts  # One test file
 
 - Multiple project connections, persistent Boss chat, direct Add task, backlog, board, task details, questions, result cards, and project settings.
 - **Move to backlog** in an in-progress ticket's menu or details stops its work and retains saved progress. Use **Start task** to resume later. Moving a delegated outcome also pauses its unfinished tickets; accepted results already being applied must finish or recover first.
+- Drag tickets from **Backlog** to **In progress** to start them, from **In progress** or eligible **Needs attention** tickets to **Backlog** to pause them, and from **Ready for review** to **Complete** to accept and apply a result. Available destination columns highlight while dragging.
 - Optional **View activity** on ticket cards and task details shows current agent/tool actions, local setup/check commands, elapsed time, and the last reported update. It stays collapsed until opened and uses existing events without extra model calls or tokens. The bounded recent-activity feed lives only in memory and resets on restart; durable task history remains available separately.
 - Durable planning, automatic delegation after answers, independent review runs, written results, configured checks, and sample web previews.
 - Boss-created ticket graphs with isolated prerequisite assembly and one combined result. Accepting the combined result explicitly accepts its listed current ticket revisions; source changes reach primary only after verified completion.
