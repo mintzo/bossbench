@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { Task, TaskActivity } from '../../../contracts/src/index';
-import { canComplete, canDragTask, canMoveToBacklog, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
+import { canComplete, canDragTask, canMoveToBacklog, canStartTask, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { recoveryIssue, taskRecovery } from '../recovery';
 import { Icon } from './primitives';
 import { summarizeRuns } from '../usage';
@@ -54,7 +54,8 @@ export function TaskCard({ task, activity, busy, onOpen, onComplete, onStart, on
     {usage.totalTokens !== undefined && <button className="card-usage" onClick={onOpen}>{usage.totalTokens.toLocaleString()} tokens{usage.tokenStatus === 'partial' ? ' · partial' : ''}</button>}
     {(ready || ticketComplete && task.stage !== 'complete') && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button>{ready && <button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button>}</div>}
     {ticketComplete && task.stage !== 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Verified · no review needed</div>}
-    {task.stage === 'backlog' && <button className="card-start" disabled={busy || task.execution === 'running'} onClick={onStart}><Icon name="play" size={14}/> Start task<Icon name="arrow" size={14}/></button>}
+    {task.stage === 'backlog' && <button className="card-start" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/> Start task<Icon name="arrow" size={14}/></button>}
+    {task.stage === 'cancelled' && <div className="card-actions">{!task.parentTaskId && <button className="secondary-button small" disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>{task.archiveState === 'archiving' ? 'Archiving…' : 'Archive task'}</button>}<button className="primary-button small" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/>{task.execution === 'running' ? 'Stopping…' : 'Restart task'}</button></div>}
     {needsRecovery(task) && !task.intervention && <button className="card-start" disabled={busy} onClick={onOpen}><Icon name="alert" size={14}/> Fix issue</button>}
     {task.stage === 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Applied and verified</div>}
   </article>;

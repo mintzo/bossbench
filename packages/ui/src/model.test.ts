@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../contracts/src/index';
-import { canComplete, canDragTask, canEditTaskScheduling, canMoveToBacklog, columnDropAction, columnFor, isTicketComplete, isWaiting, latestUpdate, parseResourceKeys, taskStatus } from './model';
+import { canComplete, canDragTask, canEditTaskScheduling, canMoveToBacklog, canStartTask, columnDropAction, columnFor, isTicketComplete, isWaiting, latestUpdate, parseResourceKeys, taskStatus } from './model';
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
+  it('restarts cancelled tasks by button or drag only after shutdown and recovery settle', () => {
+    const cancelled = { ...ready, stage: 'cancelled' as const };
+    expect(columnFor(cancelled)).toBe('backlog');
+    expect(canStartTask(cancelled)).toBe(true);
+    expect(canDragTask(cancelled)).toBe(true);
+    expect(columnDropAction(cancelled, 'progress')).toBe('startTask');
+    for (const patch of [
+      { execution: 'running' }, { execution: 'blocked' }, { archiveState: 'archiving' },
+      { integration: 'failed' }, { stage: 'complete' }, { stage: 'results' },
+    ] as Partial<Task>[]) {
+      expect(canStartTask({ ...cancelled, ...patch })).toBe(false);
+      expect(columnDropAction({ ...cancelled, ...patch }, 'progress')).toBeUndefined();
+    }
+  });
   it('separates tasks needing a decision or recovery from active work and ready results', () => {
     for (const execution of ['blocked', 'failed', 'interrupted'] as const) {
       expect(columnFor({...ready, stage:'validation', execution})).toBe('attention');

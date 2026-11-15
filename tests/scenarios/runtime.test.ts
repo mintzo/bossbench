@@ -211,7 +211,13 @@ describe('M1 complete outcome acceptance', () => {
     expect(cancelled.intervention).toBeUndefined();
     expect(cancelled.runs.filter(run => run.role === 'worker')).toHaveLength(0);
     expect(cancelled.description).toBe(task.description);
-    await expect(send({ type: 'startTask', projectId: project.id, taskId: task.id })).rejects.toThrow(/already finished/i);
+    await send({ type: 'startTask', projectId: project.id, taskId: task.id });
+    await runtime.waitForIdle();
+    const restarted = await current(task.id);
+    expect(restarted.stage).toBe('planning');
+    expect(restarted.intervention?.kind).toBe('question');
+    expect(restarted.intervention?.prompt).toBe(task.intervention?.prompt);
+    expect(restarted.runs.filter(run => run.role === 'worker')).toHaveLength(0);
     expect(await git(project.repositoryPath, ['rev-list', '--count', 'main'])).toBe('1');
   }, 60000);
 

@@ -12,6 +12,7 @@ class PausableProvider extends FakeAdapter {
   requests: AgentRunRequest[] = [];
   holdRole?: AgentRunRequest['role'];
   partial = false;
+  shutdownGate?: Promise<void>;
   override async run(request: AgentRunRequest) {
     this.requests.push(request);
     if (request.role === this.holdRole) {
@@ -21,7 +22,7 @@ class PausableProvider extends FakeAdapter {
         const stop = () => reject(new Error('Stopped by user.'));
         if (request.signal?.aborted) stop();
         else request.signal?.addEventListener('abort', stop, { once: true });
-      });
+      }).catch(async error => { await this.shutdownGate; throw error; });
     }
     if (request.role === 'worker' && this.partial) {
       await git(request.cwd, ['add', 'partial.txt']);
@@ -31,7 +32,7 @@ class PausableProvider extends FakeAdapter {
   }
 }
 
-describe('moving in-progress tasks back to backlog', () => {
+describe('stopping and restarting retained tasks', () => {
   let directory: string, runtime: BossbenchRuntime, provider: PausableProvider, project: ProjectView;
   const send = (command: Input<AppCommand>) => runtime.command({ ...command, commandId: randomUUID() } as AppCommand);
   const current = async (id: string) => (await runtime.snapshot()).projects[0]!.tasks.find(task => task.id === id)!;
@@ -53,28 +54,28 @@ describe('moving in-progress tasks back to backlog', () => {
   });
   afterEach(async () => { vi.restoreAllMocks(); await runtime.shutdown(); await rm(directory, { recursive: true, force: true }); });
 
-  it('removes waiting work from the queue, persists it across restart, and requires an explicit start', async () => {
+  it.each(['moveToBacklog', 'cancelTask'] as const)('%s removes waiting work from the queue until an explicit start', async type => {
     const prerequisite = await create('Prerequisite', false);
     const task = await create(undefined, true, [prerequisite.id]);
     expect((await current(task.id)).execution).toBe('waiting');
-    const command: AppCommand = { type: 'moveToBacklog', commandId: randomUUID(), projectId: project.id, taskId: task.id };
+    const command: AppCommand = { type, commandId: randomUUID(), projectId: project.id, taskId: task.id };
     await runtime.command(command); await runtime.command(command);
     expect((await runtime.snapshot()).scheduling?.queuedJobs).toBe(0);
     await restart(); await runtime.waitForIdle();
-    expect(await current(task.id)).toMatchObject({ stage: 'backlog', execution: 'idle', runs: [], dependsOn: [prerequisite.id] });
+    expect(await current(task.id)).toMatchObject({ stage: type === 'cancelTask' ? 'cancelled' : 'backlog', execution: 'idle', runs: [], dependsOn: [prerequisite.id] });
     expect((await current(task.id)).waitingReason).toBeUndefined();
     expect(provider.requests).toHaveLength(0);
     await start(task);
     expect((await current(task.id)).execution).toBe('waiting');
   });
 
-  it('stops a running worker and resumes its saved plan and partial files after restart', async () => {
+  it.each(['moveToBacklog', 'cancelTask'] as const)('%s retains the running worker’s plan and partial files across restart', async type => {
     provider.holdRole = 'worker'; provider.partial = true;
     const task = await create();
     await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'worker')).toBe(true), { timeout: 15000 });
-    await move(task); await runtime.waitForIdle();
+    await send({ type, projectId: project.id, taskId: task.id }); await runtime.waitForIdle();
     const paused = await current(task.id), worker = provider.requests.find(request => request.role === 'worker')!;
-    expect(paused).toMatchObject({ stage: 'backlog', execution: 'idle', attention: 'none' });
+    expect(paused).toMatchObject({ stage: type === 'cancelTask' ? 'cancelled' : 'backlog', execution: 'idle', attention: 'none' });
     expect(paused.intervention).toBeUndefined();
     expect(paused.runs.at(-1)).toMatchObject({ status: 'interrupted', usage: { status: 'partial', totalTokens: 42 } });
     expect(await readFile(join(worker.cwd, 'partial.txt'), 'utf8')).toBe('Keep this work.\n');
@@ -100,13 +101,13 @@ describe('moving in-progress tasks back to backlog', () => {
     expect(provider.requests.some(request => request.role === 'worker')).toBe(false);
   });
 
-  it('pauses delegated work together and resumes the same tickets when starting the outcome', async () => {
+  it.each(['moveToBacklog', 'cancelTask'] as const)('%s stops delegated work together and restarts the same tickets', async type => {
     provider.holdRole = 'worker'; const task = await create('Delegated demo');
     await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'worker')).toBe(true), { timeout: 15000 });
-    await move(task); await runtime.waitForIdle();
+    await send({ type, projectId: project.id, taskId: task.id }); await runtime.waitForIdle();
     const paused = (await runtime.snapshot()).projects[0]!.tasks;
     expect(paused).toHaveLength(4);
-    expect(paused.every(item => item.stage === 'backlog' && item.execution === 'idle')).toBe(true);
+    expect(paused.every(item => item.stage === (type === 'cancelTask' ? 'cancelled' : 'backlog') && item.execution === 'idle')).toBe(true);
     const children = (await current(task.id)).childTaskIds;
     provider.holdRole = undefined; await restart(); await runtime.waitForIdle();
     expect((await runtime.snapshot()).scheduling).toMatchObject({ activeJobs: 0, queuedJobs: 0 });
@@ -116,6 +117,60 @@ describe('moving in-progress tasks back to backlog', () => {
     expect(ready.childTaskIds).toEqual(children);
     expect(ready.result?.includedResults).toHaveLength(3);
   }, 90000);
+
+  it('rejects restart while cancellation is still stopping a worker, then allows it after shutdown', async () => {
+    provider.holdRole = 'worker';
+    let release!: () => void;
+    provider.shutdownGate = new Promise<void>(resolve => { release = resolve; });
+    const task = await create();
+    try {
+      await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'worker')).toBe(true), { timeout: 15000 });
+      await send({ type: 'cancelTask', projectId: project.id, taskId: task.id });
+      await expect(start(task)).rejects.toThrow(/processes to stop/);
+      expect(await current(task.id)).toMatchObject({ stage: 'cancelled', execution: 'running' });
+      expect(provider.requests.filter(request => request.role === 'worker')).toHaveLength(1);
+    } finally { release(); }
+    await runtime.waitForIdle(); provider.holdRole = undefined;
+    await start(task); await runtime.waitForIdle();
+    expect((await current(task.id)).stage).toBe('results');
+  }, 60000);
+
+  it('archives a cancelled task, restores its records, and starts it exactly once', async () => {
+    const task = await create(undefined, false);
+    await send({ type: 'cancelTask', projectId: project.id, taskId: task.id });
+    await send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+    const archived = (await runtime.snapshot()).projects[0]!;
+    expect(archived.tasks).toHaveLength(0);
+    expect(archived.archives?.map(item => item.id)).toEqual([task.id]);
+    await restart();
+    await send({ type: 'restoreTask', projectId: project.id, taskId: task.id });
+    expect(await current(task.id)).toMatchObject({ stage: 'cancelled', execution: 'idle', description: task.description, runs: [] });
+    expect(provider.requests).toHaveLength(0);
+    const command: AppCommand = { type: 'startTask', commandId: randomUUID(), projectId: project.id, taskId: task.id };
+    await runtime.command(command); await runtime.command(command); await runtime.waitForIdle();
+    expect((await current(task.id)).stage).toBe('results');
+    expect(provider.requests.filter(request => request.role === 'worker')).toHaveLength(1);
+  }, 60000);
+
+  it('resumes a cancelled combined integration with the exact accepted ticket results', async () => {
+    const task = await create('Delegated demo'); await runtime.waitForIdle();
+    const prepared = await current(task.id);
+    expect(prepared.stage, prepared.intervention?.prompt).toBe('results');
+    provider.holdRole = 'integrator';
+    await send({ type: 'complete', projectId: project.id, taskId: task.id, resultId: prepared.result!.id });
+    await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'integrator')).toBe(true), { timeout: 15000 });
+    await send({ type: 'cancelTask', projectId: project.id, taskId: task.id }); await runtime.waitForIdle();
+    expect((await current(task.id)).stage).toBe('cancelled');
+    provider.holdRole = undefined;
+    await start(task); await runtime.waitForIdle();
+    const completed = await current(task.id);
+    expect(completed.stage, completed.intervention?.prompt).toBe('complete');
+    expect(completed.result!.id).toBe(prepared.result!.id);
+    for (const included of prepared.result!.includedResults!) {
+      expect(await current(included.taskId)).toMatchObject({ stage: 'complete', result: { id: included.resultId } });
+    }
+    await expect(start(task)).rejects.toThrow(/already finished/);
+  }, 120000);
 
   it('rejects results, cancelled tasks, and accepted integrations without changing their state', async () => {
     const task = await create(); await runtime.waitForIdle();

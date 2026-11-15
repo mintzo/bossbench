@@ -429,25 +429,35 @@ export class BossbenchRuntime {
           delete task.repair; delete task.automaticRepair; task.feedback = command.feedback; task.evidence = 'superseded'; task.decision = 'changes-requested'; task.acceptedResultId = undefined; task.operation = undefined; task.integration = 'none'; task.stage = 'planning'; task.execution = 'queued'; task.attention = 'none';
           this.history(task, `Changes requested: ${command.feedback}`); dispatch = { taskId: task.id, integration: false };
         } else {
-          if (task.stage === 'complete' || task.stage === 'cancelled') throw new Error('This task is already finished.');
+          if (task.stage === 'complete') throw new Error('This task is already finished.');
+          const restarting = task.stage === 'cancelled';
+          if (restarting && (task.execution === 'running' || this.jobs.has(this.key(ctx.record.id, task.id)))) throw new Error('Wait for this task and its processes to stop before restarting it.');
           if (this.scheduler.isActive(this.key(ctx.record.id, task.id)) && !this.jobs.has(this.key(ctx.record.id, task.id))) throw new Error('A previous process still owns this task’s resources. Wait for it to stop outside Bossbench, then retry; no duplicate was started.');
           if (this.jobs.has(this.key(ctx.record.id, task.id))) return;
           this.requireProvider(this.configuration(ctx,task), ctx.sample);
-          if (command.type === 'startTask' && task.stage !== 'backlog') throw new Error('Only backlog tasks can be started.');
-          const children = command.type === 'startTask' ? (task.childTaskIds ?? []).map(childId => this.task(ctx, childId)).filter(child => child.stage === 'backlog') : [];
+          if (command.type === 'startTask' && task.stage !== 'backlog' && !restarting) throw new Error('Only backlog or cancelled tasks can be started.');
+          const children = command.type === 'startTask' || restarting ? (task.childTaskIds ?? []).map(childId => this.task(ctx, childId)).filter(child => child.stage === 'backlog' || restarting && child.stage === 'cancelled') : [];
           for (const child of children) {
-            if (this.scheduler.isActive(this.key(ctx.record.id, child.id))) throw new Error('Wait for delegated ticket processes to stop before restarting this outcome.');
+            if (child.archiveState === 'archiving' || child.execution === 'running' || this.jobs.has(this.key(ctx.record.id, child.id)) || this.scheduler.isActive(this.key(ctx.record.id, child.id))) throw new Error('Wait for delegated ticket processes to stop before restarting this outcome.');
             this.requireProvider(this.configuration(ctx, child), ctx.sample);
           }
           for (const child of children) {
+            // Preserve exact ticket revisions, including those already accepted
+            // by a cancelled combined integration, when their work is finished.
+            const prepared = child.stage === 'cancelled' && child.evidence === 'ready' && !!child.result && !child.operation;
+            if (prepared) {
+              child.stage = 'results'; child.execution = 'idle'; child.attention = 'result-ready'; delete child.intervention; delete child.waitingReason;
+              this.history(child, 'Restored the saved ticket result with its restarted outcome.');
+              continue;
+            }
             child.stage = 'ready'; child.execution = 'queued'; child.attention = 'none'; delete child.intervention; delete child.waitingReason;
             this.history(child, 'Resuming saved ticket progress with its outcome.');
             this.enqueue(ctx, child.id, false);
           }
           const integration = !!task.operation && task.acceptedResultId === task.result?.id;
-          delete task.intervention; task.attention = 'none'; task.execution = 'queued'; task.stage = integration ? 'applying' : 'planning';
+          delete task.intervention; delete task.waitingReason; task.attention = 'none'; task.execution = 'queued'; task.stage = integration ? 'applying' : 'planning';
           if (integration && task.operation) task.operation.status = 'queued';
-          this.history(task, integration ? 'Retrying the saved completion operation.' : command.type === 'retryTask' || task.runs.length ? 'Resuming from the last saved task checkpoint.' : 'Starting a new task.'); dispatch = { taskId: task.id, integration };
+          this.history(task, integration ? 'Retrying the saved completion operation.' : restarting ? 'Restarting the cancelled task from its saved progress.' : command.type === 'retryTask' || task.runs.length ? 'Resuming from the last saved task checkpoint.' : 'Starting a new task.'); dispatch = { taskId: task.id, integration };
         }
       }
       ctx.record.commandIds.push(command.commandId); await this.persist(ctx, `Command: ${command.type}`);

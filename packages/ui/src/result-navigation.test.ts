@@ -32,6 +32,28 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
   return [...(node.type === 'button' ? [node] : []), ...buttons(node.props.children)];
 }
 
+describe('cancelled task actions', () => {
+  it('offers restart and archive on both the card and the current task details', () => {
+    for (const render of [card, detail]) {
+      const html = render({ ...task('cancelled'), stage: 'cancelled' });
+      expect(buttonLabels(html)).toContain('Restart task');
+      expect(buttonLabels(html)).toContain('Archive task');
+      expect(buttonLabels(html)).not.toContain('Cancel task');
+      expect(buttonLabels(html)).not.toContain('Complete');
+      const childHtml = render({ ...child, stage: 'cancelled' });
+      expect(buttonLabels(childHtml)).toContain('Restart task');
+      expect(buttonLabels(childHtml)).not.toContain('Archive task');
+    }
+  });
+  it('disables restart while stopping, archiving, or awaiting recovery', () => {
+    for (const render of [card, detail]) {
+      for (const patch of [{ execution: 'running' }, { archiveState: 'archiving' }, { execution: 'blocked' }] as Partial<Task>[]) {
+        expect(render({ ...task('cancelled'), stage: 'cancelled', ...patch })).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*(?:Restart task|Stopping…)<\/button>/);
+      }
+    }
+  });
+});
+
 describe('combined-result revision navigation', () => {
   it('shows Working on the parent card and details while its ticket runs', () => {
     const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, waitingReason: 'Waiting for delegated ticket' };

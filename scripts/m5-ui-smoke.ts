@@ -107,7 +107,7 @@ try {
   await cancelledCard().locator('.card-title').click();
   await page.getByRole('button', { name: 'Cancel task', exact: true }).click();
   await expect.poll(async () => (await snapshot(page)).projects[0].tasks.find(task => task.id === cancelledId)?.stage).toBe('cancelled');
-  await page.getByRole('button', { name: 'Archive task', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Task details', exact: true }).getByRole('button', { name: 'Archive task', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 60000 });
   await page.getByRole('button', { name: /^Archived/ }).click();
   await page.getByRole('button', { name: 'Restore', exact: true }).click();

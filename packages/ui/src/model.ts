@@ -36,6 +36,10 @@ export function isTicketComplete(task: Task): boolean {
   return !!task.parentTaskId && !needsAttention(task) && (task.stage === 'complete' || hasStableResult(task));
 }
 export type ColumnDropAction = 'startTask' | 'moveToBacklog' | 'complete';
+export function canStartTask(task: Task): boolean {
+  return ['backlog', 'cancelled'].includes(task.stage) && task.execution === 'idle' &&
+    task.archiveState !== 'archiving' && !needsAttention(task);
+}
 export const columnDropLabels: Record<ColumnDropAction, string> = {
   startTask: 'Drop to start task',
   moveToBacklog: 'Drop to move to backlog',
@@ -43,7 +47,7 @@ export const columnDropLabels: Record<ColumnDropAction, string> = {
 };
 export function columnDropAction(task: Task, column: ColumnId): ColumnDropAction | undefined {
   if (task.archiveState === 'archiving') return;
-  if (column === 'progress' && task.stage === 'backlog' && task.execution === 'idle' && !needsAttention(task)) return 'startTask';
+  if (column === 'progress' && canStartTask(task)) return 'startTask';
   if (column === 'backlog' && canMoveToBacklog(task)) return 'moveToBacklog';
   if (column === 'complete' && canComplete(task)) return 'complete';
 }

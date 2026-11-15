@@ -33,7 +33,7 @@ try {
   await expect(page.getByRole('button', { name: 'Try the sample', exact: true })).toBeVisible({ timeout: 60_000 });
   const project = (await send({ type: 'createSample', commandId: randomUUID(), provider: 'fake' })).projects[0];
   const first = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Prepare a nonvisual written report.', start: false })).projects[0].tasks[0];
-  const second = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Keep this cancelled idea for later.', start: false })).projects[0].tasks.find(task => task.id !== first.id)!;
+  const second = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Keep this cancelled written report for later.', start: false })).projects[0].tasks.find(task => task.id !== first.id)!;
   await send({ type: 'cancelTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
   const card = page.locator(`[data-task-id="${first.id}"]`);
   const other = page.locator(`[data-task-id="${second.id}"]`);
@@ -130,6 +130,45 @@ try {
   await noDialog();
   await page.screenshot({ path: join(evidence, 'board.png') });
 
+  // Cancelled tasks expose both actions directly, retaining the same task on restart.
+  await expect(other.locator('.card-actions').getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
+  await other.getByRole('button', { name: 'Restart task', exact: true }).click();
+  await noDialog();
+  await expect(other.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
+  const cancelSecond = async () => {
+    await send({ type: 'cancelTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
+    await expect(other.getByRole('button', { name: 'Restart task', exact: true })).toBeEnabled();
+  };
+  await cancelSecond();
+  await other.locator('.card-title').click();
+  await expect(drawer.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
+  await page.screenshot({ path: join(evidence, 'cancelled-task.png') });
+  await drawer.getByRole('button', { name: 'Restart task', exact: true }).click();
+  await expect(drawer.getByRole('button', { name: 'Complete', exact: true })).toBeVisible({ timeout: 60_000 });
+  await closeDrawer();
+  await cancelSecond();
+  const progress = page.locator('[data-column="progress"]');
+  const restartSource = await other.boundingBox(), restartTarget = await progress.boundingBox();
+  assert(restartSource && restartTarget);
+  await page.mouse.move(restartSource.x + 10, restartSource.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(restartSource.x + 30, restartSource.y + 15, { steps: 5 });
+  await expect(progress).toHaveClass(/drop-target/);
+  await page.mouse.move(restartTarget.x + restartTarget.width / 2, restartTarget.y + 100, { steps: 12 });
+  await page.mouse.up();
+  await noDialog();
+  await expect(other.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
+  await cancelSecond();
+  await other.locator('.card-actions').getByRole('button', { name: 'Archive task', exact: true }).click();
+  await expect(other).toHaveCount(0);
+  await noDialog();
+  assert((await snapshot()).projects[0].archives?.some(task => task.id === second.id));
+  await send({ type: 'restoreTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
+  await other.locator('.card-title').click();
+  await drawer.getByRole('button', { name: 'Archive task', exact: true }).click();
+  await noDialog();
+  await expect(other).toHaveCount(0);
+
   // DOM input bypasses macOS hit testing. Opt in to also click the X with native input.
   const nativeClose = process.env.BOSSBENCH_VERIFY_NATIVE_CLOSE === '1';
   if (nativeClose) {
@@ -139,7 +178,7 @@ try {
     console.log(JSON.stringify({ status: 'awaiting-native-close', directory }));
     await expect(drawer).toHaveCount(0, { timeout: 120_000 });
   }
-  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Start and activity buttons without opening details', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Start and activity buttons without opening details', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
