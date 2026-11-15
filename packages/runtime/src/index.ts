@@ -908,30 +908,36 @@ export class BossbenchRuntime {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
     const lease = this.lease(ctx, taskId);
     const initial = await this.git.inspect(ctx.path); ctx.dirty = initial.dirty;
-    if (initial.dirty && !task.answers.some(answer => answer.question.startsWith('Your checkout'))) {
-      await this.mutate(ctx, async () => { this.checkActive(task, signal); task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', prompt: 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.', choices: ['Start from the last commit'], createdAt: now() }; this.history(task, task.intervention.prompt); await this.persist(ctx, 'Ask about uncommitted changes'); }); return;
-    }
-    const primaryBase = initial.head;
-    const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
-    if (dependency) throw new Error(dependency.reason);
+    const repair = task.repair?.phase==='execution' ? task.repair : undefined;
     const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
     const inputs = { description: task.description, included: selected.map(child => this.included(child)) };
     const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
+    const resumed = await this.worktrees.resumeWorker(ctx.path,this.workspace(ctx,taskId,''),inputs,executionKey,!!repair);
+    if (!resumed && initial.dirty && !task.answers.some(answer => answer.question.startsWith('Your checkout'))) {
+      await this.mutate(ctx, async () => { this.checkActive(task, signal); task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', prompt: 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.', choices: ['Start from the last commit'], createdAt: now() }; this.history(task, task.intervention.prompt); await this.persist(ctx, 'Ask about uncommitted changes'); }); return;
+    }
+    const primaryBase = resumed?.record.baseCommit ?? initial.head;
+    const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
+    if (dependency) throw new Error(dependency.reason);
     const previous = !selected.length && task.result && (task.result.primaryBaseCommit ?? task.result.baseCommit) === primaryBase ? task.result.sourceCommit : primaryBase;
-    let managed = await this.worktrees.acquire(ctx.path, this.workspace(ctx,taskId,''), 'worker', primaryBase, inputs, previous, false, executionKey);
-    if (selected.length && !managed.record.assembledCommit && await this.git.head(managed.path) !== primaryBase) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'worker',primaryBase,inputs,primaryBase,true);
+    let managed = resumed ?? await this.worktrees.acquire(ctx.path, this.workspace(ctx,taskId,''), 'worker', primaryBase, inputs, previous, false, executionKey);
+    if (selected.length && !managed.record.assembledCommit && await this.git.head(managed.path) !== primaryBase) {
+      if (resumed) throw new Error('The saved prerequisite assembly is incomplete. Resolve its checkpoint before continuing; the existing worktree is preserved.');
+      managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'worker',primaryBase,inputs,primaryBase,true);
+    }
     const workspace = managed.path;
     if (managed.record.execution?.key !== executionKey) {
-      managed.record.execution = { key: executionKey };
+      const plan = repair && resumed ? managed.record.execution?.plan : undefined;
+      managed.record.execution = { key: executionKey, ...(plan ? {plan} : {}) };
       delete managed.record.result; delete managed.record.verification;
       await managed.save();
     }
-    const repair = task.repair?.phase==='execution' ? task.repair : undefined;
     if(repair && managed.record.execution!.repairId!==repair.id) {
       managed.record.execution!.repairId=repair.id;
       delete managed.record.result;delete managed.record.verification;await managed.save();
     }
     await this.mutate(ctx,async()=>{this.history(task,managed.reused?'Reusing the task worktree and checking its environment.':'Preparing a new task worktree and its environment.');await this.persist(ctx,'Prepare task environment');});
+    if (resumed && primaryBase !== initial.head) await this.mutate(ctx,async()=>{this.history(task,'Continuing from the saved task base. Changes on the latest primary branch will be reconciled when applying the result.');await this.persist(ctx,'Retain task base during recovery');});
     if(!repair || !/Project preparation failed/.test(repair.failure)) await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
     const saved = managed.record.result;
     if (saved) {

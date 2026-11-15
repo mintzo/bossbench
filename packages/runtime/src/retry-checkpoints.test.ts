@@ -139,14 +139,15 @@ describe('task retry checkpoints',()=>{
     expect(await runs('passed')).toBe(3);expect(await runs('gated')).toBe(4);
   },90000);
 
-  it('starts fresh when primary advances, keeping the old attempt intact',async()=>{
+  it('resumes saved verification when primary advances without repeating planning or implementation',async()=>{
     provider.failReview=true;let task=await create();const cwd=provider.requests.find(request=>request.role==='worker')!.cwd;
     const oldHead=await git(cwd,['rev-parse','HEAD']);
     await writeFile(join(project.repositoryPath,'external.txt'),'New primary work');
     await git(project.repositoryPath,['add','external.txt']);await git(project.repositoryPath,[...identity,'commit','-m','Advance primary']);
     provider.failReview=false;task=await retry(task);
-    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(2);expect(count('worker')).toBe(2);
-    expect(provider.requests.findLast(request=>request.role==='worker')!.cwd).not.toBe(cwd);
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('worker')).toBe(1);
+    expect(provider.requests.findLast(request=>request.role==='reviewer')!.cwd).toBe(cwd);
+    expect(task.result!.sourceCommit).toBe(oldHead);
     expect(await git(cwd,['rev-parse','HEAD'])).toBe(oldHead);
   },60000);
 });

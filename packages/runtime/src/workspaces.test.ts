@@ -78,4 +78,24 @@ describe('managed worktree environments',()=>{
     expect(await readFile(join(first.path,'draft.txt'),'utf8')).toBe('unfinished');
     expect(await git(repo,['worktree','list','--porcelain'])).not.toContain(advanced.path);
   });
+
+  it('keeps repair work intact and refuses missing, changed-scope, or busy worktrees',async()=>{
+    const directory=join(root,'repair-task'),manager=new TaskWorkspaces(service),inputs={description:'Repair the existing task',included:[]};
+    const first=await manager.acquire(repo,directory,'worker',base,inputs,base,false,'original');
+    first.record.execution={key:'original',plan:{title:'Saved plan',summary:'Keep this plan',acceptanceCriteria:['Fix the issue'],steps:['Repair']}};await first.save();
+    await writeFile(join(first.path,'draft.txt'),'Preserved draft');
+    const resumed=await manager.resumeWorker(repo,directory,inputs,'reply-added',true);
+    expect(resumed!.path).toBe(first.path);expect(resumed!.record.execution!.plan!.title).toBe('Saved plan');
+    const record=await readFile(join(directory,'worker.json'),'utf8');
+    await expect(manager.resumeWorker(repo,directory,{...inputs,included:['different-result']},'reply-added',true)).rejects.toThrow(/prerequisite results changed/);
+    const gitDirectory=await git(first.path,['rev-parse','--absolute-git-dir']);
+    await writeFile(join(gitDirectory,'MERGE_HEAD'),base+'\n');
+    await expect(manager.resumeWorker(repo,directory,inputs,'reply-added',true)).rejects.toThrow(/unfinished Git operation/);
+    await rm(join(gitDirectory,'MERGE_HEAD'));
+    expect(await readFile(join(first.path,'draft.txt'),'utf8')).toBe('Preserved draft');
+    await rm(first.path,{recursive:true});
+    await expect(manager.resumeWorker(repo,directory,inputs,'reply-added',true)).rejects.toThrow(/unavailable/);
+    expect(await readFile(join(directory,'worker.json'),'utf8')).toBe(record);
+    await expect(manager.resumeWorker(repo,join(root,'missing'),inputs,'reply-added',true)).rejects.toThrow(/record is missing/);
+  });
 });

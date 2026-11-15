@@ -42,6 +42,26 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 export class TaskWorkspaces {
   constructor(private gitService: RepositoryService) {}
 
+  /** Continue saved execution on its original base; integration handles newer primary commits. */
+  async resumeWorker(repo: string, directory: string, inputs: unknown, executionKey: string, repair = false): Promise<ManagedWorkspace | undefined> {
+    const file = join(directory, 'worker.json');
+    const record = await readJson<WorkspaceRecord>(file);
+    if (!record) {
+      if (repair) throw new Error('The saved task worktree record is missing. Restore it before repairing, or create a new task; no replacement worktree was started.');
+      return undefined;
+    }
+    const sameInputs = record.key === fingerprint({baseCommit:record.baseCommit,inputs});
+    if (!sameInputs) {
+      if (repair) throw new Error('The saved task scope or prerequisite results changed. Repair cannot reuse that worktree; prepare a new task for the changed inputs. Saved work is preserved.');
+      return undefined;
+    }
+    if (!repair && record.execution?.key !== executionKey) return undefined;
+    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name) || !await this.gitService.reusableWorktree(repo,join(directory,record.name),record.baseCommit,true)) {
+      throw new Error('The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.');
+    }
+    return {path:join(directory,record.name),record,reused:true,save:()=>writeJson(file,record)};
+  }
+
   async acquire(repo: string, directory: string, purpose: string, baseCommit: string, inputs: unknown, startingCommit = baseCommit, forceFresh = false, executionKey?: string): Promise<ManagedWorkspace> {
     const file = join(directory, `${purpose}.json`);
     const key = fingerprint({ baseCommit, inputs });

@@ -156,22 +156,58 @@ describe('actionable task recovery',()=>{
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
   },60000);
 
-  it('retains the reviewer request across restart and passes the owner’s reply to the repair worker',async()=>{
+  it('repairs on the saved base and plan after primary advances, then applies onto the latest primary',async()=>{
     provider.reviewFinding=true;provider.fix=false;
+    const originalBase=await git(project.repositoryPath,['rev-parse','main']);
     let task=await create();expect(task.execution).toBe('blocked');
     expect(task.intervention!.recovery!.guidance).toEqual(reviewGuidance);
-    const reviewers=count('reviewer');
+    const reviewers=count('reviewer'),workers=count('worker'),plan=structuredClone(task.plan);
+    const cwd=provider.requests.findLast(request=>request.role==='worker')!.cwd;
+    const savedHead=await git(cwd,['rev-parse','HEAD']);
+    await writeFile(join(cwd,'draft.txt'),'Preserve this unfinished repair.');await git(cwd,['add','draft.txt']);
+    await writeFile(join(project.repositoryPath,'external.txt'),'Independent main changes.');
+    await git(project.repositoryPath,['add','external.txt']);await git(project.repositoryPath,[...identity,'commit','-m','Advance main while the ticket is blocked']);
+    const advanced=await git(project.repositoryPath,['rev-parse','main']);
+    await writeFile(join(project.repositoryPath,'local-notes.txt'),'Uncommitted primary notes.');
     await restart();task=await current(task.id);
     expect(task.intervention!.recovery!.guidance).toEqual(reviewGuidance);
     expect(count('reviewer')).toBe(reviewers);
+    provider.onRepair=async request=>{
+      expect(request.cwd).toBe(cwd);expect(request.context!.plan).toEqual(plan);
+      expect(await git(cwd,['rev-parse','HEAD'])).toBe(savedHead);
+      expect(await readFile(join(cwd,'draft.txt'),'utf8')).toBe('Preserve this unfinished repair.');
+      expect(await git(cwd,['diff','--cached','--name-only'])).toBe('draft.txt');
+      await expect(readFile(join(cwd,'external.txt'))).rejects.toThrow();
+      await git(cwd,[...identity,'commit','-m','Finish the saved draft']);
+    };
     provider.fix=true;task=await resolve(task,'repair','Create fixed.txt using the existing fixture format.');
     expect(task.stage,task.intervention?.prompt).toBe('results');
+    expect(task.result).toMatchObject({baseCommit:originalBase,primaryBaseCommit:originalBase});
+    expect(count('boss')).toBe(1);expect(count('worker')).toBe(workers+1);
     expect(task.answers).toContainEqual({question:reviewGuidance.userRequest,answer:'Create fixed.txt using the existing fixture format.'});
     const worker=provider.requests.findLast(request=>request.role==='worker')!;
     expect(worker.context!.repair).toMatchObject({instructions:'Create fixed.txt using the existing fixture format.'});
     expect(worker.context!.answers).toEqual(task.answers);
     expect(count('reviewer')).toBe(reviewers+1);
-  },60000);
+    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(advanced);
+    expect(await readFile(join(project.repositoryPath,'local-notes.txt'),'utf8')).toBe('Uncommitted primary notes.');
+    // Advance once more after result preparation: application must use this latest revision.
+    await rm(join(project.repositoryPath,'local-notes.txt'));
+    await writeFile(join(project.repositoryPath,'newer.txt'),'More independent main changes.');
+    await git(project.repositoryPath,['add','newer.txt']);await git(project.repositoryPath,[...identity,'commit','-m','Advance main before accepting']);
+    const latest=await git(project.repositoryPath,['rev-parse','main']);
+    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:task.result!.id});await runtime.waitForIdle();task=await current(task.id);
+    expect(task.stage,task.intervention?.prompt).toBe('complete');
+    const integration=provider.requests.findLast(request=>request.role==='integrator')!;
+    expect(integration.cwd).not.toBe(cwd);expect(integration.context!.expectedBase).toBe(latest);
+    expect(await git(project.repositoryPath,['rev-parse','main^'])).toBe(latest);
+    expect(await readFile(join(project.repositoryPath,'external.txt'),'utf8')).toBe('Independent main changes.');
+    expect(await readFile(join(project.repositoryPath,'newer.txt'),'utf8')).toBe('More independent main changes.');
+    expect(await readFile(join(project.repositoryPath,'draft.txt'),'utf8')).toBe('Preserve this unfinished repair.');
+    expect(await readFile(join(project.repositoryPath,'fixed.txt'),'utf8')).toBe('repaired');
+    expect(task.operation!.checks.every(check=>check.status==='passed')).toBe(true);
+    expect(count('reviewer')).toBe(reviewers+2);
+  },90000);
 
   it.each([true,false])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: %s)',async(automatic)=>{
     provider.fix=automatic;const gate=join(root,'integration-only');
