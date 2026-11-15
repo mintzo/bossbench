@@ -1,5 +1,6 @@
 import type { Stage, Task } from '../../contracts/src/index';
 import { canMoveToBacklog } from '../../domain/src/task-state';
+import { reassessingRepair } from './recovery';
 export { canMoveToBacklog };
 
 export const providerNames = { fake: 'Demo agent', codex: 'Codex', claude: 'Claude Code' } as const;
@@ -63,6 +64,7 @@ export function taskStatus(task: Task, tasks: readonly Task[] = []): string {
   if (hasRunningTickets(task, tasks)) return 'Working';
   if (task.execution === 'waiting') return 'Waiting';
   if (task.execution === 'queued') return 'Queued';
+  if (task.execution === 'running' && reassessingRepair(task)) return 'Reassessing repair';
   if (task.repair?.automatic && task.execution === 'running' && task.repair.setup) return 'Fixing project setup';
   if (task.repair?.automatic && task.execution === 'running' && task.stage !== 'validation') return 'Fixing checks';
   return stageNames[task.stage];

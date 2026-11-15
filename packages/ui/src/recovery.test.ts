@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { Task, TaskRecovery } from '../../contracts/src/index';
 import { RecoveryPanel } from './components/RecoveryPanel';
+import { repairProgress, repairStopReason } from './recovery';
 
 function buttons(node:React.ReactNode):React.ReactElement<{children?:React.ReactNode;onClick?:()=>void;disabled?:boolean}>[] {
   if(Array.isArray(node))return node.flatMap(buttons);
@@ -46,5 +47,18 @@ describe('task recovery prompt',()=>{
     const p=panel({kind:'review',summary:'Review found an issue.',details:'Review needs changes: Native dragging verification is missing.',actions:['repair','resume']});
     expect(p.html.slice(0,p.html.indexOf('<details'))).toContain('Native dragging verification is missing.');
     expect(p.html).toContain('Add any missing information');
+  });
+  it('distinguishes an exhausted agent repair from missing human input',()=>{
+    const p=panel({kind:'review',summary:'Repair incomplete.',details:'Defect remains.',actions:['repair','resume'],guidance:{issue:'Queued logout is still missed.',resolution:'agent',userRequest:'',repairInstructions:'Process each queued transition and add a regression.'}});
+    expect(p.html).toContain('How to continue');expect(p.html).not.toContain('What I need from you');expect(p.html).toContain('Process each queued transition');
+    expect(p.html).toContain('one more repair attempt');
+  });
+  it('shows separate setup counts, reassessment progress, and the final verification limit',()=>{
+    const task={repair:{automatic:true,setup:{refreshNpmLockfile:false}},automaticRepair:{attempts:2,kind:'setup',setup:{attempts:1,stopped:'stalled'}}} as Task;
+    expect(repairProgress(task)).toContain('setup repair attempt 1 of 2');expect(repairStopReason(task)).toContain('same failure');
+    delete task.repair!.setup;task.automaticRepair!.kind='verification';task.automaticRepair!.reassessment={status:'running'};
+    expect(repairProgress(task)).toContain('Boss is reviewing');
+    task.automaticRepair!.reassessment={status:'repair'};task.automaticRepair!.attempts=4;task.automaticRepair!.stopped='limit';
+    expect(repairProgress(task)).toContain('verification repair attempt 4 of 4');expect(repairStopReason(task)).toContain('including the revised approach from Boss');
   });
 });

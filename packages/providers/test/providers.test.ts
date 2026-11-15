@@ -48,6 +48,9 @@ describe('Codex adapter protocol', () => {
   it('runs the independent reviewer with the read-only sandbox', async () => {
     expect((await mock().run(request({ role: 'reviewer' }))).structured).toMatchObject({ sandbox: 'readOnly' });
   });
+  it('uses repair reassessment instructions with the read-only Boss sandbox',async()=>{
+    expect((await mock('reassessment').run(request({context:{mode:'repair-reassessment'}}))).structured).toEqual({summary:'ok',sandbox:'readOnly'});
+  });
   it('injects only registered execution resources and records the owned provider process', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bossbench-provider-resources-')); dirs.push(root);
     const manager = new ProcessResources({ directory: root }); await manager.initialize();
@@ -91,6 +94,10 @@ describe('Codex adapter protocol', () => {
 });
 
 describe('deterministic sample provider', () => {
+  it('stops honestly when no revised repair approach is available',async()=>{
+    const result=await new FakeAdapter().run(request({context:{mode:'repair-reassessment'},config:{provider:'fake'}}));
+    expect(result.structured).toMatchObject({status:'stop',instructions:null,question:null});
+  });
   it('asks a real planning question then produces a plan from the durable answer', async () => {
     const provider = new FakeAdapter();
     const first = await provider.run(request({ config: { provider: 'fake' }, context: { description: 'Choose an accent color for signup.' } }));

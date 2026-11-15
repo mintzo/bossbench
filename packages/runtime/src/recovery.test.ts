@@ -15,22 +15,29 @@ const identity=['-c','user.name=Recovery fixture','-c','user.email=fix@example.t
 const reviewGuidance={issue:'The required repair fixture is missing.',userRequest:'Choose Continue with agent to create the missing fixture, or explain where it should come from.'};
 class RepairProvider extends FakeAdapter {
   requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;progress=false;onRepair?: (request:AgentRunRequest)=>Promise<void>;
+  reviewResolution?:'agent'|'user';
+  assessment={status:'repair',summary:'Use a targeted fixture regression to repair the missing behavior.',instructions:'Create the missing fixed.txt fixture and rerun the unchanged required checks.',question:null as string|null};
+  onReassessment?:(request:AgentRunRequest)=>Promise<void>;
   override async run(request:AgentRunRequest) {
     this.requests.push(request);
+    if(request.context?.mode==='repair-reassessment') {
+      await this.onReassessment?.(request);
+      return {text:this.assessment.summary,structured:this.assessment};
+    }
     if(request.context?.repair && ['worker','integrator'].includes(request.role)) {
       await this.onRepair?.(request);
       if(this.progress) {
         await writeFile(join(request.cwd,'progress.txt'),String(this.requests.length));await git(request.cwd,['add','progress.txt']);
-        await git(request.cwd,[...identity,'commit','-m','Try another repair']);
+        await git(request.cwd,[...identity,'commit',...(request.role==='integrator'?['--amend','--no-edit']:['-m','Try another repair'])]);
       }
       if(this.fix) {
       await writeFile(join(request.cwd,'fixed.txt'),'repaired');await git(request.cwd,['add','fixed.txt']);
       await git(request.cwd,[...identity,'commit',...(request.role==='integrator'?['--amend','--no-edit']:['-m','Repair reported failure'])]);
       }
       if(request.role==='integrator')return {text:'Repaired candidate',structured:{status:'integrated',commit:await git(request.cwd,['rev-parse','HEAD']),summary:'Repaired candidate',writtenResult:null,question:null}};
-      if(!this.fix)return {text:'Repair was inconclusive',structured:{summary:'Repair was inconclusive',writtenResult:'The existing implementation is preserved; required verification must still pass.'}};
+      if(!this.fix && request.context?.mode!=='setup-repair')return {text:'Repair was inconclusive',structured:{summary:'Repair was inconclusive',writtenResult:'The existing implementation is preserved; required verification must still pass.'}};
     }
-    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:'The expected repair is missing.',guidance:reviewGuidance}};
+    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:this.reviewResolution?'The expected authentication repair is missing.':'The expected repair is missing.',guidance:this.reviewResolution?{issue:reviewGuidance.issue,resolution:this.reviewResolution,userRequest:this.reviewResolution==='user'?'Which authentication provider should this project use?':null,repairInstructions:this.reviewResolution==='agent'?'Create fixed.txt and verify the authentication regression.':null}:reviewGuidance}};
     return super.run(request);
   }
 }
@@ -67,13 +74,76 @@ describe('actionable task recovery',()=>{
     expect(task.history.some(item=>item.message.includes('attempt 1 of 2'))).toBe(true);
   },60000);
 
-  it('stops after two unsuccessful automatic repairs and preserves the budget across restart',async()=>{
+  it('allows one Boss reassessment and at most four verification repairs across restart',async()=>{
     provider.fix=false;provider.progress=true;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
-    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(3);
-    expect(task.automaticRepair).toMatchObject({attempts:2,stopped:'limit'});expect(task.intervention!.recovery!.actions).toContain('repair');
+    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(5);
+    expect(task.automaticRepair).toMatchObject({attempts:4,stopped:'limit',reassessment:{status:'repair'}});expect(task.intervention!.recovery!.actions).toContain('repair');
     await restart();task=await resolve(await current(task.id),'resume');
-    expect(task.execution).toBe('blocked');expect(task.automaticRepair).toMatchObject({attempts:2,stopped:'limit'});expect(count('worker')).toBe(3);expect(count('boss')).toBe(1);
+    expect(task.execution).toBe('blocked');expect(task.automaticRepair).toMatchObject({attempts:4,stopped:'limit'});expect(count('worker')).toBe(5);expect(count('boss')).toBe(2);
+    expect(provider.requests.filter(request=>request.context?.mode==='repair-reassessment')).toHaveLength(1);
+  },90000);
+
+  it('keeps setup separate, then succeeds with the revised Boss approach in the saved worktree and plan',async()=>{
+    provider.fix=false;provider.progress=true;
+    const setup={command:'node',args:['-e',"if(!require('node:fs').existsSync('setup-ready.txt'))throw new Error('setup fixture missing')"]};
+    provider.onRepair=async request=>{
+      if(request.context?.mode==='setup-repair') {
+        await writeFile(join(request.cwd,'setup-ready.txt'),'ready');await git(request.cwd,['add','setup-ready.txt']);await git(request.cwd,[...identity,'commit','-m','Fix setup']);
+      }
+    };
+    provider.onReassessment=async request=>{
+      const active=(await runtime.snapshot()).projects[0]!.tasks[0]!;
+      expect(active.attention).toBe('none');expect(active.automaticRepair).toMatchObject({attempts:2,setup:{attempts:1},reassessment:{status:'running'}});
+      expect(request.role).toBe('boss');expect(request.prompt).toContain('read-only');expect(request.prompt).toContain('required checks');
+      expect((await runtime.snapshot()).projects[0]!.taskActivity![active.id]!.entries.some(entry=>entry.label==='Boss is reassessing the repair approach')).toBe(true);
+      provider.fix=true;
+    };
+    await send({type:'updateRecipe',projectId:project.id,recipe:{prepare:[setup],check:[check]}});
+    const task=await create();expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.intervention).toBeUndefined();
+    const reassess=provider.requests.find(request=>request.context?.mode==='repair-reassessment')!;
+    const worker=provider.requests.findLast(request=>request.role==='worker')!;
+    expect(provider.requests.every(request=>request.cwd===worker.cwd)).toBe(true);
+    expect(worker.context!.plan).toEqual(reassess.context!.plan);expect(task.plan).toEqual(reassess.context!.plan);
+    expect(worker.context!.repair).toMatchObject({instructions:provider.assessment.instructions,automatic:true});
+    expect(worker.prompt).toContain(provider.assessment.instructions);expect(task.result!.checks.every(check=>check.status==='passed')).toBe(true);
+    expect(provider.requests.filter(request=>request.context?.mode==='setup-repair')).toHaveLength(1);
+    expect(provider.requests.filter(request=>request.role==='worker' && request.context?.repair && request.context?.mode!=='setup-repair')).toHaveLength(3);
+    expect(task.automaticRepair).toBeUndefined();
+  },90000);
+
+  it('asks immediately when review identifies real missing input, and retains the question across restart',async()=>{
+    provider.reviewFinding=true;provider.reviewResolution='user';
+    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(1);expect(count('boss')).toBe(1);
+    expect(task.automaticRepair).toBeUndefined();expect(task.intervention!.recovery!.guidance).toMatchObject({resolution:'user',userRequest:'Which authentication provider should this project use?'});
+    await restart();task=await current(task.id);expect(task.intervention!.recovery!.guidance!.userRequest).toContain('authentication provider');
+    task=await resolve(task,'repair','Use the existing authentication provider.');
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.answers.at(-1)).toMatchObject({answer:'Use the existing authentication provider.'});
   },60000);
+
+  it('keeps a real Boss question pending without more automatic attempts, then passes the answer to repair',async()=>{
+    provider.fix=false;provider.progress=true;provider.assessment={...provider.assessment,status:'needs-input',summary:'A product decision is missing.',question:'Should signed-out users retain their draft?'};
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(3);
+    expect(task.intervention!.recovery!.guidance).toMatchObject({resolution:'user',userRequest:provider.assessment.question});
+    await restart();task=await resolve(await current(task.id),'resume');
+    expect(count('boss')).toBe(2);expect(count('worker')).toBe(3);expect(task.intervention!.recovery!.guidance!.userRequest).toBe(provider.assessment.question);
+    provider.fix=true;task=await resolve(task,'repair','Discard the draft on logout.');
+    expect(task.stage,task.intervention?.prompt).toBe('results');
+    const request=provider.requests.findLast(request=>request.role==='worker')!;
+    expect(request.context!.repair).toMatchObject({failure:expect.stringContaining('expected repair is missing'),instructions:expect.stringContaining('Discard the draft')});
+    expect(task.answers.at(-1)).toEqual({question:provider.assessment.question,answer:'Discard the draft on logout.'});
+  },90000);
+
+  it('does not repeat a Boss assessment interrupted by shutdown',async()=>{
+    provider.fix=false;provider.progress=true;let assessing=false;
+    provider.onReassessment=async request=>{assessing=true;await new Promise<void>((_resolve,reject)=>{const abort=()=>reject(new Error('Run interrupted.'));request.signal!.addEventListener('abort',abort,{once:true});if(request.signal!.aborted)abort();});};
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
+    const snapshot=await send({type:'createTask',projectId:project.id,description:'Add a blue newsletter signup.',start:true});const taskId=snapshot.projects[0]!.tasks.at(-1)!.id;
+    await vi.waitFor(()=>expect(assessing).toBe(true),{timeout:40000});
+    await restart();const task=await resolve(await current(taskId),'resume');
+    expect(task.execution).toBe('blocked');expect(task.intervention!.recovery!.guidance!.issue).toContain('interrupted');
+    expect(count('boss')).toBe(2);expect(count('worker')).toBe(3);expect((await runtime.snapshot()).scheduling!.activeJobs).toBe(0);
+  },90000);
 
   it('stops early when a repair makes no code progress and supports cancellation during repair',async()=>{
     provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
@@ -153,8 +223,9 @@ describe('actionable task recovery',()=>{
   },60000);
 
   it('automatically repairs review findings and runs a fresh review',async()=>{
-    provider.reviewFinding=true;const task=await create();expect(task.intervention).toBeUndefined();
+    provider.reviewFinding=true;provider.reviewResolution='agent';const task=await create();expect(task.intervention).toBeUndefined();
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
+    expect(provider.requests.findLast(request=>request.role==='worker')!.context!.repair).toMatchObject({instructions:'Create fixed.txt and verify the authentication regression.'});
   },60000);
 
   it('repairs on the saved base and plan after primary advances, then applies onto the latest primary',async()=>{
@@ -210,18 +281,20 @@ describe('actionable task recovery',()=>{
     expect(count('reviewer')).toBe(reviewers+2);
   },90000);
 
-  it.each([{automatic:true,setup:false},{automatic:false,setup:false},{automatic:true,setup:true}])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: $automatic, setup: $setup)',async({automatic,setup})=>{
+  it.each([{automatic:true,setup:false,reassess:false},{automatic:false,setup:false,reassess:false},{automatic:true,setup:true,reassess:false},{automatic:true,setup:false,reassess:true}])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: $automatic, setup: $setup, reassess: $reassess)',async({automatic,setup,reassess})=>{
     provider.fix=automatic;const gate=join(root,'integration-only');
     const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&fs.readFileSync('index.html','utf8').includes('data-bossbench-result')&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
     await send({type:'updateRecipe',projectId:project.id,recipe:setup?{prepare:[guarded],check:[]}:{check:[guarded]}});
     let task=await create();const accepted=task.result!.id;const primary=await git(project.repositoryPath,['rev-parse','main']);await writeFile(gate,'yes');
+    if(reassess) {provider.fix=false;provider.progress=true;provider.onReassessment=async request=>{expect(request.context!.repair).toMatchObject({phase:'integration'});provider.fix=true;};}
     await send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted});await runtime.waitForIdle();task=await current(task.id);
     if(!automatic) {expect(task.intervention!.recovery!.kind).toBe('checks');const prompt=task.intervention!.id;
     await restart();task=await current(task.id);expect(task.intervention!.id).toBe(prompt);expect(task.intervention!.recovery!.kind).toBe('checks');
     await expect(send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted})).rejects.toThrow(/Resolve the current task issue/);
     provider.fix=true;task=await resolve(task,'repair');}
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.id).not.toBe(accepted);expect(task.acceptedResultId).toBeUndefined();expect(task.operation).toBeUndefined();
-    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(primary);expect(count('integrator')).toBe(automatic?2:3);
+    expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(primary);expect(count('integrator')).toBe(reassess?4:automatic?2:3);
+    if(reassess)expect(provider.requests.filter(request=>request.context?.mode==='repair-reassessment')).toHaveLength(1);
   },90000);
 });
 

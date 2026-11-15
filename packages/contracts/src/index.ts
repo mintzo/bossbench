@@ -25,7 +25,13 @@ export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
 export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
-export interface RecoveryGuidance { issue: string; userRequest: string }
+export const AUTOMATIC_REPAIR_LIMIT = 2;
+export const REASSESSED_REPAIR_LIMIT = 4;
+export interface RecoveryGuidance { issue: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
+export interface RepairReassessment {
+  status: 'pending' | 'running' | 'repair' | 'needs-input' | 'stop';
+  summary?: string; instructions?: string; question?: string;
+}
 export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance }
 export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
@@ -63,7 +69,14 @@ export interface Task {
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
   repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean } };
-  automaticRepair?: { phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
+  automaticRepair?: {
+    /** Verification budget; records without kind used the legacy shared budget. */
+    phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled';
+    /** Selects the current progress display, without resetting either budget. */
+    kind?: 'setup' | 'verification';
+    setup?: { attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
+    reassessment?: RepairReassessment;
+  };
   /** Task IDs identify the one accountable ticket in each outcome for M2. */
   dependsOn?: string[]; resources?: string[]; waitingReason?: string;
   parentTaskId?: string; childTaskIds?: string[]; configurationMode?: 'inherit' | 'override'; archiveState?: 'active' | 'archiving' | 'failed';

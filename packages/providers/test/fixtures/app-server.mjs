@@ -18,6 +18,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (message.method === 'model/list') result(message.id, { data: [{ id: 'test-model', model: 'test-model', displayName: 'Test model', isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }], nextCursor: null });
   if (message.method === 'thread/start') {
     if (message.params.approvalPolicy !== 'on-request' || message.params.approvalsReviewer !== 'user') throw new Error('Unsafe approval settings');
+    if(mode==='reassessment' && (!message.params.developerInstructions.includes('Reassess the existing repair') || message.params.developerInstructions.includes('concise executable plan') || message.params.sandbox!=='read-only'))throw new Error('Incorrect reassessment instructions or permissions');
     result(message.id, { thread: { id: 'thread' }, model: 'test-model' });
   }
   if (message.method === 'turn/start') {

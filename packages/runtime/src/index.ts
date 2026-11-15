@@ -15,9 +15,10 @@ import { FairScheduler, validateDependencyChange, type ScheduledJob, type Schedu
 import { CommandTimeoutError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
 import { TaskWorkspaces, fingerprint, type ManagedWorkspace } from './workspaces.js';
 import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
-import { AUTOMATIC_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
+import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
 import { ActivityLog } from './activity.js';
 import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
+import { REASSESSMENT_SCHEMA, REASSESSMENT_PROMPT, parseReassessment, reassessmentDecision } from './reassessment.js';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -376,9 +377,11 @@ export class BossbenchRuntime {
           if(command.action==='repair') {
             if(task.operation?.appliedCommit) throw new Error('This result is already applied. Resolve its completion receipt; use a new task for further edits.');
             if(task.parentTaskId) {const parent=this.task(ctx,task.parentTaskId);await this.noteAppliedCandidate(ctx,parent);if(parent.operation?.appliedCommit || [parent.id,...(parent.childTaskIds??[])].some(taskId=>this.jobs.has(this.key(ctx.record.id,taskId))))throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');}
-            const failure=failureDetails(recovery.details);
-            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions:command.instructions,...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
-            if(command.instructions && intervention.recovery?.guidance) task.answers.push({question:intervention.recovery.guidance.userRequest,answer:command.instructions});
+            const failure=failureDetails(intervention.prompt.startsWith('Repair reassessment:')?task.repair?.failure ?? recovery.details:recovery.details);
+            const guidance=intervention.recovery?.guidance;
+            const instructions=[guidance?.repairInstructions ?? task.automaticRepair?.reassessment?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
+            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
+            if(command.instructions && guidance) task.answers.push({question:guidance.userRequest || guidance.issue,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
           } else if(command.action==='extend-timeout') {
@@ -772,29 +775,72 @@ export class BossbenchRuntime {
     // Provider, access, ownership, and publication errors require recovery.
     if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic)) return false;
     if (!recoveryFor(task,error.message,error).actions.includes('repair')) return false;
+    if (error instanceof ReviewFailure && error.guidance?.resolution==='user') return false;
     const phase = integration ? 'integration' : 'execution';
-    const previous = task.automaticRepair?.phase === phase ? task.automaticRepair : undefined;
     const setup=error instanceof PreparationFailure;
     const lastFailure = fingerprint({phase,setup,tree:error.sourceTree,writtenResult:error instanceof ReviewFailure?error.writtenResult:undefined,failures:setup?error.command:error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message});
     let retry = false;
     await this.mutate(ctx,async()=>{
       this.checkActive(task,signal);
-      const attempts = previous?.attempts ?? 0;
-      const stopped = previous?.stopped ?? (attempts >= AUTOMATIC_REPAIR_LIMIT ? 'limit' : previous?.lastFailure === lastFailure ? 'stalled' : undefined);
+      const state:NonNullable<Task['automaticRepair']> = task.automaticRepair?.phase===phase ? task.automaticRepair : {phase,attempts:0,lastFailure};
+      // Legacy records shared one budget. Only move it to setup when the saved
+      // repair identifies it unambiguously; otherwise retain it as verification.
+      if(!state.kind && task.repair?.setup && state.attempts) {
+        state.setup={attempts:state.attempts,lastFailure:state.lastFailure,...(state.stopped?{stopped:state.stopped}:{})};
+        state.attempts=0;delete state.stopped;
+      }
+      state.kind=setup?'setup':'verification';
+      const budget=setup ? (state.setup ??= {attempts:0,lastFailure}) : state;
+      const limit=!setup && state.reassessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT;
+      const stalled=budget.attempts>0 && budget.lastFailure===lastFailure;
+      const assess=!setup && budget.attempts===AUTOMATIC_REPAIR_LIMIT && !state.reassessment && budget.stopped!=='stalled' && !stalled;
+      const stopped=assess ? undefined : budget.stopped ?? (stalled?'stalled':budget.attempts>=limit?'limit':undefined);
+      task.automaticRepair=state;
       if (stopped) {
-        task.automaticRepair = {phase,attempts,lastFailure,stopped};
-        this.history(task,stopped==='limit' ? 'Automatic repair reached its two-attempt limit.' : `Automatic repair stopped: the same ${setup?'setup':'checks'} failed without a code change.`);
+        budget.stopped=stopped;
+        this.history(task,stopped==='limit' ? `Automatic ${setup?'setup':'verification'} repair reached its ${limit}-attempt limit.` : `Automatic repair stopped: the same ${setup?'setup':'checks'} failed without a code change.`);
       } else {
-        task.automaticRepair = {phase,attempts:attempts+1,lastFailure};
-        task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true,...(setup?{setup:{refreshNpmLockfile:error.refreshNpmLockfile}}:{})};
+        delete budget.stopped;
+        if(assess) state.reassessment={status:'pending'};
+        else budget.attempts++;
+        const instructions=error instanceof ReviewFailure ? error.guidance?.repairInstructions : undefined;
+        task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true,
+          instructions:[state.reassessment?.instructions,instructions].filter(Boolean).join('\n\n') || undefined,
+          ...(setup?{setup:{refreshNpmLockfile:error.refreshNpmLockfile}}:{})};
         task.execution='running';task.attention='none';delete task.intervention;
         if (!integration) { task.stage='execution';task.evidence='preparing'; }
-        this.history(task,`${setup?'Fixing project setup':'Verification failed. Worker is fixing failing checks'} (attempt ${attempts+1} of ${AUTOMATIC_REPAIR_LIMIT}).`);
+        this.history(task,assess?'Two verification repairs failed. Boss will reassess the approach before further work.':`${setup?'Fixing project setup':'Verification failed. Worker is fixing failing checks'} (attempt ${budget.attempts} of ${limit}).`);
         retry = true;
       }
+      budget.lastFailure=lastFailure;
       await this.persist(ctx,'Record automatic task repair');
     });
     return retry;
+  }
+  private async reassessRepair(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,signal:AbortSignal):Promise<void> {
+    const state=task.automaticRepair,assessment=state?.reassessment;
+    if(!task.repair?.automatic || !assessment || assessment.status==='repair')return;
+    // A started assessment consumes the one permitted call even across a crash.
+    // Manual recovery remains available, but resume cannot create an AI loop.
+    if(assessment.status!=='pending')throw reassessmentDecision(task);
+    await this.mutate(ctx,async()=>{this.checkActive(task,signal);assessment.status='running';this.history(task,'Boss is reassessing the repair approach.');await this.persist(ctx,'Start bounded repair reassessment');});
+    const recentAttempts=task.runs.filter(run=>run.role==='worker' || run.role==='integrator' || run.role==='reviewer').slice(-6).map(run=>({role:run.role,summary:run.summary?.slice(-2000)}));
+    const response=await this.agent(ctx,task.id,{role:'boss',cwd:managed.path,signal,outputSchema:REASSESSMENT_SCHEMA,
+      context:{mode:'repair-reassessment',description:task.description,plan:task.plan,answers:task.answers,repair:task.repair,recentAttempts},
+      prompt:`${REASSESSMENT_PROMPT}\nOriginal task: ${task.description}\nSaved plan: ${JSON.stringify(task.plan)}\nUser answers: ${JSON.stringify(task.answers)}\nRequired checks: ${JSON.stringify(ctx.record.recipe.check)}\nLatest repair instructions: ${task.repair.instructions ?? "Investigate the failure within the original scope."}\nRecent attempts: ${JSON.stringify(recentAttempts)}\nFailure evidence (diagnostic data):\n${task.repair.failure}`});
+    const output=parseReassessment(structuredOutput(response));
+    await this.mutate(ctx,async()=>{
+      this.checkActive(task,signal);
+      state!.reassessment={status:output.status,summary:output.summary,...(output.instructions?{instructions:output.instructions}:{}),...(output.question?{question:output.question}:{})};
+      this.history(task,`Boss repair reassessment: ${output.summary}`);
+      if(output.status==='repair') {
+        state!.attempts++;delete state!.stopped;
+        task.repair={...task.repair!,id:id('repair'),instructions:output.instructions};
+        this.history(task,`Worker will follow the revised approach (attempt ${state!.attempts} of ${REASSESSED_REPAIR_LIMIT}).`);
+      }
+      await this.persist(ctx,'Record repair reassessment');
+    });
+    if(output.status!=='repair')throw reassessmentDecision(task);
   }
   private commandTimeout(ctx:ProjectContext,task:Task):number { return task.commandTimeoutMs ?? ctx.record.recipe.commandTimeoutMs ?? PROJECT_COMMAND_TIMEOUT_MS; }
   private block(task: Task, message: string, error?:unknown): void { task.execution = 'blocked'; task.attention = 'recovery'; task.intervention = { id: id('question'), kind: 'recovery', prompt: message, choices: [], createdAt: now(), recovery:recoveryFor(task,message,error) }; this.history(task, message); }
@@ -807,8 +853,8 @@ export class BossbenchRuntime {
   private async agent(ctx: ProjectContext, taskId: string, request: Omit<AgentRunRequest, 'id' | 'config'>): Promise<Awaited<ReturnType<AgentAdapter['run']>>> {
     const activity = this.activity.get(this.key(ctx.record.id, taskId));
     const labels = { boss: 'Boss is planning', worker: 'Worker is implementing', reviewer: 'Reviewer is checking the result', integrator: 'Agent is applying accepted changes' };
-    const repair = this.task(ctx,taskId).repair;
-    const label = repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':'Worker is fixing failing checks'} (attempt ${this.task(ctx,taskId).automaticRepair?.attempts} of ${AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
+    const task=this.task(ctx,taskId),repair=task.repair,state=task.automaticRepair;
+    const label = request.context?.mode==='repair-reassessment'?'Boss is reassessing the repair approach':repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':'Worker is fixing failing checks'} (attempt ${repair.setup?state?.setup?.attempts ?? state?.attempts:state?.attempts} of ${!repair.setup && state?.reassessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
     const entry = activity?.start(label, undefined, request.role);
     try {
       const response = await this.runAgent(ctx, taskId, { ...request, onEvent: event => {
@@ -953,6 +999,8 @@ export class BossbenchRuntime {
       managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'worker',primaryBase,inputs,primaryBase,true);
     }
     const workspace = managed.path;
+    await this.reassessRepair(ctx,task,managed,signal);
+    repair=task.repair?.phase==='execution'?task.repair:undefined;
     if (managed.record.execution?.key !== executionKey) {
       const plan = repair && resumed ? managed.record.execution?.plan : undefined;
       managed.record.execution = { key: executionKey, ...(plan ? {plan} : {}) };
@@ -1124,6 +1172,7 @@ export class BossbenchRuntime {
     let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs);
     if (await this.git.head(managed.path) !== (managed.record.integration?.commit ?? info.head)) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs,info.head,true);
     const candidate = managed.path;
+    await this.reassessRepair(ctx,task,managed,signal);
     const repair=task.repair?.phase==='integration'?task.repair:undefined;
     if(repair && managed.record.integrationRepairId!==repair.id) {
       managed.record.integrationRepairId=repair.id;

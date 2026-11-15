@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
+import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
 import { validateConversation } from './conversation.js';
 
@@ -40,7 +41,7 @@ export function validate(record: ProjectRecord): void {
     if(task.commandTimeoutMs!==undefined && (!Number.isSafeInteger(task.commandTimeoutMs) || task.commandTimeoutMs<=0 || task.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Task command time limits must be positive and no longer than two hours.');
     if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string') || (task.repair.automatic!==undefined && typeof task.repair.automatic!=='boolean'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
     if(task.repair?.setup!==undefined && (!task.repair.setup || typeof task.repair.setup.refreshNpmLockfile!=='boolean'))throw new RepositoryError('INVALID_RECORD','Setup repair must retain its lockfile refresh choice.');
-    if(task.automaticRepair && (!['execution','integration'].includes(task.automaticRepair.phase) || !Number.isSafeInteger(task.automaticRepair.attempts) || task.automaticRepair.attempts<1 || task.automaticRepair.attempts>2 || !/^[a-f0-9]{64}$/.test(task.automaticRepair.lastFailure) || (task.automaticRepair.stopped!==undefined && !['limit','stalled'].includes(task.automaticRepair.stopped))))throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded attempt count and failure fingerprint.');
+    if(task.automaticRepair) validateAutomaticRepair(task.automaticRepair);
     const history = task.resultHistory ?? [];
     if (new Set(history.map(result => result.id)).size !== history.length) throw new RepositoryError('INVALID_RECORD', 'Historical result IDs must be unique.');
     const saved = history.find(result => result.id === task.result?.id);
@@ -65,6 +66,23 @@ export function validate(record: ProjectRecord): void {
     }
   };
   visit(record);
+}
+function validateAutomaticRepair(state:NonNullable<Task['automaticRepair']>):void {
+  const invalid=()=>{throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded budgets and reassessment.');};
+  const budget=(value:{attempts:number;lastFailure:string;stopped?:string},min:number,max:number)=>Number.isSafeInteger(value.attempts) && value.attempts>=min && value.attempts<=max && /^[a-f0-9]{64}$/.test(value.lastFailure) && (value.stopped===undefined || ['limit','stalled'].includes(value.stopped));
+  const assessment=state.reassessment;
+  if(!['execution','integration'].includes(state.phase) || (state.kind!==undefined && !['setup','verification'].includes(state.kind)) ||
+    !budget(state,state.kind?0:1,assessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT))invalid();
+  if(state.setup && (!state.kind || !budget(state.setup,1,AUTOMATIC_REPAIR_LIMIT)))invalid();
+  if(state.kind==='setup' && !state.setup)invalid();
+  if(assessment) {
+    if(!state.kind || !['pending','running','repair','needs-input','stop'].includes(assessment.status))invalid();
+    for(const field of ['summary','instructions','question'] as const)if(assessment[field]!==undefined && (typeof assessment[field]!=='string' || !assessment[field]!.trim()))invalid();
+    if(['pending','running','needs-input','stop'].includes(assessment.status) && state.attempts!==AUTOMATIC_REPAIR_LIMIT)invalid();
+    if(assessment.status==='repair' && (state.attempts<=AUTOMATIC_REPAIR_LIMIT || !assessment.summary || !assessment.instructions || assessment.question))invalid();
+    if(assessment.status==='needs-input' && (!assessment.summary || !assessment.question))invalid();
+    if(assessment.status==='stop' && (!assessment.summary || assessment.question || assessment.instructions))invalid();
+  }
 }
 export function portableRecord(input: ProjectRecord): ProjectRecord {
   const record = migrateRecord(JSON.parse(JSON.stringify(input)) as ProjectRecord);

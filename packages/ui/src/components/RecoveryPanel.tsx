@@ -1,6 +1,6 @@
 import React from 'react';
 import type { RecoveryAction, Task } from '../../../contracts/src/index';
-import { recoveryIssue, recoveryRequest, taskRecovery } from '../recovery';
+import { recoveryIssue, recoveryRequest, repairStopReason, taskRecovery } from '../recovery';
 import { Icon } from './primitives';
 
 export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,onSettings}:{
@@ -11,8 +11,8 @@ export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,o
   return <section className="question-panel recovery-panel" aria-label="Fix task issue">
     <span className="section-kicker"><Icon name="alert" size={16}/> Needs attention</span>
     <div className="recovery-explanation"><h3>What is blocking this?</h3><p>{recoveryIssue(recovery)}</p></div>
-    <div className="recovery-explanation"><h3>What I need from you</h3><p>{recoveryRequest(recovery)}</p></div>
-    {task.automaticRepair?.stopped && <p className="field-note">{task.automaticRepair.stopped==='limit'?'The worker tried two automatic repairs. Choose how to continue.':'Automatic repair stopped because the same failure recurred without a code change.'}</p>}
+    <div className="recovery-explanation"><h3>{recovery.guidance?.resolution==='agent' || (repairStopReason(task) && recovery.guidance?.resolution!=='user')?'How to continue':'What I need from you'}</h3><p>{recoveryRequest(recovery)}</p></div>
+    {repairStopReason(task) && <p className="field-note">{repairStopReason(task)}</p>}
     <p className="field-note">Completed work is preserved. Any repair must pass verification before the result is ready.</p>
     {recovery.actions.includes('repair') && <label className="recovery-guidance">Your reply or guidance (optional)<textarea aria-label="Your reply or guidance" rows={3} value={instructions} onChange={event=>onInstructions(event.target.value)} placeholder="Answer the request above or tell the agent how to proceed…"/></label>}
     <div className="answer-choices">

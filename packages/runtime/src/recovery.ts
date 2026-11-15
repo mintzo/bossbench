@@ -3,7 +3,7 @@ import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../contra
 import { PreparationFailure } from './preparation.js';
 
 export const PROJECT_COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
-export const AUTOMATIC_REPAIR_LIMIT = 2;
+export { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 
 export class CheckFailure extends Error {
   constructor(message:string,readonly checks:CheckResult[],readonly sourceTree?:string) { super(message); }
@@ -14,6 +14,9 @@ export class ReviewFailure extends Error {
 export class SetupRepairDecision extends Error {
   constructor(readonly issue:string,readonly question:string) {super(`Project preparation failed. ${issue}\n${question}`);}
 }
+export class RepairDecision extends Error {
+  constructor(readonly guidance:RecoveryGuidance) { super(`Repair reassessment: ${guidance.issue}`); }
+}
 export const failureDetails = (details:string):string => details.length>32000?`${details.slice(0,1000)}\n… log truncated …\n${details.slice(-30000)}`:details;
 
 export function repairPrompt(repair?:Task['repair']):string {
@@ -23,7 +26,8 @@ export function repairPrompt(repair?:Task['repair']):string {
 
 /** Describe a recovery without granting permissions, changing checks, or starting work. */
 export function recoveryFor(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {
-  if(error instanceof SetupRepairDecision) return {kind:'setup',summary:error.issue,details,actions:['repair','resume'],guidance:{issue:error.issue,userRequest:error.question}};
+  if(error instanceof SetupRepairDecision) return {kind:'setup',summary:error.issue,details,actions:['repair','resume'],guidance:{issue:error.issue,userRequest:error.question,resolution:'user'}};
+  if(error instanceof RepairDecision && !task.operation?.appliedCommit) return {kind:'agent',summary:error.guidance.issue,details,actions:['repair','resume'],guidance:error.guidance};
   if(error instanceof PreparationFailure && error.needsAccess) return {kind:'blocked',summary:'Project setup needs access, connectivity, or a compatible local toolchain. Resolve the reported issue, then recheck the saved work.',details,actions:['resume']};
   const recovery = classifyRecovery(task,details,error,recordedTimeout);
   return error instanceof ReviewFailure && error.guidance ? {...recovery,guidance:error.guidance} : recovery;
@@ -32,9 +36,13 @@ export function recoveryFor(task:Task,details:string,error?:unknown,recordedTime
 function classifyRecovery(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {
   // Test output may itself mention permissions or sandbox tests. Only a control
   // failure from the runtime can restrict the offered recovery actions.
-  const control = /^(Required checks failed|Integration checks failed|Evidence capture failed)/i.test(details) ? '' : details.split('\n')[0]!;
+  const reviewResolution=error instanceof ReviewFailure?error.guidance?.resolution:task.intervention?.prompt===details?task.intervention.recovery?.guidance?.resolution:undefined;
+  const classifiedReview=reviewResolution && /^(Review needs changes|Integrated result needs changes):/i.test(details);
+  const assessed=/^Repair reassessment:/.test(details) && task.automaticRepair?.reassessment;
+  const control = classifiedReview || assessed || /^(Required checks failed|Integration checks failed|Evidence capture failed)/i.test(details) ? '' : details.split('\n')[0]!;
   const blocked = task.operation?.appliedCommit || /already applied|process.*(running|owns|ownership|stopped)|resources.*reserved|uncommitted changes.*checkout|checkout.*uncommitted|Sign in|authenticat|permission|sandbox|not installed|not ready|prerequisite|dependency.*(recover|present|verified)/i.test(control);
   if (blocked) return {kind:'blocked',summary:'Resolve the issue below, then continue from the saved work. Agent repair cannot change permissions or overwrite your checkout.',details,actions:['resume']};
+  if(assessed)return {kind:'agent',summary:task.automaticRepair!.reassessment!.summary ?? 'Boss reassessment needs recovery.',details,actions:['repair','resume']};
   const timeout = error instanceof CheckFailure ? error.checks.find(check=>check.status==='failed' && check.timeoutMs)?.timeoutMs : Number.isFinite(recordedTimeout) && recordedTimeout!>0 ? recordedTimeout : undefined;
   if (timeout || (!(error instanceof CheckFailure) && /Command timed out/i.test(details))) {
     const seconds = details.match(/Command timed out after ([\d.]+)s/);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { ProjectRecord, Task } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { RecordsStore } from './index.js';
+import { validate } from './schema.js';
 
 describe('RecordsStore portable milestones', () => {
   let directory: string; let repo: string; let store: RecordsStore; let record: ProjectRecord;
@@ -18,6 +19,14 @@ describe('RecordsStore portable milestones', () => {
     record = { schemaVersion: 2, id: 'project_1', name: 'Sample', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [], revision: 1, commandIds: [], createdAt: new Date().toISOString() };
   });
   afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+  it('retains separate bounded repair budgets and the one saved reassessment',async()=>{
+    const state:NonNullable<Task['automaticRepair']>={phase:'execution',kind:'verification',attempts:4,lastFailure:'a'.repeat(64),stopped:'limit',setup:{attempts:1,lastFailure:'b'.repeat(64)},reassessment:{status:'repair',summary:'Use the event payload.',instructions:'Test each queued logout and login.'}};
+    record.tasks.push({...task(),automaticRepair:state});await store.save(record,'Save bounded reassessment');
+    expect((await store.load())!.tasks[0]!.automaticRepair).toEqual(state);
+    for(const patch of [{attempts:5},{reassessment:undefined},{setup:{...state.setup!,attempts:3}},{reassessment:{status:'needs-input' as const,summary:'Missing choice.'}}]) {
+      record.tasks[0]!.automaticRepair={...state,...patch};expect(()=>validate(record)).toThrow(/bounded budgets/);
+    }
+  });
   function task(): Task {
     return { id: 'task_1', ticketId: 'ticket_1', title: 'Accepted outcome', description: 'Preserve this intent', revision: 1, createdAt: record.createdAt, updatedAt: record.createdAt, configuration: { provider: 'fake' }, stage: 'applying', execution: 'queued', evidence: 'ready', decision: 'completion-requested', attention: 'none', integration: 'queued', acceptedResultId: 'result_1', answers: [{ question: 'Which color?', answer: 'Blue' }], runs: [], history: [] };
   }

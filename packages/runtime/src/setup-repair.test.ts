@@ -79,7 +79,7 @@ describe('automatic project setup repair',()=>{
 
   it.each([false,true])('bounds unsuccessful setup repairs and preserves the budget across restart (source progress: %s)',async progress=>{
     provider.progress=progress;let task=await create();
-    expect(task.execution).toBe('blocked');expect(task.automaticRepair).toMatchObject({attempts:progress?2:1,stopped:progress?'limit':'stalled'});
+    expect(task.execution).toBe('blocked');expect(task.automaticRepair).toMatchObject({attempts:0,kind:'setup',setup:{attempts:progress?2:1,stopped:progress?'limit':'stalled'}});
     expect(repairs()).toHaveLength(progress?2:1);expect(provider.requests.filter(request=>request.context?.mode!=='setup-repair').map(request=>request.role)).toEqual(['boss']);
     await restart();task=await current(task.id);
     await send({type:'resolveRecovery',projectId:project.id,taskId:task.id,interventionId:task.intervention!.id,action:'resume'});await runtime.waitForIdle();

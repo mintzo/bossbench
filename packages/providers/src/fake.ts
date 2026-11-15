@@ -18,6 +18,10 @@ export class FakeAdapter implements AgentAdapter {
     validateProviderResources(request.env, request.writableRoots);
     request.onEvent?.({ type: 'progress', text: `Sample ${request.role} started.` });
     const context = request.context ?? {};
+    if(request.role==='boss' && context.mode==='repair-reassessment') {
+      const structured={status:'stop',summary:'The deterministic sample provider has no revised repair approach for this failure.',instructions:null,question:null};
+      return {text:structured.summary,structured,usage:{status:'unavailable'}};
+    }
     if(request.role==='worker' && context.mode==='setup-repair') return {text:'Sample setup repair inspected the failure.',structured:{status:'repaired',summary:'The sample provider left the project setup unchanged.',question:null},usage:{status:'unavailable'}};
     if (request.role === 'boss' && context.mode === 'project-chat') {
       const structured = fakeProjectChat(context);
