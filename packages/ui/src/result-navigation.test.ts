@@ -20,6 +20,12 @@ function detail(selected: Task, initialResultId?: string, selectedProject = proj
 function buttonLabels(html: string): string[] {
   return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim());
 }
+function card(selected: Task, children?: Task[]): string {
+  return renderToStaticMarkup(React.createElement(TaskCard, {
+    task: selected, children, busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+    onMoveToBacklog: noop, onRetry: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+  }));
+}
 function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
   if (Array.isArray(node)) return node.flatMap(buttons);
   if (!React.isValidElement<{ children?: React.ReactNode; onClick?: () => void }>(node)) return [];
@@ -71,8 +77,44 @@ describe('combined-result revision navigation', () => {
       if (revision === 'missing-revision') expect(html).toContain('This retained revision is unavailable.');
       else expect(html).toContain('Evidence for child-old');
     }
-    expect(buttonLabels(detail(child))).toContain('Complete');
-    expect(buttonLabels(detail(child))).toContain('Approve only');
+    expect(buttonLabels(detail(parent))).toContain('Complete');
+    expect(buttonLabels(detail(parent))).toContain('Approve only');
+  });
+  it('shows verified tickets as complete with inspection but no approval controls', () => {
+    for (const html of [detail(child), card(child)]) {
+      expect(html).toContain('Ticket complete');
+      expect(html).toContain('Verified · no review needed');
+      const labels = buttonLabels(html);
+      expect(labels).not.toContain('Complete');
+      expect(labels).not.toContain('Approve only');
+      expect(labels).not.toContain('Request changes');
+      expect(html).not.toContain('The current revision needs a new decision.');
+      expect(html).not.toContain('Applied and verified');
+    }
+    expect(buttonLabels(card(child))).toContain('View result');
+    expect(card(child)).toContain('<span class="task-stage green">Ticket complete</span>');
+    expect(buttonLabels(detail(child))).toContain('View parent task');
+    const approved = detail({ ...child, decision: 'approved', acceptedResultId: child.result!.id });
+    expect(approved).toContain('This ticket will be applied with the parent task.');
+    expect(approved).not.toContain('Complete when you’re ready');
+    for (const html of [detail(parent), card(parent)]) {
+      expect(buttonLabels(html)).toContain('Complete');
+      expect(buttonLabels(html)).toContain('Approve only');
+      expect(buttonLabels(html)).toContain('Request changes');
+    }
+  });
+  it('counts finished ticket work immediately while the parent and remaining tickets continue', () => {
+    const working = { ...child, id: 'working', stage: 'execution' as const, execution: 'running' as const, result: undefined };
+    const revised = { ...child, id: 'revised', evidence: 'superseded' as const };
+    const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, childTaskIds: [child.id, working.id, revised.id] };
+    const children = [child, working, revised];
+    expect(card(waiting, children)).toContain('1/3 tickets complete');
+    expect(card(waiting, children)).toContain('<span class="task-stage blue">Working</span>');
+    expect(buttonLabels(card(waiting, children))).not.toContain('Complete');
+    expect(detail(waiting, undefined, { ...project, tasks: [waiting, ...children] })).toContain('<span>1/3 complete</span>');
+    expect(card(parent, [child])).toContain('1/1 tickets complete');
+    expect(card(parent, [{ ...child, evidence: 'superseded' }])).toContain('0/1 tickets complete');
+    expect(card(parent, [{ ...child, stage: 'complete', integration: 'applied' }])).toContain('1/1 tickets complete');
   });
   it('starts an old web result at its exact revision without inventing live preview readiness', () => {
     const onPreview = vi.fn();

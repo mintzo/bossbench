@@ -23,9 +23,17 @@ export function columnFor(task: Task, tasks: readonly Task[] = []): ColumnId {
   if (task.stage === 'results') return 'results';
   return 'progress';
 }
-export function canComplete(task: Task): boolean {
+function hasStableResult(task: Task): boolean {
   return task.stage === 'results' && task.evidence === 'ready' && !!task.result &&
-    !['running', 'queued', 'blocked', 'failed', 'interrupted'].includes(task.execution) && !['queued', 'preparing', 'applying', 'applied'].includes(task.integration);
+    task.execution === 'idle' && task.integration === 'none' && !needsAttention(task);
+}
+export function canComplete(task: Task): boolean {
+  return !task.parentTaskId && hasStableResult(task);
+}
+// Delegated work finishes before the user accepts and applies the combined outcome.
+// Derive this from current evidence so retained tickets need no record migration.
+export function isTicketComplete(task: Task): boolean {
+  return !!task.parentTaskId && !needsAttention(task) && (task.stage === 'complete' || hasStableResult(task));
 }
 export type ColumnDropAction = 'startTask' | 'moveToBacklog' | 'complete';
 export const columnDropLabels: Record<ColumnDropAction, string> = {
@@ -61,6 +69,7 @@ export function taskStatus(task: Task, tasks: readonly Task[] = []): string {
   if (task.intervention?.kind === 'permission') return 'Permission needed';
   if (task.intervention?.kind === 'question') return 'Needs your answer';
   if (needsRecovery(task) || task.intervention?.kind === 'recovery') return 'Needs attention';
+  if (isTicketComplete(task)) return 'Ticket complete';
   if (hasRunningTickets(task, tasks)) return 'Working';
   if (task.execution === 'waiting') return 'Waiting';
   if (task.execution === 'queued') return 'Queued';

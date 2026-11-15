@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../contracts/src/index';
-import { canComplete, canEditTaskScheduling, canMoveToBacklog, columnFor, isWaiting, latestUpdate, parseResourceKeys, taskStatus } from './model';
+import { canComplete, canDragTask, canEditTaskScheduling, canMoveToBacklog, columnDropAction, columnFor, isTicketComplete, isWaiting, latestUpdate, parseResourceKeys, taskStatus } from './model';
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
@@ -39,6 +39,31 @@ describe('result acceptance controls', () => {
   });
   it('allows direct completion of a stable result without any inspection record', () => {
     expect(canComplete(ready)).toBe(true);
+  });
+  it('counts verified delegated work as finished without offering individual acceptance', () => {
+    const ticket = { ...ready, parentTaskId: 'parent' };
+    expect(isTicketComplete(ticket)).toBe(true);
+    expect(taskStatus(ticket)).toBe('Ticket complete');
+    expect(canComplete(ticket)).toBe(false);
+    expect(columnDropAction(ticket, 'complete')).toBeUndefined();
+    expect(canDragTask(ticket)).toBe(false);
+    expect(isTicketComplete({ ...ticket, stage: 'complete', integration: 'applied' })).toBe(true);
+    expect(isTicketComplete(ready)).toBe(false);
+    expect(taskStatus(ready)).toBe('Results ready');
+  });
+  it('does not count revised, unfinished, or blocked tickets as complete', () => {
+    const ticket = { ...ready, parentTaskId: 'parent' };
+    const changes: Partial<Task>[] = [
+      { evidence: 'superseded' }, { evidence: 'preparing' }, { result: undefined },
+      { stage: 'validation' }, { stage: 'cancelled' }, { stage: 'backlog' },
+      { stage: 'applying', integration: 'applying' }, { integration: 'failed' },
+      ...(['running', 'queued', 'waiting', 'blocked', 'failed', 'interrupted'] as const).map(execution => ({ execution })),
+      ...(['question', 'permission', 'recovery'] as const).map(kind => ({ intervention: { id: 'q', kind, prompt: 'Input needed', choices: [], createdAt: '' } })),
+    ];
+    for (const change of changes) {
+      expect(isTicketComplete({ ...ticket, ...change }), JSON.stringify(change)).toBe(false);
+      expect(taskStatus({ ...ticket, ...change })).not.toBe('Ticket complete');
+    }
   });
   it('does not offer completion for moving or superseded results', () => {
     expect(canComplete({ ...ready, execution: 'running' })).toBe(false);

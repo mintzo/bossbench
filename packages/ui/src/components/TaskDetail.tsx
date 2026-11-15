@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { AgentConfig, ProjectView, ProviderStatus, RecoveryAction, Task } from '../../../contracts/src/index';
-import { canComplete, canMoveToBacklog, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
+import { canComplete, canMoveToBacklog, isTicketComplete, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { TaskSchedulingSection } from '../scheduling';
 import { Icon, Modal } from './primitives';
 import { ResultPanel, resultRevisions } from './ResultPanel';
@@ -32,6 +32,7 @@ export function TaskDetail(props: Props) {
   const result = selectedId ? revisions.find(revision => revision.id === selectedId) : task.result;
   const current = !selectedId || selectedId === task.result?.id;
   const ready = current && canComplete(task);
+  const ticketComplete = current && isTicketComplete(task) && task.stage !== 'complete';
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
   const childrenReady = children.length > 0 && children.every(child => child.result && child.evidence === 'ready');
   const parent = task.parentTaskId ? project.tasks.find(candidate => candidate.id === task.parentTaskId) : undefined;
@@ -53,10 +54,10 @@ export function TaskDetail(props: Props) {
       </section>}
       {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes were applied; recovery is needed' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {task.stage === 'applying' && task.execution === 'running' && !task.repair?.automatic && <div className="applying-panel"><span className="spinner"/><div><strong>Applying your accepted result</strong><p>A worker is integrating the change and checking the committed outcome.</p></div></div>}
-      {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(child => child.stage === 'complete').length}/{children.length} complete</span></div>
+      {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(isTicketComplete).length}/{children.length} complete</span></div>
         {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child, project.tasks)}</span><Icon name="chevron" size={13}/></button>)}
         {current && !['backlog', 'complete', 'cancelled'].includes(task.stage) && <button className="secondary-button small combined-button" disabled={busy || !childrenReady || task.execution === 'running'} onClick={onCombined}>{task.result?.kind === 'combined' ? 'Refresh combined result' : 'Prepare combined result'}</button>}
-        <p className="field-note">Combined evidence checks the included ticket results together. Their individual evidence stays available.</p>
+        <p className="field-note">Tickets complete automatically after verification. Boss prepares and checks the combined result for your review. Individual ticket results stay available.</p>
       </section>}
       {selectedId && !result && <div className="revision-notice" role="alert">This retained revision is unavailable. Return to the current result to inspect it or make a new decision.</div>}
       <ResultPanel task={task} project={project} selected={result} onSelect={setSelectedId} onPreview={onPreview} onOpenTask={onOpenTask} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact}/>
@@ -77,7 +78,7 @@ export function TaskDetail(props: Props) {
     </div>
     <div className="drawer-footer">
       {current && canMoveToBacklog(task) && <button className="secondary-button" disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
-      {!current ? <><span className="muted">Viewing an earlier revision</span><button className="primary-button" onClick={() => setSelectedId(null)}>Return to current result</button></> : ready ? <><button className="text-button" disabled={busy} onClick={() => setShowFeedback(true)}>Request changes</button><div><button className="secondary-button" disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button className="primary-button" disabled={busy} onClick={onComplete}><Icon name="check" size={16}/> Complete</button></div></> : task.stage === 'backlog' ? <><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button><button className="primary-button" disabled={busy || task.execution === 'running'} onClick={onStart}>Start task <Icon name="arrow" size={16}/></button></> : needsRecovery(task) ? <><span className="muted">Choose a fix above to continue.</span><button className="text-button" disabled={busy || !!task.operation?.appliedCommit} onClick={onCancel}>Cancel task</button></> : task.stage === 'complete' ? <span className="complete-note"><Icon name="check"/> Applied and verified</span> : task.stage === 'cancelled' ? <span className="muted">Cancelled. Your task records are retained.</span> : <><span className="muted">{task.intervention ? 'Waiting for your answer' : 'Updates appear automatically'}</span><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button></>}
+      {!current ? <><span className="muted">Viewing an earlier revision</span><button className="primary-button" onClick={() => setSelectedId(null)}>Return to current result</button></> : ticketComplete ? <><span className="complete-note"><Icon name="check"/> Verified · no review needed</span>{parent && <button className="secondary-button" onClick={() => onOpenTask(parent.id)}>View parent task <Icon name="arrow" size={16}/></button>}</> : ready ? <><button className="text-button" disabled={busy} onClick={() => setShowFeedback(true)}>Request changes</button><div><button className="secondary-button" disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button className="primary-button" disabled={busy} onClick={onComplete}><Icon name="check" size={16}/> Complete</button></div></> : task.stage === 'backlog' ? <><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button><button className="primary-button" disabled={busy || task.execution === 'running'} onClick={onStart}>Start task <Icon name="arrow" size={16}/></button></> : needsRecovery(task) ? <><span className="muted">Choose a fix above to continue.</span><button className="text-button" disabled={busy || !!task.operation?.appliedCommit} onClick={onCancel}>Cancel task</button></> : task.stage === 'complete' ? <span className="complete-note"><Icon name="check"/> Applied and verified</span> : task.stage === 'cancelled' ? <span className="muted">Cancelled. Your task records are retained.</span> : <><span className="muted">{task.intervention ? 'Waiting for your answer' : 'Updates appear automatically'}</span><button className="text-button" disabled={busy} onClick={onCancel}>Cancel task</button></>}
     </div>
   </Modal>;
 }
