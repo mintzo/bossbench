@@ -537,7 +537,8 @@ export class BossbenchRuntime {
     const adapter=this.requireProvider(turn.configuration,ctx.sample);const resolved=await adapter.resolveConfiguration?.(turn.configuration)??{configuration:turn.configuration};
     const info=await this.git.inspect(ctx.path);ctx.dirty=info.dirty;
     const workspace=(await this.worktrees.acquire(ctx.path,this.workspace(ctx,'boss-chat',''),'chat',info.head,{})).path;
-    await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal);
+    // Read-only conversation and task creation need source, not a runnable project.
+    // Keep setup on task execution paths so broken dependencies cannot block chat.
     const run:RunRecord={id:id('run'),role:'boss',status:'running',configuration:structuredClone(resolved.configuration),requestedConfiguration:structuredClone(turn.configuration),providerVersion:resolved.providerVersion,startedAt:now()};
     await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turnId,signal);this.conversation(ctx).runs.push(run);turn.runIds.push(run.id);await this.persist(ctx,'Start read-only Boss chat run');});
     const conversation=this.conversation(ctx);const position=conversation.turns.findIndex(item=>item.id===turnId);const messages=conversation.turns.slice(0,position+1).flatMap(item=>conversation.messages.filter(message=>message.id===item.userMessageId||message.inReplyTo===item.userMessageId));

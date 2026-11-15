@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunRequest, AppCommand, ProjectView, Task } from '../../contracts/src/index.js';
@@ -13,8 +13,8 @@ class PreparedProvider extends FakeAdapter {
   requests: AgentRunRequest[]=[];
   failWorker=false;
   override async run(request:AgentRunRequest) {
-    // Every provider role, including assembly and integration, starts prepared.
-    expect(await readFile(join(request.cwd,'node_modules','fixture-tool','package.json'),'utf8')).toContain('fixture-tool');
+    // Task roles, including assembly and integration, start prepared. Chat only reads source.
+    if(request.context?.mode!=='project-chat') expect(await readFile(join(request.cwd,'node_modules','fixture-tool','package.json'),'utf8')).toContain('fixture-tool');
     this.requests.push(request);
     if(request.role==='worker' && this.failWorker)throw new Error('Fixture interrupted worker');
     return super.run(request);
@@ -75,13 +75,45 @@ describe('runtime worktree lifecycle',()=>{
     expect(await readFile(join(project.repositoryPath,'combined.txt'),'utf8')).toBe('Alpha result\nBeta result\n');
   },120000);
 
-  it('reuses a prepared read-only chat worktree at the same project revision',async()=>{
+  it('reuses a read-only chat worktree without installing dependencies at the same project revision',async()=>{
     for(const message of ['What does this project do?','Explain the project structure.']) {
       await send({type:'sendBossMessage',projectId:project.id,message});await runtime.waitForIdle();
     }
     const chats=provider.requests.filter(request=>request.context?.mode==='project-chat');expect(chats).toHaveLength(2);
     expect(chats[0]!.cwd).toBe(chats[1]!.cwd);
-    expect(await readFile(join(chats[0]!.cwd,'.setup-count'),'utf8')).toBe('installed\n');
+    await expect(readFile(join(chats[0]!.cwd,'.setup-count'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
+    await expect(readFile(join(chats[0]!.cwd,'node_modules','fixture-tool','package.json'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
     expect(await git(chats[0]!.cwd,['rev-parse','--git-common-dir'])).toBe(join(project.repositoryPath,'.git'));
+  },60000);
+
+  it.each(['dependencies','prepare'] as const)('allows discussion and backlog creation with broken %s, but blocks execution',async failure=>{
+    const failScript="throw new Error('setup fixture failure')";
+    if(failure==='dependencies') {
+      await writeFile(join(project.repositoryPath,'setup.mjs'),failScript);
+      await git(project.repositoryPath,['add','setup.mjs']);
+      await git(project.repositoryPath,['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-m','Break fixture dependency setup']);
+    }
+    const recipe={check:[],prepare:[{command:'node',args:['-e',failScript]}]};
+    await send({type:'updateRecipe',projectId:project.id,recipe});
+    await send({type:'sendBossMessage',projectId:project.id,message:'What does this project do?'});await runtime.waitForIdle();
+    // Saving the settings from the chat must not make setup a prerequisite for a reply.
+    await send({type:'updateDefaults',projectId:project.id,configuration:project.defaults});
+    await send({type:'updateScheduling',projectId:project.id,projectLimit:2,globalLimit:4,providerLimits:{}});
+    await send({type:'updateRecipe',projectId:project.id,recipe});
+    await send({type:'sendBossMessage',projectId:project.id,message:'Save to backlog: prepare a nonvisual written report.'});await runtime.waitForIdle();
+    const state=(await runtime.snapshot()).projects[0]!;
+    expect(state.conversation!.turns.map(turn=>({status:turn.status,error:turn.error}))).toEqual([{status:'complete'},{status:'complete'}]);
+    expect(state.tasks).toHaveLength(1);
+    const task=state.tasks[0]!;expect(task.stage).toBe('backlog');expect(task.runs).toHaveLength(0);
+    expect(state.conversation!.messages.at(-1)!.taskIds).toEqual([task.id]);
+    expect(provider.requests).toHaveLength(2);
+    for(const request of provider.requests) {
+      expect(request.context?.mode).toBe('project-chat');
+      await expect(readFile(join(request.cwd,'node_modules','fixture-tool','package.json'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
+    }
+    await send({type:'startTask',projectId:project.id,taskId:task.id});await runtime.waitForIdle();
+    const started=await current(task.id);
+    expect(started.execution).toBe('blocked');expect(started.intervention!.prompt).toMatch(/Project preparation failed.*setup fixture failure/s);
+    expect(provider.requests).toHaveLength(2);
   },60000);
 });
