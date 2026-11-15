@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { AgentRunRequest, AgentRunResponse, AppCommand } from '../../contracts/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
 import { git } from '../../git/src/index.js';
 import { BossbenchRuntime } from './index.js';
+import { npmFixture } from '../test/npm-fixture.js';
 
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 class AssemblyScopeAdapter extends FakeAdapter {
@@ -39,3 +40,56 @@ it('assembles only prerequisites and completes an already-applied family without
     expect(completed.stage,completed.intervention?.prompt).toBe('complete');expect(completed.operation!.appliedCommit).toBe(existingHead);expect(completed.operation!.checks.find(check=>check.command==='Independent integrated-result review')?.status).toBe('passed');expect(await git(project.repositoryPath,['rev-list','--count','main'])).toBe(count);expect(snapshot.scheduling!.queuedJobs).toBe(0);expect(snapshot.projects[0]!.tasks.every(task=>task.stage==='complete')).toBe(true);
   } finally {await runtime.shutdown();await rm(directory,{recursive:true,force:true});}
 },300000);
+
+it.each(['check-before-setup','interrupted','extra-change','decision'] as const)('verifies assembly before dependency setup and safely recovers %s',async mode=>{
+  class InterruptedAssembly extends FakeAdapter {
+    assemblies:AgentRunRequest[]=[];
+    committed?:string;
+    override async run(request:AgentRunRequest):Promise<AgentRunResponse> {
+      if(request.context?.assemblyKind!=='combined-evidence')return super.run(request);
+      this.assemblies.push(request);
+      expect(request.prompt).toContain('Do not run dependency installation, builds, tests');
+      await expect(readFile(join(request.cwd,'node_modules','fixture-tool','package.json'))).rejects.toMatchObject({code:'ENOENT'});
+      if(mode==='decision')return {text:'Decision needed',structured:{status:'needs-decision',summary:'Cannot combine the supplied changes.',commit:null,question:{prompt:'Which conflicting behavior should be retained?',choices:[]}}};
+      const result=await super.run(request);
+      if(mode==='extra-change') {
+        await writeFile(join(request.cwd,'unexpected.txt'),'Not part of any supplied ticket\n');
+        await git(request.cwd,['add','unexpected.txt']);
+        await git(request.cwd,['-c','user.name=Fixture','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','--amend','--no-edit']);
+      }
+      this.committed=await git(request.cwd,['rev-parse','HEAD']);
+      if(mode==='check-before-setup')return {text:'Dependencies missing',structured:{...(result.structured as object),status:'needs-decision',question:{prompt:'How should the missing dependencies be supplied?',choices:[]}}};
+      throw new Error('Assembly connection lost after commit');
+    }
+  }
+  const directory=await mkdtemp('/private/tmp/bossbench-assembly-recovery-');const adapter=new InterruptedAssembly();
+  let runtime=new BossbenchRuntime({dataDirectory:directory,adapters:[adapter]});
+  const send=(command:Input<AppCommand>)=>runtime.command({...command,commandId:randomUUID()} as AppCommand);
+  try {
+    await runtime.initialize();const project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await npmFixture(project.repositoryPath);
+    const primary=await git(project.repositoryPath,['rev-parse','HEAD']);
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['--input-type=module','-e',"import tool from 'fixture-tool';if(tool!=='installed')process.exit(1);console.log('Dependencies installed before verification')"]}]}});
+    const created=(await send({type:'createTask',projectId:project.id,description:'Delegated demo: recover saved assembly.',start:true})).projects[0]!.tasks[0]!;await runtime.waitForIdle();
+    let parent=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===created.id)!;
+    if(mode==='interrupted' || mode==='extra-change') {
+      expect(parent.execution,parent.intervention?.prompt).toBe('blocked');
+      expect(parent.intervention!.prompt).toContain('Assembly connection lost');
+      await runtime.shutdown();runtime=new BossbenchRuntime({dataDirectory:directory,adapters:[adapter]});await runtime.initialize();
+      await send({type:'resolveRecovery',projectId:project.id,taskId:parent.id,interventionId:parent.intervention!.id,action:'resume'});await runtime.waitForIdle();
+      parent=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===created.id)!;
+    }
+    expect(adapter.assemblies).toHaveLength(1);
+    const workspace=adapter.assemblies[0]!.cwd;
+    if(mode==='extra-change' || mode==='decision') {
+      expect(parent.execution).toBe('blocked');expect(parent.result).toBeUndefined();
+      expect(parent.intervention!.prompt).toContain(mode==='decision'?'Which conflicting behavior':'changes more than the accepted result');
+      await expect(readFile(join(workspace,'.setup-count'))).rejects.toMatchObject({code:'ENOENT'});
+      if(mode==='extra-change')expect(await readFile(join(workspace,'unexpected.txt'),'utf8')).toBe('Not part of any supplied ticket\n');
+    } else {
+      expect(parent.stage,parent.intervention?.prompt).toBe('results');expect(parent.result!.sourceCommit).toBe(adapter.committed);
+      expect(parent.result!.checks[0]).toMatchObject({status:'passed',output:'Dependencies installed before verification\n'});
+      expect(await readFile(join(workspace,'.setup-count'),'utf8')).toBe('installed\n');
+    }
+    expect(await git(project.repositoryPath,['rev-parse','HEAD'])).toBe(primary);
+  } finally {await runtime.shutdown();await rm(directory,{recursive:true,force:true});}
+},180000);
