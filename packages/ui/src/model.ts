@@ -46,13 +46,21 @@ export function needsRecovery(task: Task): boolean {
   return task.intervention?.kind === 'recovery' || ['failed', 'interrupted', 'blocked'].includes(task.execution) || task.integration === 'failed';
 }
 export function needsAttention(task: Task): boolean { return needsAnswer(task) || needsRecovery(task); }
-export function isWaiting(task: Task): boolean {
-  return task.execution === 'queued' || task.execution === 'waiting';
+export function hasRunningTickets(task: Task, tasks: readonly Task[] = []): boolean {
+  // A parent waits in the scheduler while its delegated tickets do the work.
+  return ['ready', 'execution', 'validation'].includes(task.stage) && !needsAttention(task) &&
+    (task.execution === 'queued' || task.execution === 'waiting') &&
+    tasks.some(child => task.childTaskIds?.includes(child.id) && child.execution === 'running' &&
+      !['backlog', 'results', 'complete', 'cancelled'].includes(child.stage) && !needsAttention(child));
 }
-export function taskStatus(task: Task): string {
+export function isWaiting(task: Task, tasks: readonly Task[] = []): boolean {
+  return (task.execution === 'queued' || task.execution === 'waiting') && !hasRunningTickets(task, tasks);
+}
+export function taskStatus(task: Task, tasks: readonly Task[] = []): string {
   if (task.intervention?.kind === 'permission') return 'Permission needed';
   if (task.intervention?.kind === 'question') return 'Needs your answer';
   if (needsRecovery(task) || task.intervention?.kind === 'recovery') return 'Needs attention';
+  if (hasRunningTickets(task, tasks)) return 'Working';
   if (task.execution === 'waiting') return 'Waiting';
   if (task.execution === 'queued') return 'Queued';
   if (task.repair?.automatic && task.execution === 'running' && task.stage !== 'validation') return 'Fixing checks';

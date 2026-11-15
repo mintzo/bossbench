@@ -36,11 +36,11 @@ export function TaskDetail(props: Props) {
   const parent = task.parentTaskId ? project.tasks.find(candidate => candidate.id === task.parentTaskId) : undefined;
   return <Modal drawer title="Task details" onClose={onClose}>
     <div className="drawer-body">
-      <div className="detail-kicker"><span className="eyebrow">{project.name}</span><span className="detail-status">{taskStatus(task)}</span></div>
+      <div className="detail-kicker"><span className="eyebrow">{project.name}</span><span className="detail-status">{taskStatus(task, project.tasks)}</span></div>
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
       <div className="detail-agent"><span className="agent-avatar"><Icon name="activity" size={13}/></span>{configLabel(task.configuration)}<span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
-      <TaskActivityPanel key={task.id} task={task} activity={project.taskActivity?.[task.id]}/>
+      <TaskActivityPanel key={task.id} task={task} tasks={project.tasks} activity={project.taskActivity?.[task.id]}/>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>Automatic repair attempt {task.automaticRepair?.attempts} of 2. Your existing work is preserved.</p></div></div>}
       {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
@@ -53,7 +53,7 @@ export function TaskDetail(props: Props) {
       {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes were applied; recovery is needed' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {task.stage === 'applying' && task.execution === 'running' && !task.repair?.automatic && <div className="applying-panel"><span className="spinner"/><div><strong>Applying your accepted result</strong><p>A worker is integrating the change and checking the committed outcome.</p></div></div>}
       {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(child => child.stage === 'complete').length}/{children.length} complete</span></div>
-        {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child)}</span><Icon name="chevron" size={13}/></button>)}
+        {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child, project.tasks)}</span><Icon name="chevron" size={13}/></button>)}
         {current && !['backlog', 'complete', 'cancelled'].includes(task.stage) && <button className="secondary-button small combined-button" disabled={busy || !childrenReady || task.execution === 'running'} onClick={onCombined}>{task.result?.kind === 'combined' ? 'Refresh combined result' : 'Prepare combined result'}</button>}
         <p className="field-note">Combined evidence checks the included ticket results together. Their individual evidence stays available.</p>
       </section>}

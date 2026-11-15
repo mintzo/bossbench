@@ -65,7 +65,7 @@ export function BossConversationPanel({ project, providers, busy, onClose, onSet
           {!!entry.taskIds?.length && <div className="chat-task-links" aria-label="Tasks from this reply">{entry.taskIds.map(taskId => {
             const task = project.tasks.find(task => task.id === taskId);
             const archived = project.archives?.find(task => task.id === taskId);
-            return <button key={taskId} disabled={!task} onClick={() => onOpenTask(taskId)}><Icon name="grid" size={16}/><span><strong>{task?.title || archived?.title || 'Task unavailable'}</strong><small>{task ? taskStatus(task) : archived ? 'Archived · restore from Archived to open' : 'This linked task is unavailable'}</small></span>{task && <Icon name="arrow" size={15}/>}</button>;
+            return <button key={taskId} disabled={!task} onClick={() => onOpenTask(taskId)}><Icon name="grid" size={16}/><span><strong>{task?.title || archived?.title || 'Task unavailable'}</strong><small>{task ? taskStatus(task, project.tasks) : archived ? 'Archived · restore from Archived to open' : 'This linked task is unavailable'}</small></span>{task && <Icon name="arrow" size={15}/>}</button>;
           })}</div>}
         </article>
         {entry.role === 'user' && conversation?.turns.filter(turn => turn.userMessageId === entry.id && turn.status !== 'complete').map(turn => <BossTurnStatus key={turn.id} turn={turn} busy={busy} retryable={retryable?.id === turn.id} onRetry={onRetry} onCancel={onCancel}/>) }

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ProjectView, ResultManifest, Task } from '../../contracts/src/index';
 import { ResultPanel } from './components/ResultPanel';
 import { TaskDetail } from './components/TaskDetail';
+import { TaskCard } from './components/TaskCard';
 
 const at = '2026-01-01T00:00:00Z';
 const result = (id: string, taskId: string): ResultManifest => ({ id, taskId, ticketId: 'ticket', runId: 'run', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40), summary: id, writtenResult: `Evidence for ${id}`, checks: [], artifacts: [], createdAt: at });
@@ -12,9 +13,9 @@ const child = { ...task('child'), parentTaskId: 'parent', resultHistory: [result
 const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result('parent-current', 'parent'), kind: 'combined' as const, includedResults: [{ taskId: 'child', resultId: 'child-old', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40) }] } };
 const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
 const noop = () => {};
-function detail(selected: Task, initialResultId?: string): string {
+function detail(selected: Task, initialResultId?: string, selectedProject = project): string {
   const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
-  return renderToStaticMarkup(React.createElement(TaskDetail, props));
+  return renderToStaticMarkup(React.createElement(TaskDetail, { ...props, project: selectedProject }));
 }
 function buttonLabels(html: string): string[] {
   return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim());
@@ -26,6 +27,20 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
 }
 
 describe('combined-result revision navigation', () => {
+  it('shows Working on the parent card and details while its ticket runs', () => {
+    const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, waitingReason: 'Waiting for delegated ticket' };
+    const working = { ...child, stage: 'execution' as const, execution: 'running' as const, result: undefined };
+    const tasks = [waiting, working];
+    const html = detail(waiting, undefined, { ...project, tasks });
+    expect(html).toContain('<span class="detail-status">Working</span>');
+    expect(html).not.toContain('Waiting for delegated ticket');
+    const card = renderToStaticMarkup(React.createElement(TaskCard, {
+      task: waiting, children: [working], busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+      onMoveToBacklog: noop, onRetry: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+    }));
+    expect(card).toContain('<span class="task-stage blue">Working</span>');
+    expect(card).not.toContain('card-waiting');
+  });
   it('offers Move to backlog for in-progress details and Start task once deferred', () => {
     const working = { ...child, stage: 'execution' as const, execution: 'running' as const, evidence: 'pending' as const, result: undefined };
     expect(buttonLabels(detail(working))).toContain('Move to backlog');

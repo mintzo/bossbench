@@ -27,4 +27,12 @@ describe('optional live activity', () => {
       expect(html).not.toContain('npm test');
     }
   });
+  it('shows delegated work without reviving the parent’s stale running tools', () => {
+    const parent = { ...task, id: 'parent', stage: 'ready', execution: 'waiting', childTaskIds: [task.id], waitingReason: 'Waiting for delegated ticket' } as Task;
+    const html = renderToStaticMarkup(React.createElement(ActivityContents, { task: parent, tasks: [parent, task], activity }));
+    expect(html).toContain('<strong>Working</strong>');
+    expect(html).toContain('status-dot blue');
+    expect(html).toContain('Open a ticket to see its live activity');
+    expect(html).not.toMatch(/npm test|No recent activity reported|Waiting for delegated ticket/);
+  });
 });

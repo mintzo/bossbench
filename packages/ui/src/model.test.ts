@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../contracts/src/index';
-import { canComplete, canEditTaskScheduling, canMoveToBacklog, columnFor, latestUpdate, parseResourceKeys, taskStatus } from './model';
+import { canComplete, canEditTaskScheduling, canMoveToBacklog, columnFor, isWaiting, latestUpdate, parseResourceKeys, taskStatus } from './model';
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
@@ -54,6 +54,42 @@ describe('result acceptance controls', () => {
 });
 
 describe('dependency and queue presentation', () => {
+  const parent = { ...ready, id: 'parent', stage: 'ready', execution: 'waiting', childTaskIds: ['child'] } as Task;
+  const child = { ...ready, id: 'child', parentTaskId: parent.id, stage: 'execution', execution: 'running' } as Task;
+  it('shows a waiting or queued parent as working while a delegated ticket runs', () => {
+    for (const execution of ['waiting', 'queued'] as const) {
+      const task = { ...parent, execution };
+      for (const stage of ['execution', 'validation'] as const) {
+        const tasks = [task, { ...child, stage }];
+        expect(taskStatus(task, tasks)).toBe('Working');
+        expect(isWaiting(task, tasks)).toBe(false);
+        expect(task.execution).toBe(execution);
+      }
+    }
+  });
+  it('keeps actual waits visible and returns to waiting when no ticket is running', () => {
+    for (const execution of ['queued', 'waiting', 'idle', 'blocked', 'failed', 'interrupted'] as const) {
+      const tasks = [parent, { ...child, execution }];
+      expect(taskStatus(parent, tasks)).toBe('Waiting');
+      expect(isWaiting(parent, tasks)).toBe(true);
+    }
+    expect(taskStatus(parent, [{ ...child, id: 'unrelated' }])).toBe('Waiting');
+    expect(taskStatus({ ...parent, childTaskIds: [] }, [child])).toBe('Waiting');
+    expect(taskStatus(parent)).toBe('Waiting');
+    for (const stage of ['backlog', 'results', 'complete', 'cancelled'] as const) {
+      expect(taskStatus(parent, [{ ...child, stage }])).toBe('Waiting');
+    }
+  });
+  it('preserves parent attention, finished states, and its own active phase', () => {
+    const question: NonNullable<Task['intervention']> = { id: 'q', kind: 'question', prompt: 'Choose a color', choices: [], createdAt: '' };
+    expect(taskStatus({ ...parent, intervention: question }, [child])).toBe('Needs your answer');
+    expect(taskStatus({ ...parent, intervention: { ...question, kind: 'permission' } }, [child])).toBe('Permission needed');
+    expect(taskStatus({ ...parent, execution: 'blocked' }, [child])).toBe('Needs attention');
+    for (const [stage, label] of [['backlog', 'Backlog'], ['results', 'Results ready'], ['complete', 'Complete'], ['cancelled', 'Cancelled']] as const) {
+      expect(taskStatus({ ...parent, stage, execution: 'idle' }, [child])).toBe(label);
+    }
+    expect(taskStatus({ ...parent, stage: 'validation', execution: 'running' }, [child])).toBe('Checking');
+  });
   it('shows automatic repair progress while preserving recovery and checking status',()=>{
     const repairing={...ready,stage:'execution',execution:'running',repair:{automatic:true}} as Task;
     expect(taskStatus(repairing)).toBe('Fixing checks');

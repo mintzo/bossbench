@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { ProjectView, ProviderId, SchedulingSettings, Task } from '../../contracts/src/index';
-import { canEditTaskScheduling, parseResourceKeys, providerNames, taskStatus } from './model';
+import { canEditTaskScheduling, hasRunningTickets, parseResourceKeys, providerNames, taskStatus } from './model';
 
 export function validScheduling(value: SchedulingSettings): boolean {
   const limit = (number: number) => Number.isInteger(number) && number >= 1 && number <= 32;
@@ -16,7 +16,7 @@ export function TaskSchedulingFields({ tasks, taskId, dependsOn, resources, onDe
     <fieldset className="dependency-picker"><legend>Wait for other tasks</legend><p className="field-note">This work starts after the selected tasks are complete.</p>
       {candidates.length ? <div className="dependency-options">{candidates.map(task => <label key={task.id} className="dependency-option">
         <input type="checkbox" checked={dependsOn.includes(task.id)} onChange={event => onDependencies(event.target.checked ? [...dependsOn, task.id] : dependsOn.filter(value => value !== task.id))}/>
-        <span>{task.title}</span><small className={task.stage === 'complete' ? 'dependency-complete' : ''}>{taskStatus(task)}</small>
+        <span>{task.title}</span><small className={task.stage === 'complete' ? 'dependency-complete' : ''}>{taskStatus(task, tasks)}</small>
       </label>)}</div> : <p className="scheduling-empty">No other tasks to wait for yet.</p>}
     </fieldset>
     <label className="resource-label">Shared resources <span>Optional</span><input value={resources} onChange={event => onResources(event.target.value)} placeholder="e.g. demo-database, shared-test-account" aria-describedby="resource-help"/></label>
@@ -36,8 +36,8 @@ export function TaskSchedulingSection({ task, project, busy, onSave }: { task: T
   return <section className="detail-section scheduling-section">
     <div className="section-heading"><h2>Timing & shared resources</h2>{editable && !editing && <button className="text-button" onClick={() => setEditing(true)}>Edit timing</button>}</div>
     {editing ? <><TaskSchedulingFields tasks={project.tasks} taskId={task.id} dependsOn={dependsOn} resources={resources} onDependencies={setDependsOn} onResources={setResources}/><div className="scheduling-actions"><button className="secondary-button small" onClick={() => setEditing(false)}>Cancel</button><button className="primary-button small" disabled={busy || !valid} onClick={async () => { if (await onSave(dependsOn, keys)) setEditing(false); }}>Save timing</button></div>{!valid && <p className="field-error">Use up to 100 dependencies or resource names. Each resource name can contain up to 200 characters.</p>}</> : <>
-      {task.waitingReason && <p className="waiting-detail"><span className="status-dot slate"/>{task.waitingReason}</p>}
-      {!!task.dependsOn?.length ? <ul className="dependency-status-list">{task.dependsOn.map(dependencyId => { const dependency = project.tasks.find(candidate => candidate.id === dependencyId); return <li key={dependencyId}><span className={`status-dot ${dependency?.stage === 'complete' ? 'green' : 'slate'}`}/><span>{dependency?.title || 'Unavailable prerequisite'}</span><small>{dependency ? taskStatus(dependency) : 'Needs attention'}</small></li>; })}</ul> : <p className="scheduling-note">No prerequisite tasks.</p>}
+      {!hasRunningTickets(task, project.tasks) && task.waitingReason && <p className="waiting-detail"><span className="status-dot slate"/>{task.waitingReason}</p>}
+      {!!task.dependsOn?.length ? <ul className="dependency-status-list">{task.dependsOn.map(dependencyId => { const dependency = project.tasks.find(candidate => candidate.id === dependencyId); return <li key={dependencyId}><span className={`status-dot ${dependency?.stage === 'complete' ? 'green' : 'slate'}`}/><span>{dependency?.title || 'Unavailable prerequisite'}</span><small>{dependency ? taskStatus(dependency, project.tasks) : 'Needs attention'}</small></li>; })}</ul> : <p className="scheduling-note">No prerequisite tasks.</p>}
       {!!task.resources?.length && <div className="resource-tags" aria-label="Shared resources">{task.resources.map(resource => <span key={resource}>{resource}</span>)}</div>}
       {!editable && <p className="field-note">Timing is fixed once a task’s first run starts.</p>}
     </>}

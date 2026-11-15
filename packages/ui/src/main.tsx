@@ -104,7 +104,7 @@ function App() {
   const recoveries = project?.tasks.filter(task => needsRecovery(task) || task.intervention?.kind === 'recovery') || [];
   const results = rootTasks.filter(canComplete);
   const active = project?.tasks.filter(t => t.execution === 'running') || [];
-  const pendingJobs = project?.tasks.filter(isWaiting) || [];
+  const pendingJobs = project?.tasks.filter(task => isWaiting(task, project.tasks)) || [];
   const done = rootTasks.filter(t => t.stage === 'complete');
   const renderCard = (task: Task, nested = false): React.ReactNode => {
     const children = (task.childTaskIds || []).map(childId => project!.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
