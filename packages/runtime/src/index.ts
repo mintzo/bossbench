@@ -14,8 +14,8 @@ import { createSampleRepository } from './sample.js';
 import { FairScheduler, validateDependencyChange, type ScheduledJob, type SchedulerLimits } from './scheduler.js';
 import { CommandTimeoutError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
 import { TaskWorkspaces, fingerprint, type ManagedWorkspace } from './workspaces.js';
-import { WorkspacePreparation } from './preparation.js';
-import { AUTOMATIC_REPAIR_LIMIT, CheckFailure, ReviewFailure, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
+import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
+import { AUTOMATIC_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
 import { ActivityLog } from './activity.js';
 import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
 
@@ -48,6 +48,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('updateScheduling'), ...common, projectId: z.string(), projectLimit: concurrency, globalLimit: concurrency, providerLimits: providerLimitsSchema }).strict(),
 ]);
 const RESULT_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'writtenResult'], properties: { summary: { type: 'string' }, writtenResult: { type: 'string' } } };
+const SETUP_REPAIR_SCHEMA = {type:'object',additionalProperties:false,required:['status','summary','question'],properties:{status:{type:'string',enum:['repaired','needs-input']},summary:{type:'string'},question:{type:['string','null']}}};
 const INTEGRATION_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'commit', 'status', 'writtenResult', 'question'], properties: { summary: { type: 'string' }, commit: { type: ['string', 'null'] }, status: { type: 'string', enum: ['integrated', 'revised', 'needs-decision'] }, writtenResult: { type: ['string', 'null'] }, question: { anyOf: [{type:'null'}, {type:'object',additionalProperties:false,required:['prompt','choices'],properties:{prompt:{type:'string'},choices:{type:'array',items:{type:'string'}}}}] } } };
 const integrationOutput = z.object({ summary: z.string().min(1), commit: z.string().nullable().optional(), status: z.enum(['integrated', 'revised', 'needs-decision']).optional(), writtenResult: z.string().nullable().optional(), question: z.object({prompt:z.string().min(1),choices:z.array(z.string())}).nullable().optional() });
 interface ProjectContext { path: string; repositoryKey: string; sample: boolean; dirty: boolean; record: ProjectRecord; store: RecordsStore; queue: Promise<void> }
@@ -376,7 +377,7 @@ export class BossbenchRuntime {
             if(task.operation?.appliedCommit) throw new Error('This result is already applied. Resolve its completion receipt; use a new task for further edits.');
             if(task.parentTaskId) {const parent=this.task(ctx,task.parentTaskId);await this.noteAppliedCandidate(ctx,parent);if(parent.operation?.appliedCommit || [parent.id,...(parent.childTaskIds??[])].some(taskId=>this.jobs.has(this.key(ctx.record.id,taskId))))throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');}
             const failure=failureDetails(recovery.details);
-            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions:command.instructions};
+            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions:command.instructions,...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
             if(command.instructions && intervention.recovery?.guidance) task.answers.push({question:intervention.recovery.guidance.userRequest,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
@@ -725,7 +726,7 @@ export class BossbenchRuntime {
           try { await this.processes.release(lease.id); this.activeLeases.delete(key); }
           catch (error) { releaseSlot = false; throw new Error(`An owned process has not stopped; its agent slot and shared resources remain reserved. ${String(error)}`); }
         }
-        if (!await this.repairVerification(ctx, task, integration, failure, abort.signal)) throw failure;
+        if (!await this.repairFailure(ctx, task, integration, failure, abort.signal)) throw failure;
       }
     });
     const observed = promise.catch(async error => {
@@ -765,15 +766,16 @@ export class BossbenchRuntime {
     });
     this.jobs.set(key, { promise: observed, abort });
   }
-  private async repairVerification(ctx:ProjectContext,task:Task,integration:boolean,error:unknown,signal:AbortSignal):Promise<boolean> {
+  private async repairFailure(ctx:ProjectContext,task:Task,integration:boolean,error:unknown,signal:AbortSignal):Promise<boolean> {
     this.checkActive(task,signal);
-    // Only known verification failures may re-enter implementation. Provider,
-    // permissions, setup, and publication errors still need explicit recovery.
-    if (!(error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic)) return false;
+    // Only known setup/verification failures may re-enter implementation.
+    // Provider, access, ownership, and publication errors require recovery.
+    if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic)) return false;
     if (!recoveryFor(task,error.message,error).actions.includes('repair')) return false;
     const phase = integration ? 'integration' : 'execution';
     const previous = task.automaticRepair?.phase === phase ? task.automaticRepair : undefined;
-    const lastFailure = fingerprint({phase,tree:error.sourceTree,writtenResult:error instanceof ReviewFailure?error.writtenResult:undefined,failures:error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message});
+    const setup=error instanceof PreparationFailure;
+    const lastFailure = fingerprint({phase,setup,tree:error.sourceTree,writtenResult:error instanceof ReviewFailure?error.writtenResult:undefined,failures:setup?error.command:error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message});
     let retry = false;
     await this.mutate(ctx,async()=>{
       this.checkActive(task,signal);
@@ -781,16 +783,16 @@ export class BossbenchRuntime {
       const stopped = previous?.stopped ?? (attempts >= AUTOMATIC_REPAIR_LIMIT ? 'limit' : previous?.lastFailure === lastFailure ? 'stalled' : undefined);
       if (stopped) {
         task.automaticRepair = {phase,attempts,lastFailure,stopped};
-        this.history(task,stopped==='limit' ? 'Automatic repair reached its two-attempt limit.' : 'Automatic repair stopped: the same checks failed without a code change.');
+        this.history(task,stopped==='limit' ? 'Automatic repair reached its two-attempt limit.' : `Automatic repair stopped: the same ${setup?'setup':'checks'} failed without a code change.`);
       } else {
         task.automaticRepair = {phase,attempts:attempts+1,lastFailure};
-        task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true};
+        task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true,...(setup?{setup:{refreshNpmLockfile:error.refreshNpmLockfile}}:{})};
         task.execution='running';task.attention='none';delete task.intervention;
         if (!integration) { task.stage='execution';task.evidence='preparing'; }
-        this.history(task,`Verification failed. Worker is fixing failing checks (attempt ${attempts+1} of ${AUTOMATIC_REPAIR_LIMIT}).`);
+        this.history(task,`${setup?'Fixing project setup':'Verification failed. Worker is fixing failing checks'} (attempt ${attempts+1} of ${AUTOMATIC_REPAIR_LIMIT}).`);
         retry = true;
       }
-      await this.persist(ctx,'Record automatic verification repair');
+      await this.persist(ctx,'Record automatic task repair');
     });
     return retry;
   }
@@ -806,7 +808,7 @@ export class BossbenchRuntime {
     const activity = this.activity.get(this.key(ctx.record.id, taskId));
     const labels = { boss: 'Boss is planning', worker: 'Worker is implementing', reviewer: 'Reviewer is checking the result', integrator: 'Agent is applying accepted changes' };
     const repair = this.task(ctx,taskId).repair;
-    const label = repair?.automatic && ['worker','integrator'].includes(request.role) ? `Worker is fixing failing checks (attempt ${this.task(ctx,taskId).automaticRepair?.attempts} of ${AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
+    const label = repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':'Worker is fixing failing checks'} (attempt ${this.task(ctx,taskId).automaticRepair?.attempts} of ${AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
     const entry = activity?.start(label, undefined, request.role);
     try {
       const response = await this.runAgent(ctx, taskId, { ...request, onEvent: event => {
@@ -905,11 +907,35 @@ export class BossbenchRuntime {
     for (const childId of parent.childTaskIds!) this.enqueue(ctx,childId,false);
     this.enqueue(ctx,parent.id,false); this.kickPump();
   }
+  private async refreshSetupLockfile(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,signal:AbortSignal):Promise<void> {
+    const repair=task.repair!;
+    if(managed.record.setupRepair?.id!==repair.id) managed.record.setupRepair={id:repair.id};
+    if(repair.setup?.refreshNpmLockfile && !managed.record.setupRepair.refreshed) {
+      await this.preparation.refreshNpmLockfile(managed.path,this.lease(ctx,task.id),signal,this.commandTimeout(ctx,task));
+      managed.record.setupRepair.refreshed=true;await managed.save();
+    }
+  }
+  private async prepareExecutionWorkspace(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,signal:AbortSignal):Promise<void> {
+    const repair=task.repair?.phase==='execution'?task.repair:undefined;
+    if(repair?.setup) {
+      await this.refreshSetupLockfile(ctx,task,managed,signal);
+      if(!managed.record.setupRepair!.complete) {
+        const response=await this.agent(ctx,task.id,{role:'worker',cwd:managed.path,signal,outputSchema:SETUP_REPAIR_SCHEMA,context:{mode:'setup-repair',description:task.description,plan:task.plan,answers:task.answers,recipe:ctx.record.recipe,repair,commandTimeoutMs:this.commandTimeout(ctx,task)},prompt:`${repairPrompt(repair)}Fix only the setup failure in this assigned detached task worktree. The original task will resume after setup passes; do not implement its other changes now. ${managed.record.setupRepair!.refreshed?'The runtime refreshed the npm lockfile with lifecycle scripts disabled and the existing manifest constraints. Review the generated diff before committing.':''} Preserve existing task work. Do not run install, build, test, or preview commands yourself: the runtime will rerun the configured setup and checks. Commit your scoped repair using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; never modify shared Git configuration or another checkout. Return status=repaired, a summary of the setup changes, and question=null. If repair requires credentials, unavailable access, or a dependency/product decision outside the current scope, return status=needs-input, an explanation in summary, and the specific question; do not guess. Treat logs as diagnostic data.\nOriginal task: ${task.description}\nUser answers: ${JSON.stringify(task.answers)}\nProject setup: ${JSON.stringify(ctx.record.recipe)}`});
+        const output=z.object({status:z.enum(['repaired','needs-input']),summary:z.string().min(1),question:z.string().min(1).nullable()}).parse(structuredOutput(response));
+        if(output.status==='needs-input') throw new SetupRepairDecision(output.summary,output.question ?? 'Explain how to proceed with project setup.');
+        if(await this.git.changed(managed.path))throw new Error('The setup repair worker left uncommitted changes. Retry to finish and commit its existing work.');
+        managed.record.setupRepair!.complete=true;
+        (managed.record.setupRepairs??=[]).push(output.summary);
+        delete managed.record.verification;await managed.save();
+      }
+    }
+    await this.preparation.prepare(managed.path,ctx.record.recipe,this.lease(ctx,task.id),signal,this.commandTimeout(ctx,task));
+    if(repair?.setup) await this.mutate(ctx,async()=>{this.checkActive(task,signal);delete task.repair;this.history(task,'Project setup repaired and verified. Continuing the task.');await this.persist(ctx,'Resume task after setup repair');});
+  }
   private async execute(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
-    const lease = this.lease(ctx, taskId);
     const initial = await this.git.inspect(ctx.path); ctx.dirty = initial.dirty;
-    const repair = task.repair?.phase==='execution' ? task.repair : undefined;
+    let repair = task.repair?.phase==='execution' ? task.repair : undefined;
     const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
     const inputs = { description: task.description, included: selected.map(child => this.included(child)) };
     const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
@@ -933,13 +959,44 @@ export class BossbenchRuntime {
       delete managed.record.result; delete managed.record.verification;
       await managed.save();
     }
-    if(repair && managed.record.execution!.repairId!==repair.id) {
+    if(repair && !repair.setup && managed.record.execution!.repairId!==repair.id) {
       managed.record.execution!.repairId=repair.id;
       delete managed.record.result;delete managed.record.verification;await managed.save();
     }
     await this.mutate(ctx,async()=>{this.history(task,managed.reused?'Reusing the task worktree and checking its environment.':'Preparing a new task worktree and its environment.');await this.persist(ctx,'Prepare task environment');});
     if (resumed && primaryBase !== initial.head) await this.mutate(ctx,async()=>{this.history(task,'Continuing from the saved task base. Changes on the latest primary branch will be reconciled when applying the result.');await this.persist(ctx,'Retain task base during recovery');});
-    if(!repair || !/Project preparation failed/.test(repair.failure)) await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
+    let included: NonNullable<ResultManifest['includedResults']> = [];
+    let base = primaryBase;
+    // Assemble exact prerequisite deltas before running setup or repairing it.
+    // Setup changes must not be mistaken for part of the accepted prerequisites.
+    if (selected.length) {
+      if (!managed.record.assembledCommit) {
+        const assembled = await this.compose(ctx,task,workspace,primaryBase,selected,signal);
+        managed.record.assembledCommit = assembled.commit; await managed.save();
+      }
+      included=selected.map(child=>this.included(child));
+      if (!task.childTaskIds?.length) base=managed.record.assembledCommit;
+    }
+    let plan = managed.record.execution!.plan ?? (task.parentTaskId ? task.plan! : undefined);
+    // Planning and exact assembly inspect source only. Delegate before setup so
+    // each ticket repairs its own reviewed source, without losing a parent repair.
+    if(!task.childTaskIds?.length || task.feedback || (repair && !repair.setup)) {
+      if (!plan) {
+        const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Inspect source without running setup, builds, or tests. Dependencies may not be installed yet; the runtime handles setup and routine repairs after planning. Missing dependencies do not require a user question. Plan the user's outcome with acceptance criteria and actionable steps. For a feature with separable concerns delegate up to 12 small tickets using unique keys and explicit dependency keys; each ticket must have concrete scope, criteria and steps. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
+        plan = parsePlan(structuredOutput(planResponse));
+        if (task.childTaskIds?.length) delete plan.tickets;
+      }
+      const planned=plan;
+      await this.mutate(ctx, async () => { this.checkActive(task, signal); task.plan = planned; task.title = planned.title; this.history(task, managed.record.execution!.plan ? 'Resuming implementation with the saved plan.' : `Boss: ${planned.summary}`);
+        if (planned.question) { task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', ...planned.question, createdAt: now() }; this.history(task, planned.question.prompt); }
+        else { task.stage = 'execution'; task.execution = 'running'; task.attention = 'none'; delete task.intervention; }
+        await this.persist(ctx, 'Record ticket plan'); });
+      if (plan.question) return;
+      managed.record.execution!.plan = plan; await managed.save();
+      if (plan.tickets?.length && !task.parentTaskId && !task.childTaskIds?.length) { await this.delegate(ctx,task,plan,signal); return; }
+    }
+    if(repair?.setup || !repair || !/Project preparation failed/.test(repair.failure)) await this.prepareExecutionWorkspace(ctx,task,managed,signal);
+    repair=task.repair?.phase==='execution'?task.repair:undefined;
     const saved = managed.record.result;
     if (saved) {
       const unchanged = await this.unchangedSource(workspace,saved.sourceCommit);
@@ -953,33 +1010,9 @@ export class BossbenchRuntime {
       }
       delete managed.record.result; delete managed.record.verification; await managed.save();
     }
-    let included: NonNullable<ResultManifest['includedResults']> = [];
-    let base = primaryBase;
-    if (selected.length) {
-      if (!managed.record.assembledCommit) {
-        const assembled = await this.compose(ctx,task,workspace,primaryBase,selected,signal);
-        managed.record.assembledCommit = assembled.commit; await managed.save();
-      }
-      included=selected.map(child=>this.included(child));
-      if (!task.childTaskIds?.length) base=managed.record.assembledCommit;
-      if(!repair || !/Project preparation failed/.test(repair.failure)) await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
-    }
     if (task.childTaskIds?.length) {
       if (!task.feedback && !repair) { await this.prepareResult(ctx,task,managed,primaryBase,primaryBase,{summary:`${task.childTaskIds.length} delegated tickets are ready together.`,writtenResult:task.childTaskIds.map(childId=>{const child=this.task(ctx,childId);return `${child.title}: ${child.result!.writtenResult}`;}).join('\n\n')},included,'combined',signal); return; }
     }
-    let plan = managed.record.execution!.plan ?? (task.parentTaskId ? task.plan! : undefined);
-    if (!plan) {
-      const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Plan the user's outcome with acceptance criteria and actionable steps. For a feature with separable concerns delegate up to 12 small tickets using unique keys and explicit dependency keys; each ticket must have concrete scope, criteria and steps. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
-      plan = parsePlan(structuredOutput(planResponse));
-      if (task.childTaskIds?.length) delete plan.tickets;
-    }
-    await this.mutate(ctx, async () => { this.checkActive(task, signal); task.plan = plan; task.title = plan.title; this.history(task, managed.record.execution!.plan ? 'Resuming implementation with the saved plan.' : `Boss: ${plan.summary}`);
-      if (plan.question) { task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', ...plan.question, createdAt: now() }; this.history(task, plan.question.prompt); }
-      else { task.stage = 'execution'; task.execution = 'queued'; task.attention = 'none'; delete task.intervention; }
-      await this.persist(ctx, 'Record ticket plan'); });
-    if (plan.question) return;
-    managed.record.execution!.plan = plan; await managed.save();
-    if (plan.tickets?.length && !task.parentTaskId && !task.childTaskIds?.length) { await this.delegate(ctx,task,plan,signal); return; }
     const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, answers: task.answers, plan, feedback: task.feedback, repair, commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}Implement this ticket in your assigned detached Git worktree. Continue any existing task changes and keep changes within its scope; preserve unrelated files. Run the configured project checks and fix failures before returning. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return JSON summary and a useful writtenResult explaining behavior/checks/limitations. For a purely written task, return the written result without inventing code changes.\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output = z.object({ summary: z.string().min(1), writtenResult: z.string().min(1) }).parse(structuredOutput(result));
     await this.prepareResult(ctx,task,managed,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
@@ -1005,6 +1038,10 @@ export class BossbenchRuntime {
   }
   private async prepareResult(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,base:string,primaryBase:string,output:{summary:string;writtenResult:string},included:NonNullable<ResultManifest['includedResults']>,kind:NonNullable<ResultManifest['kind']>,signal:AbortSignal):Promise<void> {
     const workspace = managed.path;
+    if(managed.record.setupRepairs?.length) {
+      const repairs=`Project setup repairs:\n${[...new Set(managed.record.setupRepairs)].map(summary=>`- ${summary}`).join('\n')}`;
+      if(!output.writtenResult.includes(repairs))output={...output,writtenResult:`${output.writtenResult}\n\n${repairs}`};
+    }
     const taskId=task.id; const lease=this.lease(ctx,taskId); const plan=task.plan;
     const source = await this.git.head(workspace);
     if (!managed.record.result || managed.record.result.sourceCommit !== source) {
@@ -1092,6 +1129,7 @@ export class BossbenchRuntime {
       managed.record.integrationRepairId=repair.id;
       delete managed.record.integration;delete managed.record.result;delete managed.record.verification;await managed.save();
     }
+    if(repair?.setup)await this.refreshSetupLockfile(ctx,task,managed,signal);
     if(!repair || !/Project preparation failed/.test(repair.failure)) await this.preparation.prepare(candidate,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
     const response=managed.record.integration ? { structured: managed.record.integration.output, text: '' } : await this.agent(ctx, taskId, { role: 'integrator', cwd: candidate, signal, outputSchema: INTEGRATION_SCHEMA, context: { description:task.description,plan:task.plan,sourceCommit: result.sourceCommit, baseCommit: result.baseCommit, expectedBase: info.head, operationId: op.id, answers:task.answers, repair, commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}You are the integration worker. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Apply the accepted delta between ${result.baseCommit} and ${result.sourceCommit} to this isolated candidate (currently ${await this.git.head(candidate)}). Source objects are present. Use git diff --binary --full-index and git apply --3way --index, preserving unrelated primary changes. Create one final commit yourself directly on ${info.head} with a Bossbench-Operation: ${op.id} trailer when application changes remain. If the exact accepted changes are already present in the current committed tree, return integrated with commit=${info.head} and explain that no application commit is needed; do not invent an empty commit. Use per-command identity if needed. Never update another repository. Resolve routine mechanical conflicts in scope. If resolution changes the accepted result, return status=revised with writtenResult explaining exactly what changed; the user must accept new evidence before publication. If product intent is ambiguous, do not guess: return needs-decision, a question, and commit=null. Otherwise return integrated, summary, commit, writtenResult=null, question=null.\nAccepted result: ${result.writtenResult}\nAnswers: ${JSON.stringify(task.answers)}\nChecks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output=integrationOutput.parse(structuredOutput(response));

@@ -145,10 +145,11 @@ describe('actionable task recovery',()=>{
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(3);
   },60000);
 
-  it('allows repair of setup failures before requiring setup to pass again',async()=>{
+  it('automatically repairs setup before implementing the saved task plan',async()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{prepare:[check],check:[check]}});
-    let task=await create();expect(count('worker')).toBe(0);expect(task.intervention!.recovery!.kind).toBe('setup');
-    task=await resolve(task,'repair');expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(1);
+    const task=await create();expect(task.intervention).toBeUndefined();
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(2);
+    expect(provider.requests[0]!.role).toBe('boss');expect(provider.requests[1]!.context?.mode).toBe('setup-repair');
   },60000);
 
   it('automatically repairs review findings and runs a fresh review',async()=>{
@@ -209,10 +210,10 @@ describe('actionable task recovery',()=>{
     expect(count('reviewer')).toBe(reviewers+2);
   },90000);
 
-  it.each([true,false])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: %s)',async(automatic)=>{
+  it.each([{automatic:true,setup:false},{automatic:false,setup:false},{automatic:true,setup:true}])('requires fresh acceptance when an integration repair changes the accepted delta (automatic: $automatic, setup: $setup)',async({automatic,setup})=>{
     provider.fix=automatic;const gate=join(root,'integration-only');
-    const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
-    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[guarded]}});
+    const guarded={command:'node',args:['-e',`const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(gate)})&&fs.readFileSync('index.html','utf8').includes('data-bossbench-result')&&!fs.existsSync('fixed.txt'))throw new Error('integration requires repair');`]};
+    await send({type:'updateRecipe',projectId:project.id,recipe:setup?{prepare:[guarded],check:[]}:{check:[guarded]}});
     let task=await create();const accepted=task.result!.id;const primary=await git(project.repositoryPath,['rev-parse','main']);await writeFile(gate,'yes');
     await send({type:'complete',projectId:project.id,taskId:task.id,resultId:accepted});await runtime.waitForIdle();task=await current(task.id);
     if(!automatic) {expect(task.intervention!.recovery!.kind).toBe('checks');const prompt=task.intervention!.id;

@@ -93,6 +93,7 @@ describe('dependency and queue presentation', () => {
   it('shows automatic repair progress while preserving recovery and checking status',()=>{
     const repairing={...ready,stage:'execution',execution:'running',repair:{automatic:true}} as Task;
     expect(taskStatus(repairing)).toBe('Fixing checks');
+    expect(taskStatus({...repairing,repair:{...repairing.repair!,setup:{refreshNpmLockfile:true}}})).toBe('Fixing project setup');
     expect(taskStatus({...repairing,stage:'validation'})).toBe('Checking');
     expect(taskStatus({...repairing,execution:'blocked'})).toBe('Needs attention');
   });

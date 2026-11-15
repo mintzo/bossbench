@@ -62,7 +62,7 @@ export interface Task {
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
-  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean };
+  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean } };
   automaticRepair?: { phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
   /** Task IDs identify the one accountable ticket in each outcome for M2. */
   dependsOn?: string[]; resources?: string[]; waitingReason?: string;

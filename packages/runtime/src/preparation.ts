@@ -8,11 +8,36 @@ import { fingerprint, readJson, writeJson } from './workspaces.js';
 
 interface Installed { fingerprint: string; installation: string }
 const optionalFile = async (file: string) => readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+export const npmLockfileMismatch = (message:string):boolean => /npm ci.*can only install packages[\s\S]*in sync/i.test(message);
 
-/** Setup is owned by the runtime, before agents and before verification. */
+export class PreparationFailure extends Error {
+  constructor(message: string, readonly sourceTree: string | undefined, readonly command: CommandSpec | undefined, readonly refreshNpmLockfile = false) { super(message); }
+  get needsAccess(): boolean {
+    return /(?:npm (?:error|ERR!)\s+(?:code\s+)?(?:E401|E403|E404|ENEEDAUTH|EACCES|EPERM|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|ETIMEDOUT|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|EBADENGINE)\b)|(?:spawn \S+ (?:ENOENT|EACCES|EPERM))|(?:authentication required|permission denied|operation not permitted|unable to authenticate)/i.test(this.message);
+  }
+}
+
+/** Setup is owned by the runtime, before implementation and verification. */
 export class WorkspacePreparation {
   private customPrepared = new Map<string, string>();
   constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => ((status: 'complete' | 'failed' | 'interrupted') => void) | undefined) {}
+
+  async refreshNpmLockfile(workspace: string, lease: ResourceLease, signal: AbortSignal, timeoutMs: number): Promise<void> {
+    // Resolve within the existing manifest constraints; lifecycle scripts and
+    // force/legacy-peer-deps bypasses are deliberately excluded from this step.
+    const command = {command:'npm',args:['install','--package-lock-only','--ignore-scripts','--include=dev','--prefer-offline','--no-audit','--no-fund']};
+    const finish = this.observe?.(lease,command);
+    const cache=join(this.directory,'cache','npm');await mkdir(cache,{recursive:true});
+    try { await this.processes.run({command,cwd:workspace,lease,signal,timeoutMs,env:{npm_config_cache:cache}});finish?.('complete'); }
+    catch(error) {finish?.(signal.aborted?'interrupted':'failed');throw await this.failure(workspace,error,command);}
+  }
+
+  private async failure(workspace:string,error:unknown,command?:CommandSpec,automaticInstall=false):Promise<PreparationFailure> {
+    const message=error instanceof Error?error.message:String(error);
+    // Include tracked edits left by setup so a changed source counts as progress.
+    const sourceTree=await Promise.all([git(workspace,['rev-parse','HEAD^{tree}']),git(workspace,['diff','HEAD','--'])]).then(values=>fingerprint(values)).catch(()=>undefined);
+    return new PreparationFailure(`Project preparation failed. ${message}`,sourceTree,command,automaticInstall && npmLockfileMismatch(message));
+  }
 
   private async installation(workspace: string): Promise<string | undefined> {
     const lock = await optionalFile(join(workspace, 'node_modules', '.package-lock.json'));
@@ -30,7 +55,9 @@ export class WorkspacePreparation {
   }
 
   async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = recipe.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS): Promise<void> {
+    let failedCommand:CommandSpec|undefined;let automaticInstall=false;
     const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv) => {
+      failedCommand=command;
       const finish = this.observe?.(lease, command);
       try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); finish?.('complete'); return output; }
       catch (error) { finish?.(signal?.aborted ? 'interrupted' : 'failed'); throw error; }
@@ -55,7 +82,9 @@ export class WorkspacePreparation {
           const cache = join(this.directory, 'cache', 'npm');
           await mkdir(cache, { recursive: true });
           const locked = inputs.some(([file, contents]) => ['package-lock.json', 'npm-shrinkwrap.json'].includes(file!) && contents !== null);
+          automaticInstall=locked;
           await run({ command: 'npm', args: [locked ? 'ci' : 'install', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund', ...(locked ? [] : ['--package-lock=false'])] }, { npm_config_cache: cache });
+          automaticInstall=false;
           const installed = await this.installation(workspace);
           if (!installed) throw new Error('npm did not produce a complete dependency installation.');
           await writeJson(receiptPath, { fingerprint: key, installation: installed });
@@ -73,7 +102,7 @@ export class WorkspacePreparation {
         }
       }
     } catch (error) {
-      throw new Error(`Project preparation failed. ${error instanceof Error ? error.message : String(error)}`);
+      throw await this.failure(workspace,error,failedCommand,automaticInstall);
     }
   }
 }

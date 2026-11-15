@@ -12,7 +12,7 @@ export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,o
     <span className="section-kicker"><Icon name="alert" size={16}/> Needs attention</span>
     <div className="recovery-explanation"><h3>What is blocking this?</h3><p>{recoveryIssue(recovery)}</p></div>
     <div className="recovery-explanation"><h3>What I need from you</h3><p>{recoveryRequest(recovery)}</p></div>
-    {task.automaticRepair?.stopped && <p className="field-note">{task.automaticRepair.stopped==='limit'?'The worker tried two automatic repairs. Choose how to continue.':'Automatic repair stopped because the same checks failed without a code change.'}</p>}
+    {task.automaticRepair?.stopped && <p className="field-note">{task.automaticRepair.stopped==='limit'?'The worker tried two automatic repairs. Choose how to continue.':'Automatic repair stopped because the same failure recurred without a code change.'}</p>}
     <p className="field-note">Completed work is preserved. Any repair must pass verification before the result is ready.</p>
     {recovery.actions.includes('repair') && <label className="recovery-guidance">Your reply or guidance (optional)<textarea aria-label="Your reply or guidance" rows={3} value={instructions} onChange={event=>onInstructions(event.target.value)} placeholder="Answer the request above or tell the agent how to proceed…"/></label>}
     <div className="answer-choices">

@@ -21,6 +21,8 @@ export interface WorkspaceRecord {
   assembledCommit?: string;
   integration?: { commit: string; output: unknown };
   execution?: { key: string; plan?: BossPlan; repairId?: string };
+  setupRepair?: { id: string; refreshed?: boolean; complete?: boolean };
+  setupRepairs?: string[];
   integrationRepairId?: string;
   result?: PreparedResult;
   verification?: { key: string; checks: CheckResult[]; review?: CheckResult };

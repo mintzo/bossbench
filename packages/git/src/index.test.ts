@@ -154,6 +154,19 @@ describe('RepositoryService real Git workflows', () => {
     expect((await service.verifyAcceptedCandidate(repo,source.head,source.head,base,source.head)).tree).toBe(await git(repo,['rev-parse',`${source.head}^{tree}`]));
     expect(await git(repo,['rev-list','--count','main'])).toBe('2');
   });
+  it('combines identical setup additions from independent tickets without accepting extra changes',async()=>{
+    const first=await candidate('setup-ready.txt','Same setup repair\n');
+    const second=await service.createWorktree(repo,path.join(directory,'second'),base);
+    await writeFile(path.join(second,'setup-ready.txt'),'Same setup repair\n');await writeFile(path.join(second,'ticket.txt'),'Second ticket\n');
+    await git(second,['add','.']);await git(second,['commit','-m','Second ticket with the same setup repair']);
+    const secondHead=await service.head(second);
+    const sources=[{baseCommit:base,sourceCommit:first.head},{baseCommit:base,sourceCommit:secondHead}];
+    expect((await service.verifyCombinedCandidate(second,secondHead,base,sources)).changedPaths.sort()).toEqual(['setup-ready.txt','ticket.txt']);
+    expect(await service.changed(second)).toBe(false);expect(await service.head(repo)).toBe(base);
+    await writeFile(path.join(second,'unaccepted.txt'),'Extra work\n');await git(second,['add','.']);await git(second,['commit','--amend','--no-edit']);
+    await expect(service.verifyCombinedCandidate(second,await service.head(second),base,sources)).rejects.toMatchObject({code:'ACCEPTED_CHANGE_MISMATCH'});
+    expect(await service.head(repo)).toBe(base);
+  });
   it('rejects an integration candidate that includes an unaccepted extra file', async () => {
     const source = await candidate();
     const integrated = await service.createWorktree(repo, path.join(directory, 'integration'), base);

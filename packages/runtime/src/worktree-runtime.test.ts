@@ -13,8 +13,8 @@ class PreparedProvider extends FakeAdapter {
   requests: AgentRunRequest[]=[];
   failWorker=false;
   override async run(request:AgentRunRequest) {
-    // Task roles, including assembly and integration, start prepared. Chat only reads source.
-    if(request.context?.mode!=='project-chat') expect(await readFile(join(request.cwd,'node_modules','fixture-tool','package.json'),'utf8')).toContain('fixture-tool');
+    // Task implementation starts prepared; conversation and exact assembly read source.
+    if(request.role!=='boss' && !request.context?.assemblyKind && request.context?.mode!=='setup-repair') expect(await readFile(join(request.cwd,'node_modules','fixture-tool','package.json'),'utf8')).toContain('fixture-tool');
     this.requests.push(request);
     if(request.role==='worker' && this.failWorker)throw new Error('Fixture interrupted worker');
     return super.run(request);
@@ -33,10 +33,10 @@ describe('runtime worktree lifecycle',()=>{
   });
   afterEach(async()=>{await runtime.shutdown();await rm(root,{recursive:true,force:true});});
 
-  it('reports preparation failure before starting an agent and retries without reinstalling healthy dependencies',async()=>{
+  it('reports an unresolved setup repair and retries without reinstalling healthy dependencies',async()=>{
     await send({type:'updateRecipe',projectId:project.id,recipe:{prepare:[{command:'node',args:['-e',"throw new Error('setup fixture failure')"]}],check:[]}});
     let task=await create('Prepare a nonvisual written report.');
-    expect(task.execution).toBe('blocked');expect(task.intervention!.prompt).toMatch(/Project preparation failed.*setup fixture failure/s);expect(provider.requests).toHaveLength(0);
+    expect(task.execution).toBe('blocked');expect(task.intervention!.prompt).toMatch(/Project preparation failed.*setup fixture failure/s);expect(provider.requests).toHaveLength(2);expect(provider.requests[1]!.context?.mode).toBe('setup-repair');
     await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});
     await send({type:'retryTask',projectId:project.id,taskId:task.id});await runtime.waitForIdle();task=await current(task.id);
     expect(task.stage,task.intervention?.prompt).toBe('results');
@@ -114,6 +114,6 @@ describe('runtime worktree lifecycle',()=>{
     await send({type:'startTask',projectId:project.id,taskId:task.id});await runtime.waitForIdle();
     const started=await current(task.id);
     expect(started.execution).toBe('blocked');expect(started.intervention!.prompt).toMatch(/Project preparation failed.*setup fixture failure/s);
-    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests).toHaveLength(4);expect(provider.requests[3]!.context?.mode).toBe('setup-repair');
   },60000);
 });

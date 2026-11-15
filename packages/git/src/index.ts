@@ -209,10 +209,11 @@ export class RepositoryService {
     const env = { GIT_INDEX_FILE: index }; const changedPaths = new Set<string>();
     try {
       await git(repo, ['read-tree', currentBase], { env });
-      // Git's three-way add/add path consults index stat entries even with --cached.
-      // Refresh only the private index; differing candidate files remain unchanged in its tree.
-      try { await git(repo,['update-index','--refresh'],{env}); } catch(error) {if((error as {code?:number}).code!==1)throw error;}
       for (const source of sources) {
+        // Each accepted delta can add a file that another delta also adds.
+        // Refresh stat entries after prior applies for Git's three-way add/add
+        // path. Only this private index is refreshed; its tree is unchanged.
+        try { await git(repo,['update-index','--refresh'],{env}); } catch(error) {if((error as {code?:number}).code!==1)throw error;}
         const patch = await git(repo, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', source.baseCommit, source.sourceCommit, '--']);
         if (patch) {
           try { await git(repo, ['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], { env, input: patch + '\n' }); }

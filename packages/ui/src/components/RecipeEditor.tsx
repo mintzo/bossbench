@@ -36,7 +36,7 @@ export function RecipeEditor({ value, onChange }: { value: ProjectRecipe; onChan
     <label>Command timeout (minutes)<input aria-label="Command timeout (minutes)" type="number" min={1} max={MAX_COMMAND_TIMEOUT_MS/60000} step={1} value={value.commandTimeoutMs===0?'':(value.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS)/60000} onChange={event=>onChange({...value,commandTimeoutMs:Number(event.target.value)*60000})}/></label>
     <p className="field-note">Time allowed for each setup, verification, or evidence-capture command. Default: 30 minutes. Running commands keep their current limit.</p>
     {!validTimeout(value) && <p className="field-error">Choose a whole number from 1 to 120 minutes.</p>}
-    <p className="field-note">When verification fails, the worker makes up to two repair attempts before asking for help.</p>
+    <p className="field-note">When project setup or verification fails, the worker makes up to two repair attempts before asking for help.</p>
     <label className="checkbox-label"><input type="checkbox" checked={value.dependencySetup !== 'manual'} onChange={event => onChange({ ...value, dependencySetup: event.target.checked ? 'auto' : 'manual' })}/> Install npm dependencies automatically</label>
     <p className="field-note">Prepare each worktree before work begins. Existing installations are reused while dependencies and tools match. Use Prepare commands for other package managers or custom setup.</p>
     {commands('prepare', 'Prepare')}{commands('check', 'Verify')}{commands('capture', 'Capture evidence')}
