@@ -1,4 +1,4 @@
-Codex and Claude SVG paths from https://github.com/lobehub/lobe-icons
+OpenAI and Claude SVG paths from https://github.com/lobehub/lobe-icons
 
 MIT License
 

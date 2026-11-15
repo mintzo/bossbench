@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import type { AgentConfig, ProviderStatus } from '../../../contracts/src/index';
 import { providerNames } from '../model';
 import { AgentIcon } from './AgentIcon';
-import './card-agent.css';
+import './agent-badge.css';
 
-export function CardAgent({ configuration, providers = [], custom, onOpen }: { configuration: AgentConfig; providers?: ProviderStatus[]; custom: boolean; onOpen: () => void }) {
+export function AgentBadge({ configuration, providers = [], custom = false, onClick }: { configuration: AgentConfig; providers?: ProviderStatus[]; custom?: boolean; onClick?: () => void }) {
   const provider = providers.find(item => item.id === configuration.provider);
   const modelId = configuration.model || provider?.defaultModel;
   const model = modelId ? provider?.models?.find(item => item.id === modelId) : provider?.models?.find(item => item.isDefault);
@@ -14,7 +14,7 @@ export function CardAgent({ configuration, providers = [], custom, onOpen }: { c
   const label = `${agentName} · ${modelName}`;
   const detail = [configuration.effort, custom && 'Custom configuration'].filter(Boolean).join(' · ');
   const tooltipId = useId();
-  const buttonRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
   const hovered = useRef(false);
@@ -35,7 +35,7 @@ export function CardAgent({ configuration, providers = [], custom, onOpen }: { c
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
-      const button = buttonRef.current?.getBoundingClientRect();
+      const button = triggerRef.current?.getBoundingClientRect();
       const tooltip = tooltipRef.current?.getBoundingClientRect();
       if (!button || !tooltip) return;
       const left = Math.max(8, Math.min(button.left, window.innerWidth - tooltip.width - 8));
@@ -44,27 +44,39 @@ export function CardAgent({ configuration, providers = [], custom, onOpen }: { c
       setPosition({ left, top });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') dismiss();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
     };
     place();
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, label, detail]);
 
+  const triggerProps = {
+    className: 'agent-badge agent-avatar',
+    ref: (element: HTMLElement | null) => { triggerRef.current = element; },
+    'aria-label': label,
+    'aria-describedby': open ? tooltipId : undefined,
+    onMouseEnter: enter,
+    onMouseLeave: leave,
+    onFocus: () => { focused.current = true; show(); },
+    onBlur: () => { focused.current = false; hide(); },
+  };
+  const icon = <AgentIcon provider={configuration.provider}/>;
   return <>
-    <button type="button" className="card-agent agent-avatar" ref={buttonRef} aria-label={label} aria-describedby={open ? tooltipId : undefined}
-      onMouseEnter={enter} onMouseLeave={leave}
-      onFocus={() => { focused.current = true; show(); }} onBlur={() => { focused.current = false; hide(); }}
-      onClick={() => { dismiss(); onOpen(); }}>
-      <AgentIcon provider={configuration.provider}/>
-    </button>
-    {open && createPortal(<div id={tooltipId} ref={tooltipRef} role="tooltip" className="card-agent-tooltip" style={position}
+    {onClick
+      ? <button {...triggerProps} type="button" onClick={() => { dismiss(); onClick(); }}>{icon}</button>
+      : <span {...triggerProps} role="img" tabIndex={0}>{icon}</span>}
+    {open && createPortal(<div id={tooltipId} ref={tooltipRef} role="tooltip" className="agent-tooltip" style={position}
       onMouseEnter={enter} onMouseLeave={leave} onClick={event => event.stopPropagation()}>
       <strong>{agentName}</strong><span>{modelName}</span>{detail && <small>{detail}</small>}
     </div>, document.body)}

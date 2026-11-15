@@ -1,5 +1,0 @@
-.card-agent.agent-avatar{width:28px;height:28px;padding:5px;border:1px solid #e2e6ee;border-radius:7px;background:#f7f9fc;color:#53627a}
-.card-agent:hover{background:#eaf0f9;border-color:#c5d1e3;color:#334761}
-.card-agent-tooltip{position:fixed;z-index:40;display:flex;flex-direction:column;gap:4px;width:max-content;max-width:min(280px,calc(100vw - 16px));padding:9px 11px;border-radius:7px;background:#263449;color:#fff;box-shadow:0 4px 14px #18243d26;font-size:12px;line-height:1.5;overflow-wrap:anywhere;-webkit-app-region:no-drag;app-region:no-drag}
-.card-agent-tooltip strong{font-weight:600}
-.card-agent-tooltip small{font-size:11px;color:#d0d9e7}

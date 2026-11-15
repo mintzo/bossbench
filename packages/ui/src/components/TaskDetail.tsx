@@ -5,6 +5,7 @@ import { TaskSchedulingSection } from '../scheduling';
 import { Icon, Modal } from './primitives';
 import { ResultPanel, resultRevisions } from './ResultPanel';
 import { TaskConfiguration } from './TaskConfiguration';
+import { AgentBadge } from './AgentBadge';
 import { UsagePanel } from './UsagePanel';
 import { RecoveryPanel } from './RecoveryPanel';
 import { TaskActivityPanel } from './TaskActivity';
@@ -36,12 +37,14 @@ export function TaskDetail(props: Props) {
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
   const childrenReady = children.length > 0 && children.every(child => child.result && child.evidence === 'ready');
   const parent = task.parentTaskId ? project.tasks.find(candidate => candidate.id === task.parentTaskId) : undefined;
+  const activeRun = task.runs.findLast(run => run.status === 'running');
+  const agentConfiguration = activeRun?.actualConfiguration || activeRun?.configuration || (task.configurationMode === 'inherit' ? project.defaults : task.configuration);
   return <Modal drawer title="Task details" onClose={onClose}>
     <div className="drawer-body">
       <div className="detail-kicker"><span className="eyebrow">{project.name}</span><span className="detail-status">{taskStatus(task, project.tasks)}</span></div>
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
-      <div className="detail-agent"><span className="agent-avatar"><Icon name="activity" size={13}/></span>{configLabel(task.configuration)}<span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
+      <div className="detail-agent"><AgentBadge configuration={agentConfiguration} providers={providers} custom={task.configurationMode === 'override'}/><span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
       <TaskActivityPanel key={task.id} task={task} tasks={project.tasks} activity={project.taskActivity?.[task.id]}/>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
       {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}

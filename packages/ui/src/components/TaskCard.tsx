@@ -5,7 +5,7 @@ import { recoveryIssue, taskRecovery } from '../recovery';
 import { Icon } from './primitives';
 import { summarizeRuns } from '../usage';
 import { TaskActivityPanel } from './TaskActivity';
-import { CardAgent } from './CardAgent';
+import { AgentBadge } from './AgentBadge';
 
 export function TaskCard({ task, activity, providers, busy, onOpen, onComplete, onStart, onMoveToBacklog, onRetry, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive, children, expanded, onToggleChildren }: { task: Task; activity?: TaskActivity; providers?: ProviderStatus[]; busy: boolean; onOpen: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void; onRetry: () => void; onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void; children?: Task[]; expanded?: boolean; onToggleChildren?: () => void }) {
   const menuRef = useRef<HTMLDetailsElement>(null);
@@ -53,7 +53,7 @@ export function TaskCard({ task, activity, providers, busy, onOpen, onComplete, 
     {task.stage !== 'backlog' && <TaskActivityPanel task={task} tasks={children} activity={activity} compact/>}
     {!!task.dependsOn?.length && <button className="dependency-badge" onClick={onOpen}>{task.dependsOn.length} {task.dependsOn.length === 1 ? 'prerequisite' : 'prerequisites'}</button>}
     {!!children?.length && <button className="ticket-progress" onClick={onToggleChildren}><span>{children.filter(isTicketComplete).length}/{children.length} tickets complete</span><span>{expanded ? 'Hide tickets' : 'Show tickets'} <Icon name="chevron" size={11}/></span></button>}
-    <div className="card-meta"><CardAgent configuration={configuration} providers={providers} custom={task.configurationMode === 'override'} onOpen={onOpen}/><span className="card-time">{timeLabel(task.updatedAt)}</span></div>
+    <div className="card-meta"><AgentBadge configuration={configuration} providers={providers} custom={task.configurationMode === 'override'} onClick={onOpen}/><span className="card-time">{timeLabel(task.updatedAt)}</span></div>
     {usage.totalTokens !== undefined && <button className="card-usage" onClick={onOpen}>{usage.totalTokens.toLocaleString()} tokens{usage.tokenStatus === 'partial' ? ' · partial' : ''}</button>}
     {(ready || ticketComplete && task.stage !== 'complete') && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button>{ready && <button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button>}</div>}
     {ticketComplete && task.stage !== 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Verified · no review needed</div>}
