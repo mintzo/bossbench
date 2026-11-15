@@ -95,7 +95,7 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
       throw new Error('Choose unique dependencies and resource keys. A task cannot depend on itself.');
     return;
   }
-  if (['startTask', 'retryTask', 'cancelTask'].includes(v.type)) return;
+  if (['startTask', 'retryTask', 'cancelTask', 'moveToBacklog'].includes(v.type)) return;
   if (v.type === 'resolveRecovery') {
     if (!text(v.interventionId, 200) || !v.interventionId.trim() ||
       !['repair', 'extend-timeout', 'resume'].includes(String(v.action)) || typeof v.action !== 'string' ||

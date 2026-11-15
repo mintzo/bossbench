@@ -13,7 +13,7 @@ const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result
 const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
 const noop = () => {};
 function detail(selected: Task, initialResultId?: string): string {
-  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
   return renderToStaticMarkup(React.createElement(TaskDetail, props));
 }
 function buttonLabels(html: string): string[] {
@@ -26,6 +26,15 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
 }
 
 describe('combined-result revision navigation', () => {
+  it('offers Move to backlog for in-progress details and Start task once deferred', () => {
+    const working = { ...child, stage: 'execution' as const, execution: 'running' as const, evidence: 'pending' as const, result: undefined };
+    expect(buttonLabels(detail(working))).toContain('Move to backlog');
+    const paused = { ...working, stage: 'backlog' as const, execution: 'idle' as const };
+    expect(buttonLabels(detail(paused))).toContain('Start task');
+    expect(buttonLabels(detail(paused))).not.toContain('Move to backlog');
+    expect(buttonLabels(detail({ ...parent, stage: 'backlog' }))).not.toContain('Refresh combined result');
+    expect(buttonLabels(detail({ ...child, stage: 'applying' }))).not.toContain('Move to backlog');
+  });
   it('offers Prepare/Refresh on an unfinished root outcome and hides it after completion', () => {
     expect(buttonLabels(detail(parent))).toContain('Refresh combined result');
     expect(buttonLabels(detail({ ...parent, result: undefined, stage: 'ready', evidence: 'preparing' }))).toContain('Prepare combined result');

@@ -1,4 +1,5 @@
 import type { Stage, Task } from '../../contracts/src/index';
+export { canMoveToBacklog } from '../../domain/src/task-state';
 
 export const providerNames = { fake: 'Demo agent', codex: 'Codex', claude: 'Claude Code' } as const;
 export const stageNames: Record<Stage, string> = {

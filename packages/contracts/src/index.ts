@@ -80,7 +80,7 @@ export type AppCommand =
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
   | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }
   | { type: 'retryBossMessage' | 'cancelBossMessage'; commandId: string; projectId: string; turnId: string }
-  | { type: 'startTask' | 'retryTask' | 'cancelTask'; commandId: string; projectId: string; taskId: string }
+  | { type: 'startTask' | 'retryTask' | 'cancelTask' | 'moveToBacklog'; commandId: string; projectId: string; taskId: string }
   | { type: 'resolveRecovery'; commandId: string; projectId: string; taskId: string; interventionId: string; action: RecoveryAction; instructions?: string }
   | { type: 'answer'; commandId: string; projectId: string; taskId: string; interventionId: string; answer: string }
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }

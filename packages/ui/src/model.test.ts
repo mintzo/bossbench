@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../../contracts/src/index';
-import { canComplete, canEditTaskScheduling, columnFor, latestUpdate, parseResourceKeys, taskStatus } from './model';
+import { canComplete, canEditTaskScheduling, canMoveToBacklog, columnFor, latestUpdate, parseResourceKeys, taskStatus } from './model';
 
 const ready = { stage: 'results', execution: 'idle', evidence: 'ready', integration: 'none', result: { id: 'result-1' } } as Task;
 describe('result acceptance controls', () => {
+  it('offers backlog only for unfinished execution, never accepted integrations or finished results', () => {
+    for (const stage of ['planning', 'ready', 'execution', 'validation'] as const) {
+      expect(canMoveToBacklog({ ...ready, stage })).toBe(true);
+    }
+    for (const stage of ['backlog', 'results', 'applying', 'complete', 'cancelled'] as const) {
+      expect(canMoveToBacklog({ ...ready, stage })).toBe(false);
+    }
+    expect(canMoveToBacklog({ ...ready, stage: 'execution', archiveState: 'archiving' })).toBe(false);
+    expect(canMoveToBacklog({ ...ready, stage: 'planning', operation: { id: 'accepted' } as Task['operation'] })).toBe(false);
+  });
   it('allows direct completion of a stable result without any inspection record', () => {
     expect(canComplete(ready)).toBe(true);
   });

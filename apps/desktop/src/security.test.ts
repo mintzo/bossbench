@@ -59,6 +59,7 @@ describe('desktop security boundaries', () => {
       startTask: { ...common,type:'startTask' },
       retryTask: { ...common,type:'retryTask' },
       cancelTask: { ...common,type:'cancelTask' },
+      moveToBacklog: { ...common,type:'moveToBacklog' },
       resolveRecovery: { ...common,type:'resolveRecovery',interventionId:'issue',action:'repair' },
       answer: { ...common,type:'answer',interventionId:'issue',answer:'Yes' },
       complete: { ...common,type:'complete',resultId:'result' },
