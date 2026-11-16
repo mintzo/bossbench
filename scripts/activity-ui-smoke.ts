@@ -31,7 +31,7 @@ try {
   await expect(page.locator('.activity-content')).toHaveCount(0);
   await page.screenshot({ path: join(screenshots, '01-collapsed.png') });
   await card.getByRole('button', { name: 'View activity', exact: true }).click();
-  await expect(card.locator('.activity-current')).toContainText('Preparing workspace');
+  await expect(card.locator('.activity-current')).toContainText('Preparing workspace', { timeout: 30000 });
   await expect(card.locator('.activity-current code')).toContainText('setTimeout');
   await page.screenshot({ path: join(screenshots, '02-open-card.png') });
   await card.getByRole('button', { name: 'Hide activity', exact: true }).click();
@@ -49,6 +49,15 @@ try {
   await expect(drawer.locator('.activity-recent')).toContainText('Reviewer is checking the result');
   const completed = await page.evaluate(() => (window as unknown as { bossbench: BossbenchAPI }).bossbench.snapshot());
   assert.deepEqual(completed.projects[0].tasks[0].runs.map(run => run.role), ['boss', 'worker', 'reviewer']);
+  const measured = completed.projects[0].tasks[0].timing;
+  assert.equal(measured?.partial, false);
+  for (const category of ['setup','check']) assert.ok(measured.commands.some(command => command.category === category && command.status === 'complete' && Date.parse(command.finishedAt!) - Date.parse(command.startedAt) >= 5000));
+  const usage = drawer.locator('.usage-panel');
+  await expect(usage.getByRole('heading', {name:'Where the time went'})).toBeVisible();
+  await expect(usage).toContainText('Time to first result');
+  await expect(usage).toContainText('Awaiting your review');
+  await usage.scrollIntoViewIfNeeded();
+  await usage.screenshot({path:join(screenshots,'04-timing.png')});
   await drawer.getByRole('button', { name: 'Close', exact: true }).click();
   await card.locator('.card-title').click();
   await expect(drawer.locator('.activity-content')).toHaveCount(0);

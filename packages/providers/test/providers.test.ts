@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodexAdapter, FakeAdapter } from '../src/index.js';
 import { command } from '../src/process.js';
-import type { AgentEvent, AgentRunRequest } from '../../contracts/src/index.js';
+import type { AgentEvent, AgentRunRequest, AgentSession } from '../../contracts/src/index.js';
 import { ProcessResources } from '../../processes/src/index.js';
 import { RepositoryService, git } from '../../git/src/index.js';
 
@@ -16,6 +16,34 @@ const request = (extra: Partial<AgentRunRequest> = {}): AgentRunRequest => ({ id
 const mock = (mode = 'success') => new CodexAdapter({ executable: process.execPath, args: [fixture, mode], requestTimeoutMs: 2000, runTimeoutMs: 5000 });
 
 describe('Codex adapter protocol', () => {
+  it('resumes a worker across provider processes and counts only the new turn usage', async () => {
+    let session: AgentSession | undefined;
+    const onSession = async (value: AgentSession) => { session = structuredClone(value); };
+    const first = await mock('sessions').run(request({role:'worker',onSession}));
+    expect(first.structured).toEqual({resumed:false,sandbox:'workspaceWrite'});
+    expect(session).toEqual({id:'thread',tokenUsage:{inputTokens:12,outputTokens:4,totalTokens:16},unfinished:false});
+    const second = await mock('sessions').run(request({role:'worker',session,onSession,id:'repair'}));
+    expect(second.structured).toEqual({resumed:true,sandbox:'workspaceWrite'});
+    expect(second.usage).toMatchObject({totalTokens:16,inputTokens:12,outputTokens:4,source:'codex.thread.tokenUsage.delta'});
+    expect(session?.tokenUsage?.totalTokens).toBe(32);
+    // Even an accidental worker session argument cannot carry context into review.
+    expect((await mock().run(request({role:'reviewer',session}))).usage?.totalTokens).toBe(16);
+  });
+  it('does not double count unknown usage after an interrupted session receipt',async()=>{
+    const result=await mock('sessions').run(request({role:'worker',session:{id:'thread',unfinished:true},onSession:async()=>{}}));
+    expect(result.structured).toMatchObject({resumed:true});
+    expect(result.usage).toMatchObject({status:'unavailable'});
+    expect(result.usage?.totalTokens).toBeUndefined();
+  });
+  it('starts fresh for a missing session, but does not hide resume permission errors',async()=>{
+    const session={id:'missing',tokenUsage:{totalTokens:1000}};
+    const onSession=async()=>{};
+    const events:AgentEvent[]=[];
+    const result=await mock('missing-session').run(request({role:'worker',session,onSession,onEvent:event=>events.push(event)}));
+    expect(result.usage?.totalTokens).toBe(16);
+    expect(events.some(event=>event.text?.includes('Saved worker session is unavailable'))).toBe(true);
+    await expect(mock('resume-denied').run(request({role:'worker',session,onSession}))).rejects.toThrow('permission denied');
+  });
   it('observes native command lifecycles without retaining output or changing token usage', async () => {
     const events: AgentEvent[] = [];
     const response = await mock('activity').run(request({ onEvent: event => events.push(event) }));

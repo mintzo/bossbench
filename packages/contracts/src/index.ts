@@ -13,15 +13,18 @@ export interface ActivityEntry { id: string; label: string; detail?: string; sou
 /** Transient observations only. Never saved to project records or sent to an agent. */
 export interface TaskActivity { entries: ActivityEntry[]; lastEventAt?: string }
 export type RunRole = 'boss' | 'worker' | 'reviewer' | 'integrator';
+/** Machine-local provider state; never copied between workspaces or providers. */
+export interface AgentSession { id: string; tokenUsage?: Record<string, number>; unfinished?: boolean }
 export interface AgentRunRequest {
   id: string; role: RunRole; cwd: string; prompt: string; config: AgentConfig;
   context?: Record<string, unknown>; outputSchema?: Record<string, unknown>;
   /** Assigned by the runtime, never accepted from task text or the renderer. */
   env?: Record<string, string>; writableRoots?: string[];
+  session?: AgentSession; onSession?: (session: AgentSession) => Promise<void>;
   signal?: AbortSignal; onEvent?: (event: AgentEvent) => void;
 }
 export interface AgentRunResponse { text: string; structured?: unknown; usage?: Usage; sessionId?: string; actualConfiguration?: AgentConfig; providerVersion?: string }
-export interface AgentAdapter { id: ProviderId; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
+export interface AgentAdapter { id: ProviderId; supportsWorkerSessions?: boolean; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
 export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
@@ -35,7 +38,7 @@ export interface RepairReassessment {
 export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance }
 export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
-export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[] }
+export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[]; delegationReason?: string }
 export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number }
 export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
 export interface ResultManifest {
@@ -55,6 +58,12 @@ export interface IntegrationOperation {
   error?: string; checks: CheckResult[]; requestedAt: string;
 }
 export interface HistoryEntry { id: string; at: string; message: string }
+export type TimingState = 'backlog' | 'working' | 'waiting' | 'blocked' | 'review' | 'finished';
+export interface TaskTiming {
+  partial?: boolean;
+  transitions: { at: string; state: TimingState; stage: Stage }[];
+  commands: { id: string; command: string; category: 'setup' | 'check' | 'preview'; startedAt: string; finishedAt?: string; status: 'running' | 'complete' | 'failed' | 'interrupted' }[];
+}
 export interface SchedulingSettings { globalLimit: number; projectLimit: number; providerLimits: Partial<Record<ProviderId, number>> }
 export interface SchedulingStatus { globalLimit: number; providerLimits: Partial<Record<ProviderId, number>>; activeJobs: number; queuedJobs: number }
 export interface Task {
@@ -66,6 +75,7 @@ export interface Task {
   integration: 'none' | 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
   plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string }[];
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
+  timing?: TaskTiming;
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
   repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean } };
@@ -117,7 +127,8 @@ export interface BossbenchAPI {
   openArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
   saveArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
 }
-export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question', 'tickets'], properties: {
+export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question', 'tickets', 'delegationReason'], properties: {
+  delegationReason: { type: ['string', 'null'] },
   title: { type: 'string' }, summary: { type: 'string' }, acceptanceCriteria: { type: 'array', items: { type: 'string' } }, steps: { type: 'array', items: { type: 'string' } },
   question: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: ['prompt', 'choices'], properties: { prompt: { type: 'string' }, choices: { type: 'array', items: { type: 'string' } } } }] },
   tickets: { anyOf: [{ type:'null' }, { type:'array', maxItems:12, items: {

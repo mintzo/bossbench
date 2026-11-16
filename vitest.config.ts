@@ -4,7 +4,7 @@ const unitTests = [
   'apps/desktop/src/security.test.ts',
   'packages/domain/**/*.test.ts',
   'packages/ui/**/*.test.ts',
-  'packages/runtime/src/{activity,scheduler,review}.test.ts',
+  'packages/runtime/src/{activity,scheduler,review,planning}.test.ts',
   'packages/providers/test/fake-chat.test.ts',
 ];
 

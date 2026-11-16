@@ -31,6 +31,33 @@ export function summarizeRuns(input: RunRecord[], at = Date.now()): UsageSummary
 export function taskWallTime(task: Task, at = Date.now()): number {
   return Math.max(0, (['complete', 'cancelled'].includes(task.stage) ? Date.parse(task.updatedAt) : at) - Date.parse(task.createdAt));
 }
+
+export function summarizeTiming(task: Task, family: Task[] = [task], at = Date.now()) {
+  const firstResult = [...(task.resultHistory ?? []), ...(task.result ? [task.result] : [])]
+    .reduce((first, result) => Math.min(first, Date.parse(result.createdAt)), Infinity);
+  const intervals = (item: Task, state: string): [number, number][] => (item.timing?.transitions ?? []).flatMap((entry, index, entries) =>
+    entry.state === state ? [[Date.parse(entry.at), entries[index + 1] ? Date.parse(entries[index + 1]!.at) : at]] : []);
+  // A blocked child can also block its parent. Count overlapping waits once.
+  const union = (input: [number, number][]) => {
+    let total = 0, end = 0;
+    for (const [start, finish] of input.sort((a,b)=>a[0]-b[0])) {
+      total += Math.max(0,finish-Math.max(start,end)); end = Math.max(end,finish);
+    }
+    return total;
+  };
+  const commands = [...new Map(family.flatMap(item=>item.timing?.commands ?? []).map(command=>[command.id,command])).values()];
+  const commandTime = (category: 'setup' | 'check' | 'preview') => commands.filter(command=>command.category===category)
+    .reduce((sum,command)=>sum+Math.max(0,(command.finishedAt ? Date.parse(command.finishedAt) : command.status==='running' ? at : Date.parse(command.startedAt))-Date.parse(command.startedAt)),0);
+  return {
+    firstResultMs: Number.isFinite(firstResult) ? Math.max(0,firstResult-Date.parse(task.createdAt)) : undefined,
+    available: !!task.timing,
+    partial: family.some(item=>!item.timing || item.timing.partial),
+    blockedMs: union(family.flatMap(item=>intervals(item,'blocked'))),
+    reviewMs: union(intervals(task,'review')),
+    waitingMs: union(intervals(task,'waiting')),
+    setupMs: commandTime('setup'), checkMs: commandTime('check'), previewMs: commandTime('preview'), commands,
+  };
+}
 export function duration(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1000);
   if (!Number.isFinite(seconds)) return 'Unavailable';

@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import type { AgentAdapter, AgentConfig, AgentRunRequest, AppCommand, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
+import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentSession, AppCommand, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
 import { PLAN_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 import { assertTask, canMoveToBacklog, parsePlan, structuredOutput } from '../../domain/src/index.js';
 import { BOSS_CHAT_PROMPT, parseBossChatResponse } from '../../domain/src/chat.js';
@@ -13,9 +13,11 @@ import { createAdapters } from '../../providers/src/index.js';
 import { createSampleRepository } from './sample.js';
 import { FairScheduler, validateDependencyChange, type ScheduledJob, type SchedulerLimits } from './scheduler.js';
 import { CommandTimeoutError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
-import { TaskWorkspaces, fingerprint, type ManagedWorkspace } from './workspaces.js';
+import { TaskWorkspaces, fingerprint, readJson, writeJson, type ManagedWorkspace } from './workspaces.js';
 import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
+import { recordTiming } from './timing.js';
+import { PLANNING_POLICY, verificationPolicy, streamlinePlan } from './planning.js';
 import { ActivityLog } from './activity.js';
 import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
 import { USER_GUIDANCE_PROMPT, userGuidance } from './guidance.js';
@@ -127,6 +129,7 @@ export class BossbenchRuntime {
   }
   private async reconcileTask(ctx:ProjectContext,task:Task,resumeQueued:boolean):Promise<boolean> {
     let changed=false;
+    for (const command of task.timing?.commands ?? []) if(command.status==='running'){command.status='interrupted';command.finishedAt=now();task.timing!.partial=true;changed=true;}
     if(task.intervention?.kind==='recovery' && !task.intervention.recovery) {task.intervention.recovery=recoveryFor(task,task.intervention.prompt);changed=true;}
     if(task.result && !task.resultHistory?.some(result=>result.id===task.result!.id)){this.rememberResult(task,task.result);changed=true;}
     if(task.result?.preview){task.result.preview={status:'stopped',message:'Open result to restart the preview at its recorded revision.'};changed=true;}
@@ -141,6 +144,7 @@ export class BossbenchRuntime {
     if(task.execution==='waiting' && task.intervention?.kind==='question' && !running) return changed;
     if(resumeQueued && (task.execution==='queued' || task.execution==='waiting') && !task.intervention && (task.stage==='planning' || task.stage==='ready' || (task.stage==='applying' && task.operation?.status==='queued')) && !running) {this.enqueue(ctx,task.id,task.stage==='applying');return changed;}
     if(running || task.execution==='running' || task.execution==='queued' || (!resumeQueued && task.execution==='waiting') || (task.stage==='applying' && !['blocked','failed'].includes(task.execution))) {
+      if(task.timing)task.timing.partial=true;
       task.execution='interrupted';task.attention='recovery';
       task.intervention={id:id('question'),kind:'recovery',prompt:resumeQueued?'The previous run was interrupted. Retry to continue from its last saved checkpoint.':'This project was reconstructed from retained records. Retry explicitly to resume its saved work; no replacement agent was started.',choices:['Retry'],createdAt:now()};
       task.intervention.recovery=recoveryFor(task,task.intervention.prompt);
@@ -187,16 +191,26 @@ export class BossbenchRuntime {
     if (this.closed || this.activityTimer) return;
     this.activityTimer = setTimeout(() => { this.activityTimer = undefined; if (!this.closed) this.emit(); }, 500);
   };
-  private observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }) {
+  private async observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }) {
     const key = [...this.activeLeases].find(([, active]) => active.id === lease.id)?.[0];
-    const activity = key ? this.activity.get(key) : undefined;
-    if (!activity) return;
-    const entry = activity.start(label, [command.command, ...command.args].join(' '));
-    return (status: 'complete' | 'failed' | 'interrupted') => activity.finish(entry, status);
+    if (!key) return;
+    const [projectId,taskId] = key.split('/');
+    const ctx = this.context(projectId!), task = this.task(ctx,taskId!);
+    const activity = this.activity.get(key);
+    const text = [command.command,...command.args].join(' ');
+    const entry = activity?.start(label,text);
+    const timing: NonNullable<Task['timing']>['commands'][number] = {id:id('command'),command:text,category:label==='Preparing workspace'?'setup':label==='Starting browser-check preview'?'preview':'check',startedAt:now(),status:'running'};
+    // Save with the next existing workflow checkpoint. Telemetry must not add
+    // two whole-project Git writes to every npm probe, setup or test command.
+    await this.mutate(ctx,async()=>{recordTiming(task,now());task.timing!.commands.push(timing);this.emit();});
+    return async (status: 'complete' | 'failed' | 'interrupted') => {
+      if (entry) activity?.finish(entry,status);
+      await this.mutate(ctx,async()=>{timing.status=status;timing.finishedAt=now();this.emit();});
+    };
   }
-  private history(task: Task, message: string): void { task.history.push({ id: id('event'), at: now(), message }); task.updatedAt = now(); task.revision++; }
+  private history(task: Task, message: string): void { if (!task.history.length && !task.runs.length) recordTiming(task,task.createdAt,true); task.history.push({ id: id('event'), at: now(), message }); task.updatedAt = now(); task.revision++; }
   private async persist(ctx: ProjectContext, message: string): Promise<void> {
-    ctx.record.tasks.forEach(assertTask); ctx.record.revision++;
+    ctx.record.tasks.forEach(task=>{recordTiming(task,now());assertTask(task);}); ctx.record.revision++;
     const portable = structuredClone(ctx.record);
     for (const task of portable.tasks) { if (task.result?.preview) delete task.result.preview.url; for (const result of task.resultHistory ?? []) if (result.preview) delete result.preview.url; }
     await ctx.store.save(portable, message); this.emit();
@@ -911,10 +925,19 @@ export class BossbenchRuntime {
     let usageSaveQueued=false;
     const guidance = userGuidance(ctx.record,task);
     const browserChecks = ctx.record.recipe.browserCheck ?? [];
-    const prompt = `${request.prompt}\n\n${USER_GUIDANCE_PROMPT}\nUser guidance: ${JSON.stringify(guidance)}\nConfigured browser checks: ${JSON.stringify(browserChecks)}. Bossbench runs these with the configured preview before independent review. Do not launch them inside the agent sandbox or request broader permissions. If an unconfigured browser test cannot launch, report that environment limitation; do not repeat the same denied launch. Ask for a configured Browser checks command or the user's verification decision instead of asking for unavailable sandbox permissions.`;
-    const response = await adapter.run({ ...request, prompt, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, userGuidance: guidance, projectChecks: ctx.record.recipe.check, browserChecks, sampleProject: ctx.sample }, onEvent:event=>{request.onEvent?.(event);if(event.type==='usage' && event.usage) {run.usage=structuredClone(event.usage);this.emit();if(!usageSaveQueued && !this.closed) {usageSaveQueued=true;void this.mutate(ctx,async()=>{try {if(ctx.record.tasks.some(item=>item.id===taskId)) await this.persist(ctx,'Record cumulative run usage');}finally{usageSaveQueued=false;}}).catch(error=>console.error(`Usage persistence needs recovery: ${String(error)}`));}}} });
+    const prompt = `${request.prompt}\n\n${USER_GUIDANCE_PROMPT}\n${verificationPolicy(ctx.record.recipe)}\nUser guidance: ${JSON.stringify(guidance)}\nConfigured browser checks: ${JSON.stringify(browserChecks)}. Bossbench runs these with the configured preview before independent review. Do not launch them inside the agent sandbox or request broader permissions. If an unconfigured browser test cannot launch, report that environment limitation; do not repeat the same denied launch. Ask for a configured Browser checks command or the user's verification decision instead of asking for unavailable sandbox permissions.`;
+    // A session belongs to this task, exact worktree and resolved configuration.
+    // It remains local; imported records cannot resume a different machine's thread.
+    const sessionFile = request.role === 'worker' && adapter.supportsWorkerSessions
+      ? join(this.workspace(ctx,taskId,'sessions'), `${fingerprint({cwd:await realpath(request.cwd),configuration:run.configuration})}.json`) : undefined;
+    const session = sessionFile ? await readJson<AgentSession>(sessionFile) : undefined;
+    const onSession = sessionFile ? async (value: AgentSession) => {
+      await writeJson(sessionFile,value);
+      if (run.sessionId !== value.id) await this.mutate(ctx,async()=>{run.sessionId=value.id;await this.persist(ctx,'Retain worker session for continuation');});
+    } : undefined;
+    const response = await adapter.run({ ...request, session, onSession, prompt, id: run.id, config: run.configuration, env: lease.env, writableRoots: lease.writableRoots, context: { ...request.context, userGuidance: guidance, projectChecks: ctx.record.recipe.check, browserChecks, sampleProject: ctx.sample }, onEvent:event=>{request.onEvent?.(event);if(event.type==='usage' && event.usage) {run.usage=structuredClone(event.usage);this.emit();if(!usageSaveQueued && !this.closed) {usageSaveQueued=true;void this.mutate(ctx,async()=>{try {if(ctx.record.tasks.some(item=>item.id===taskId)) await this.persist(ctx,'Record cumulative run usage');}finally{usageSaveQueued=false;}}).catch(error=>console.error(`Usage persistence needs recovery: ${String(error)}`));}}} });
     this.checkActive(task, request.signal!);
-    await this.mutate(ctx, async () => { this.checkActive(task, request.signal!); run.status = 'complete'; run.finishedAt = now(); run.usage = response.usage?.status !== 'unavailable' && response.usage ? response.usage : run.usage ?? response.usage ?? { status: 'unavailable' }; run.sessionId = response.sessionId; if(response.actualConfiguration) run.actualConfiguration = structuredClone(response.actualConfiguration); run.providerVersion = response.providerVersion ?? run.providerVersion; run.summary = response.text.slice(0, 12000); await this.persist(ctx, `Finish ${request.role} run`); });
+    await this.mutate(ctx, async () => { this.checkActive(task, request.signal!); run.status = 'complete'; run.finishedAt = now(); run.usage = response.usage?.status !== 'unavailable' && response.usage ? response.usage : run.usage ?? response.usage ?? { status: 'unavailable' }; run.sessionId = response.sessionId ?? run.sessionId; if(response.actualConfiguration) run.actualConfiguration = structuredClone(response.actualConfiguration); run.providerVersion = response.providerVersion ?? run.providerVersion; run.summary = response.text.slice(0, 12000); await this.persist(ctx, `Finish ${request.role} run`); });
     return response;
   }
   private workspace(ctx: ProjectContext, taskId: string, suffix: string): string { return join(this.directory, 'projects', ctx.record.id, 'workspaces', taskId, suffix); }
@@ -1074,8 +1097,8 @@ export class BossbenchRuntime {
     // each ticket repairs its own reviewed source, without losing a parent repair.
     if(!task.childTaskIds?.length || task.feedback || (repair && !repair.setup)) {
       if (!plan) {
-        const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Inspect source without running setup, builds, or tests. Dependencies may not be installed yet; the runtime handles setup and routine repairs after planning. Missing dependencies do not require a user question. Plan the user's outcome with acceptance criteria and actionable steps. For a feature with separable concerns delegate up to 12 small tickets using unique keys and explicit dependency keys; each ticket must have concrete scope, criteria and steps. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
-        plan = parsePlan(structuredOutput(planResponse));
+        const planResponse = await this.agent(ctx, taskId, { role: 'boss', cwd: workspace, signal, outputSchema: PLAN_SCHEMA, context: { description: task.description, answers: task.answers, feedback: task.feedback }, prompt: `You are Boss, the coordinator for Bossbench. Inspect this repository read-only. Do not implement or commit. Inspect source without running setup, builds, or tests. Dependencies may not be installed yet; the runtime handles setup and routine repairs after planning. Missing dependencies do not require a user question. Plan the user's outcome with acceptance criteria and actionable steps. ${PLANNING_POLICY} Use unique keys and explicit dependency keys when delegating, with at most 12 tickets. Use tickets=null for one small task${task.childTaskIds?.length ? ' or for this revision of an already delegated outcome' : ''}. Ask a necessary product question when unclear, otherwise question=null. Execution starts automatically.\nOutcome: ${task.description}\nAnswers: ${JSON.stringify(task.answers)}\nRequested revision: ${task.feedback ?? 'none'}` });
+        plan = streamlinePlan(parsePlan(structuredOutput(planResponse)));
         if (task.childTaskIds?.length) delete plan.tickets;
       }
       const planned=plan;
@@ -1132,15 +1155,15 @@ export class BossbenchRuntime {
     if (!recipe.preview) throw new Error('Browser checks require a configured web preview command.');
     const lease = this.lease(ctx,task.id);
     const previewKey = `${this.key(ctx.record.id,task.id)}/browser-checks/${lease.id}`;
-    const finish = this.observeCommand(lease,'Starting browser-check preview',recipe.preview);
+    const finish = await this.observeCommand(lease,'Starting browser-check preview',recipe.preview);
     try {
       const preview = await this.processes.startPreview({key:previewKey,command:recipe.preview,cwd:managed.path,lease,signal}).catch(async error => {
-        finish?.(signal.aborted ? 'interrupted' : 'failed');
+        await finish?.(signal.aborted ? 'interrupted' : 'failed');
         if (signal.aborted) throw error;
         const check = {command:'Browser-check preview',status:'failed' as const,output:String(error)};
         throw new CheckFailure(`Browser-check preview failed. ${check.output}`,[check],await repositoryCommand(managed.path,['rev-parse','HEAD^{tree}']));
       });
-      finish?.('complete');
+      await finish?.('complete');
       for (const [index,command] of browserChecks.entries()) {
         if (saved.checks[offset+index]?.status === 'passed') continue;
         saved.checks[offset+index] = await this.runCommand(command,managed.path,signal,lease,this.commandTimeout(ctx,task),{BOSSBENCH_PREVIEW_URL:preview.url});
@@ -1294,9 +1317,9 @@ export class BossbenchRuntime {
     await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
   private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS, env?:NodeJS.ProcessEnv): Promise<CheckResult> {
-    const finish = this.observeCommand(lease, 'Running project command', command);
-    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
-    catch (error) { finish?.(signal.aborted ? 'interrupted' : 'failed'); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
+    const finish = await this.observeCommand(lease, 'Running project command', command);
+    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); await finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
+    catch (error) { await finish?.(signal.aborted ? 'interrupted' : 'failed'); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
   }
   private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {
     if (task.archiveState === 'archiving') throw new Error('This task is being archived.');
@@ -1380,7 +1403,19 @@ export class BossbenchRuntime {
     await Promise.all([...this.previews.keys()].map(key => this.processes.stopPreview(key)));
     this.previews.clear(); await this.waitForIdle();
     await this.processes.shutdown();
-    for (const ctx of this.projects.values()) await ctx.queue;
+    for (const ctx of this.projects.values()) {
+      await ctx.queue;
+      await this.mutate(ctx,async()=>{
+        let changed=false;
+        for(const task of ctx.record.tasks) if(task.execution==='running'||task.runs.some(run=>run.status==='running')) {
+          for(const run of task.runs) if(run.status==='running'){run.status='interrupted';run.finishedAt=now();if(run.usage && run.usage.status!=='unavailable')run.usage.status='partial';}
+          if(task.stage==='backlog'||task.stage==='cancelled')task.execution='idle';
+          else {this.block(task,'Run interrupted by shutdown. Retry to continue from the last saved checkpoint.');task.execution='interrupted';}
+          changed=true;
+        }
+        if(changed)await this.persist(ctx,'Retain interrupted work at shutdown');
+      });
+    }
     this.db?.close();
   }
 }

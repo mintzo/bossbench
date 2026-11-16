@@ -11,6 +11,7 @@ export interface CodexOptions { executable?: string; args?: string[]; env?: Node
 
 export class CodexAdapter implements AgentAdapter {
   readonly id = 'codex' as const;
+  readonly supportsWorkerSessions = true;
   private allowance?: ProviderAllowance;
   constructor(private options: CodexOptions = {}) {}
   private async connect(cwd?: string, resourceEnv?: Record<string, string>, writableRoots?: string[]): Promise<StdioRpc> {
@@ -91,6 +92,11 @@ export class CodexAdapter implements AgentAdapter {
     const done = new Promise<AgentRunResponse>((resolve, reject) => { finish = resolve; fail = reject; });
     // Requests may fail before awaiting done; attach immediately to avoid unhandled rejection.
     void done.catch(() => {});
+    let baseline = request.role === 'worker' && request.onSession ? request.session?.tokenUsage : undefined;
+    let sessionTotal = baseline;
+    let baselineKnown = request.role !== 'worker' || !request.onSession || !request.session?.unfinished;
+    let completed = false;
+    let turnStarted = false;
     const messages = new Map<string, { text: string; phase?: string }>();
     const stop = () => {
       if (settled) return;
@@ -126,14 +132,25 @@ export class CodexAdapter implements AgentAdapter {
       }
       if (message.method === 'thread/tokenUsage/updated') {
         const total = params.tokenUsage?.total;
-        if (total) {
-          usage = codexUsage(total, rerouted ? undefined : actualModel, request.id, rerouted);
+        if (total && !turnStarted && request.role === 'worker' && request.onSession && request.session) {
+          // Some servers emit the restored total on resume. It also recovers
+          // accounting after a crash before the final session receipt was saved.
+          baseline = total; sessionTotal = total; baselineKnown = true;
+        }
+        if (total && turnStarted) {
+          sessionTotal = Object.fromEntries(Object.entries(total).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])));
+          const delta = Object.fromEntries(Object.entries(sessionTotal).map(([key, value]) => [key, Math.max(0, value - (baseline?.[key] ?? 0))]));
+          const reset = Object.entries(baseline ?? {}).some(([key, value]) => (sessionTotal?.[key] ?? value) < value);
+          usage = codexUsage(delta, rerouted ? undefined : actualModel, request.id, rerouted || reset);
+          if (baseline) usage.source = 'codex.thread.tokenUsage.delta';
+          if (!baselineKnown) usage = {status:'unavailable',model:actualModel};
           request.onEvent?.({ type: 'usage', usage });
         }
       }
       if (message.method === 'turn/completed' && !settled) {
         settled = true;
         if (params.turn?.status !== 'completed') { fail(new Error(`Codex ${params.turn?.status ?? 'failed'}: ${params.turn?.error?.message ?? 'The turn did not complete. Retry or check the provider connection.'}`)); return; }
+        completed = true;
         const values = [...messages.values()];
         const text = values.filter(item => item.phase === 'final_answer').at(-1)?.text ?? values.at(-1)?.text ?? '';
         let structured: unknown;
@@ -149,15 +166,27 @@ export class CodexAdapter implements AgentAdapter {
       const selected = this.select(catalog, request.config);
       actualEffort = request.config.effort ?? selected.defaultReasoningEffort;
       const writing = request.role === 'worker' || request.role === 'integrator';
-      const thread = await rpc.request('thread/start', {
+      const reusable = request.role === 'worker' && !!request.onSession;
+      const threadOptions = {
         cwd, model: selected.model, sandbox: writing ? 'workspace-write' : 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user',
-        ephemeral: true, allowProviderModelFallback: false,
-        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Continue the assigned detached Git worktree, preserving any existing task changes. Do not create or modify shared branches, remotes, or repository configuration. Commit only the requested result, using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false, and core.hooksPath=/dev/null. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${resourceRoots.length ? 'Per-attempt runtime data, browser, cache and temporary paths are provided through BOSSBENCH_RUN_* and TMPDIR environment variables. Use those assigned resources for project setup and checks; do not use another run’s resources.' : ''} ${request.context?.mode === 'project-chat' ? 'This is project conversation, not task planning. Use the supplied reply/actions response schema. Ordinary discussion requires no actions; ask missing questions in reply with actions:[] instead of returning a plan or question field.' : request.context?.mode === 'repair-reassessment' ? 'Reassess the existing repair using the supplied status/summary/instructions/question schema. Honor explicit user revisions to the saved plan and acceptance criteria; preserve configured project checks. Ask a question only for missing human input; do not call a user input tool.' : request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
-      });
+        developerInstructions: `You are the Bossbench ${request.role}. Work only on the supplied task in the assigned workspace. Never modify global agent configuration, authenticate, use external app connectors, push, deploy, or touch another checkout. Do not delegate to native subagents. ${writing ? 'Continue the assigned detached Git worktree, preserving any existing task changes. Do not create or modify shared branches, remotes, or repository configuration. Commit only the requested result, using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false, and core.hooksPath=/dev/null. Report blockers honestly.' : 'Your role is read-only. Do not edit files or commit.'} ${resourceRoots.length ? 'Per-attempt runtime data, browser, cache and temporary paths are provided through BOSSBENCH_RUN_* and TMPDIR environment variables. Current environment paths replace all prior attempt paths, including when continuing a session. Use those assigned resources for project setup and checks; do not use another run’s resources.' : ''} ${request.context?.mode === 'project-chat' ? 'This is project conversation, not task planning. Use the supplied reply/actions response schema. Ordinary discussion requires no actions; ask missing questions in reply with actions:[] instead of returning a plan or question field.' : request.context?.mode === 'repair-reassessment' ? 'Reassess the existing repair using the supplied status/summary/instructions/question schema. Honor explicit user revisions to the saved plan and acceptance criteria; preserve configured project checks. Ask a question only for missing human input; do not call a user input tool.' : request.role === 'boss' ? 'If a necessary requirement is missing, return it in the structured question field; do not call a user input tool. Otherwise return question:null and a concise executable plan.' : ''}`,
+      };
+      let thread;
+      if (reusable && request.session) {
+        try { thread = await rpc.request('thread/resume', { ...threadOptions, threadId: request.session.id, excludeTurns: true }); }
+        catch (error) {
+          if (!/thread.*not found|no rollout found|unable to find thread|no stored thread/i.test(String(error))) throw error;
+          baseline = undefined; sessionTotal = undefined; baselineKnown = true;
+          request.onEvent?.({type:'progress', text:'Saved worker session is unavailable; continuing from the saved task files.'});
+        }
+      }
+      thread ??= await rpc.request('thread/start', { ...threadOptions, ephemeral: !reusable, allowProviderModelFallback: false });
       threadId = thread.thread.id; actualModel = thread.model ?? selected.model;
       usage = { status: 'unavailable', model: actualModel };
       request.onEvent?.({ type: 'progress', text: `Running ${request.role} with ${actualModel}.` });
+      if (reusable) await request.onSession!({id: threadId!, tokenUsage: sessionTotal, unfinished:true});
       if (request.signal?.aborted) throw abortError();
+      turnStarted = true;
       const turn = await rpc.request('turn/start', {
         threadId, cwd, model: selected.model, effort: actualEffort,
         approvalPolicy: 'on-request', approvalsReviewer: 'user',
@@ -172,6 +201,7 @@ export class CodexAdapter implements AgentAdapter {
       throw error;
     } finally {
       settled = true; clearTimeout(timer); request.signal?.removeEventListener('abort', stop); rpc.onFailure = undefined; await rpc.close();
+      if (threadId && request.role === 'worker' && request.onSession) await request.onSession({id:threadId, tokenUsage:sessionTotal, unfinished:!completed});
     }
   }
   private denyRequest(rpc: StdioRpc, message: RpcMessage, request: AgentRunRequest): void {

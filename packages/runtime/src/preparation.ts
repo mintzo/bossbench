@@ -20,16 +20,16 @@ export class PreparationFailure extends Error {
 /** Setup is owned by the runtime, before implementation and verification. */
 export class WorkspacePreparation {
   private customPrepared = new Map<string, string>();
-  constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => ((status: 'complete' | 'failed' | 'interrupted') => void) | undefined) {}
+  constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => Promise<((status: 'complete' | 'failed' | 'interrupted') => Promise<void>) | undefined>) {}
 
   async refreshNpmLockfile(workspace: string, lease: ResourceLease, signal: AbortSignal, timeoutMs: number): Promise<void> {
     // Resolve within the existing manifest constraints; lifecycle scripts and
     // force/legacy-peer-deps bypasses are deliberately excluded from this step.
     const command = {command:'npm',args:['install','--package-lock-only','--ignore-scripts','--include=dev','--prefer-offline','--no-audit','--no-fund']};
-    const finish = this.observe?.(lease,command);
+    const finish = await this.observe?.(lease,command);
     const cache=join(this.directory,'cache','npm');await mkdir(cache,{recursive:true});
-    try { await this.processes.run({command,cwd:workspace,lease,signal,timeoutMs,env:{npm_config_cache:cache}});finish?.('complete'); }
-    catch(error) {finish?.(signal.aborted?'interrupted':'failed');throw await this.failure(workspace,error,command);}
+    try { await this.processes.run({command,cwd:workspace,lease,signal,timeoutMs,env:{npm_config_cache:cache}});await finish?.('complete'); }
+    catch(error) {await finish?.(signal.aborted?'interrupted':'failed');throw await this.failure(workspace,error,command);}
   }
 
   private async failure(workspace:string,error:unknown,command?:CommandSpec,automaticInstall=false):Promise<PreparationFailure> {
@@ -58,9 +58,9 @@ export class WorkspacePreparation {
     let failedCommand:CommandSpec|undefined;let automaticInstall=false;
     const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv) => {
       failedCommand=command;
-      const finish = this.observe?.(lease, command);
-      try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); finish?.('complete'); return output; }
-      catch (error) { finish?.(signal?.aborted ? 'interrupted' : 'failed'); throw error; }
+      const finish = await this.observe?.(lease, command);
+      try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); await finish?.('complete'); return output; }
+      catch (error) { await finish?.(signal?.aborted ? 'interrupted' : 'failed'); throw error; }
     };
     try {
       const packageText = await optionalFile(join(workspace, 'package.json'));

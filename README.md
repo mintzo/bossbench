@@ -104,6 +104,16 @@ npm test -- packages/runtime/src/chat.test.ts  # One test file
 
 To try dependencies in the desktop, add two independent tasks to Backlog, then add a third and select both under its dependencies. Start all three. The third shows its waiting reason until both prerequisite results are completed. Concurrency settings are in Project settings. Shared-resource keys serialize execution and integration jobs that access the same external mutable resource; preview recipes must use their separately assigned runtime directories.
 
+## Small tasks and timing
+
+Small changes default to one worker that owns implementation and focused regression tests, followed by configured checks and an independent review. Planning avoids separate state/UI/testing tickets. A serial ticket chain without a stated isolation benefit or explicit resource locks is folded into one task while retaining its requirements. Delegation remains available for independent work or substantial deliverables with a concrete justification; declared resource locks remain enforced by the scheduler.
+
+Planning receives the configured checks and browser capabilities. An unconfigured browser smoke is not automatically made a required gate. Configured checks remain required, and any pending manual verification is reported honestly. Reviewers use supplied check evidence and rerun checks to investigate concrete concerns rather than routinely duplicating them.
+
+Codex workers retain a local session for the same task, worktree, and resolved provider/model/effort across repairs and restarts. Reviewers always start independently. A different worktree or configuration starts a new worker session. Missing provider sessions fall back to the saved files; provider/access failures still require recovery. Older ephemeral sessions cannot be resumed retroactively. These local provider histories are not included in project exports. Other providers continue using their existing run behavior. Resumed Codex token counts exclude earlier turns; usage is marked unavailable if an interrupted receipt leaves the previous total unknown.
+
+Task details show time to the first ready result, blocked time (including delegated tickets), time awaiting your review, agent time by role, and runtime setup/check command timings. Stage transitions and command timings are retained at existing workflow checkpoints and survive restarts; an abrupt shutdown can leave the last command unmeasured. Agent-internal tool time remains part of agent time. Earlier tasks without these measurements are marked partial, and parallel intervals are not added to wall time. Time to first result includes backlog and recovery waits; it stops when the first result becomes ready.
+
 ## Worktrees and project setup
 
 Bossbench uses `git worktree add --detach` directly on your repository. It does not clone projects or fetch task commits between repositories. Git shares commit objects and maintains each worktree's separate HEAD and index. Your branches, remotes, and repository configuration stay unchanged until an accepted result is published through the existing guarded completion flow.

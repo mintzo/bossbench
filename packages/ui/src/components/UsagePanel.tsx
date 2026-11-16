@@ -1,19 +1,30 @@
 import React from 'react';
 import type { ProviderAllowance, ProviderStatus, RunRecord, Task } from '../../../contracts/src/index';
 import { providerNames } from '../model';
-import { duration, summarizeRuns, taskWallTime } from '../usage';
+import { duration, summarizeRuns, summarizeTiming, taskWallTime } from '../usage';
 import { Icon } from './primitives';
 
 const date = (value?: string) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Not reported';
 const money = (value: number, currency: string) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 4 }).format(value); } catch { return `${value.toFixed(4)} ${currency}`; } };
 
-export function UsagePanel({ runs, task, title = 'Usage', incompleteReason }: { runs: RunRecord[]; task?: Task; title?: string; incompleteReason?: string }) {
+export function UsagePanel({ runs, task, family, title = 'Usage', incompleteReason }: { runs: RunRecord[]; task?: Task; family?: Task[]; title?: string; incompleteReason?: string }) {
   const summary = summarizeRuns(runs);
+  const timing = task ? summarizeTiming(task,family) : undefined;
   return <section className="detail-section usage-panel"><h2>{title}{incompleteReason ? ' · partial' : ''}</h2>{incompleteReason && <p className="field-error" role="alert">{incompleteReason} Shown totals include only recoverable run records.</p>}<div className="usage-grid"><div><span>Tokens</span><strong>{summary.totalTokens === undefined ? 'Unavailable' : summary.totalTokens.toLocaleString()}</strong><small>{summary.tokenStatus === 'partial' || incompleteReason ? 'Partial · known subtotal' : summary.tokenStatus === 'unavailable' ? 'Not reported by the provider' : 'Provider measured'}</small></div>
     <div><span>Cost</span>{summary.costs.length ? summary.costs.map(cost => <React.Fragment key={cost.currency}><strong>{money(cost.value, cost.currency)}</strong><small>{cost.estimated ? 'Estimate' : 'Provider reported'}{cost.partial || incompleteReason ? ' · partial subtotal' : ''}</small></React.Fragment>) : <><strong>Unavailable</strong><small>No cost reported</small></>}</div>
     {task && <div><span>Task wall time</span><strong>{duration(taskWallTime(task))}</strong><small>Includes waiting time</small></div>}
     <div><span>Agent time</span><strong>{duration(summary.agentMilliseconds)}</strong><small>Sum of {summary.runCount} distinct runs</small></div>
-  </div><p className="field-note">Parallel runs overlap in wall time. Token categories and model details are preserved in each run’s record.</p></section>;
+  </div>{timing && <><h3>Where the time went</h3><div className="usage-grid">
+    <div><span>Time to first result</span><strong>{timing.firstResultMs === undefined ? 'Not ready yet' : duration(timing.firstResultMs)}</strong><small>From creation, including waits; stops at first ready result</small></div>
+    <div><span>Queue / dependency wait</span><strong>{timing.available ? duration(timing.waitingMs) : 'Unavailable'}</strong><small>May overlap work on delegated tickets</small></div>
+    <div><span>Blocked time</span><strong>{timing.available ? duration(timing.blockedMs) : 'Unavailable'}</strong><small>Includes blocked tickets; overlapping waits count once</small></div>
+    <div><span>Awaiting your review</span><strong>{timing.available ? duration(timing.reviewMs) : 'Unavailable'}</strong></div>
+    {(['boss','worker','reviewer','integrator'] as const).map(role=>{const value=summarizeRuns(runs.filter(run=>run.role===role));return <div key={role}><span>{{boss:'Planning',worker:'Implementation / repairs',reviewer:'Agent review',integrator:'Assembly / integration'}[role]}</span><strong>{duration(value.agentMilliseconds)}</strong><small>{value.runCount} runs</small></div>;})}
+    <div><span>Runtime setup</span><strong>{timing.available ? duration(timing.setupMs) : 'Unavailable'}</strong></div>
+    <div><span>Runtime checks</span><strong>{timing.available ? duration(timing.checkMs+timing.previewMs) : 'Unavailable'}</strong></div>
+  </div>{timing.partial && <p className="field-note">Stage and command timing is partial for older or interrupted work. Earlier durations were not recorded.</p>}
+  {!!timing.commands.length && <details className="technical-details"><summary>Command timings ({timing.commands.length})</summary>{timing.commands.map(command=><p key={command.id}><code>{command.command}</code> · {command.status} · {duration((command.finishedAt?Date.parse(command.finishedAt):command.status==='running'?Date.now():Date.parse(command.startedAt))-Date.parse(command.startedAt))}</p>)}</details>}</>}
+  <p className="field-note">Parallel runs overlap in wall time. Agent time includes commands run inside agents; runtime command time is separate.</p></section>;
 }
 
 export function AccountAllowancePanel({ providers, allowances, busy, onRefresh }: { providers: ProviderStatus[]; allowances?: ProviderAllowance[]; busy?: boolean; onRefresh?: () => void }) {

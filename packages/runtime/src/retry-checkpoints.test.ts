@@ -10,11 +10,24 @@ import { BossbenchRuntime } from './index.js';
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 const identity = ['-c','user.name=Retry fixture','-c','user.email=retry@example.test','-c','commit.gpgSign=false'];
 class RetryProvider extends FakeAdapter {
+  readonly supportsWorkerSessions = true;
   requests: AgentRunRequest[] = [];
   failReview = false;
   partialWorker = false;
+  holdWorker = false;
+  serialPlan = false;
   override async run(request:AgentRunRequest) {
     this.requests.push(request);
+    if(request.role==='worker') await request.onSession?.(request.session ?? {id:randomUUID()});
+    if(request.role==='worker' && this.holdWorker) await new Promise<void>((_,reject)=>{
+      const stop=()=>reject(new Error('Worker interrupted by shutdown'));
+      if(request.signal?.aborted)stop();else request.signal?.addEventListener('abort',stop,{once:true});
+    });
+    if(request.role==='boss' && this.serialPlan) {
+      const tickets=['state','menu','tests'].map((key,index)=>({key,title:key,description:key,steps:[`Complete ${key}`],acceptanceCriteria:[`${key} works`],dependsOn:index ? [['state','menu'][index-1]!] : [],resources:[]}));
+      const structured={title:'Written report',summary:'Prepare the written assessment',steps:['Inspect and write'],acceptanceCriteria:['Explain the sample'],question:null,tickets};
+      return {text:JSON.stringify(structured),structured};
+    }
     if (request.role === 'reviewer' && this.failReview) throw new Error('Reviewer connection lost');
     if (request.role === 'worker' && this.partialWorker) {
       this.partialWorker = false;
@@ -56,6 +69,34 @@ describe('task retry checkpoints',()=>{
   });
   afterEach(async()=>{await runtime.shutdown();await rm(root,{recursive:true,force:true});});
 
+  it('runs an unnecessary serial decomposition as one worker, checks and one review',async()=>{
+    provider.serialPlan=true;
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[counter('checks')]}});
+    const task=await create();
+    expect(task.stage,task.intervention?.prompt).toBe('results');
+    expect((await runtime.snapshot()).projects[0]!.tasks).toHaveLength(1);
+    expect(task.childTaskIds).toBeUndefined();
+    expect(task.runs.map(run=>run.role)).toEqual(['boss','worker','reviewer']);
+    expect(task.plan!.acceptanceCriteria).toEqual(['Explain the sample','state works','menu works','tests works']);
+    expect(await runs('checks')).toBe(1);
+  });
+
+  it('stops agent and stage clocks at shutdown and resumes the interrupted worker session explicitly',async()=>{
+    provider.holdWorker=true;
+    const snapshot=await send({type:'createTask',projectId:project.id,description:'Prepare a nonvisual written report.',start:true});
+    const taskId=snapshot.projects[0]!.tasks.at(-1)!.id;
+    await vi.waitFor(()=>expect(count('worker')).toBe(1),{timeout:15000});
+    await runtime.shutdown();
+    const stopped=await current(taskId), run=stopped.runs.find(run=>run.role==='worker')!;
+    expect(stopped.execution).toBe('interrupted');
+    expect(run.status).toBe('interrupted');expect(run.finishedAt).toBeDefined();
+    expect(stopped.timing!.transitions.at(-1)?.state).toBe('blocked');
+    await restart();expect(count('worker')).toBe(1);
+    provider.holdWorker=false;
+    expect((await retry(stopped)).stage).toBe('results');
+    expect(provider.requests.filter(request=>request.role==='worker').at(-1)?.session?.id).toBe(run.sessionId);
+  },60000);
+
   it('allows long project checks, captures, and integration checks beyond the short process deadline',async()=>{
     // Accelerate just the two command deadlines, retaining real child processes.
     // The old two-minute default expires before this command finishes; the
@@ -83,6 +124,11 @@ describe('task retry checkpoints',()=>{
     expect(await runs('passed')).toBe(2);expect(await runs('failed')).toBe(3);
     expect(task.result!.writtenResult).toContain('local static web project');
     expect(task.result!.checks.every(check=>check.status==='passed')).toBe(true);
+    expect(task.timing?.commands.some(command=>command.status==='failed')).toBe(true);
+    expect(task.timing?.commands.every(command=>command.startedAt && command.finishedAt)).toBe(true);
+    expect(task.timing?.transitions.some(transition=>transition.state==='blocked')).toBe(true);
+    expect(task.timing?.transitions.at(-1)?.state).toBe('review');
+    const timing=task.timing;await restart();expect((await current(task.id)).timing).toEqual(timing);
   },60000);
 
   it('resumes review after restart and resumes capture without repeating successful review',async()=>{
@@ -105,6 +151,13 @@ describe('task retry checkpoints',()=>{
     expect(provider.requests.filter(request=>request.role==='worker').every(request=>request.cwd===cwd)).toBe(true);
     expect(await git(cwd,['show','HEAD:partial.txt'])).toBe('Keep the interrupted implementation.');
     expect(await git(project.repositoryPath,['status','--porcelain'])).toBe('');
+    const workers=provider.requests.filter(request=>request.role==='worker');
+    expect(workers[0]!.session).toBeUndefined();
+    expect(workers[1]!.session?.id).toBe(task.runs.find(run=>run.role==='worker')!.sessionId);
+    expect(provider.requests.filter(request=>request.role==='reviewer').every(request=>!request.session && !request.onSession)).toBe(true);
+    const other=await create();
+    expect(provider.requests.filter(request=>request.role==='worker').at(-1)?.session).toBeUndefined();
+    expect(other.runs.find(run=>run.role==='worker')!.sessionId).not.toBe(workers[1]!.session?.id);
   },60000);
 
   it('invalidates verification when the recipe changes without repeating implementation, and treats feedback as new work',async()=>{
