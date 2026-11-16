@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { _electron, expect, type ElectronApplication } from '@playwright/test';
 import type { AgentRunRequest, AppCommand } from '../packages/contracts/src/index';
 import { FakeAdapter } from '../packages/providers/src/fake';
+import { RecordsStore } from '../packages/records/src/index';
 import { BossbenchRuntime } from '../packages/runtime/src/index';
 
 // Actual retained screenshot, runtime, IPC and preview, using only a disposable sample.
@@ -40,8 +41,12 @@ try {
   assert.equal(result.result!.artifacts.length,1);
   await send({type:'createTask',projectId:project.id,description:'Legacy signup result without review media.',start:true});
   await send({type:'createTask',projectId:project.id,description:'Written report of the sample project.',start:true});
+  const mixedTask=(await send({type:'createTask',projectId:project.id,description:'Legacy mixed preview with review-only files.',start:true})).projects[0]!.tasks.at(-1)!;
   await runtime.waitForIdle();
   await runtime.shutdown();
+  const store=new RecordsStore(project.repositoryPath,join(directory,'record-fixture'));const record=(await store.load())!;const mixed=record.tasks.find(task=>task.id===mixedTask.id)!;
+  const legacyResult={...mixed.result!,id:`result-${randomUUID()}`,presentation:{kind:'visual' as const,instructions:['Try the newsletter signup.'],artifacts:[],preview:{command:{command:'node',args:['server.mjs']},path:'/index.html'}}};delete legacyResult.reviewSourceCommit;
+  mixed.result=legacyResult;mixed.resultHistory!.push(legacyResult);mixed.decision='approved';mixed.acceptedResultId=legacyResult.id;record.revision++;await store.save(record,'Fixture: approved legacy preview needs isolation');
   const profile = join(directory,'profile'); await mkdir(profile);
   const entry = join(directory,'launch.cjs');
   await writeFile(entry,`const {app}=require('electron');app.setPath('userData',${JSON.stringify(profile)});require(${JSON.stringify(resolve('dist/desktop/main.cjs'))});`);
@@ -80,10 +85,18 @@ try {
   await expect(drawer.getByRole('button',{name:'Prepare review',exact:true})).toBeEnabled();
   await page.screenshot({path:join(evidence,'legacy-review.png')});
   await drawer.getByRole('button',{name:'Close',exact:true}).click();
+  await page.locator(`[data-task-id="${mixedTask.id}"] .card-title`).click();
+  await expect(drawer.getByText('Separate preview files before applying',{exact:true})).toBeVisible();
+  await expect(drawer.getByRole('button',{name:'Prepare clean result',exact:true})).toBeEnabled();
+  await expect(drawer.getByRole('button',{name:'Complete',exact:true})).toHaveCount(0);
+  await expect(drawer.getByRole('button',{name:/^(Open|Restart) preview$/})).toBeVisible();
+  await drawer.locator('.result-review-gap').scrollIntoViewIfNeeded();
+  await page.screenshot({path:join(evidence,'legacy-isolation.png')});
+  await drawer.getByRole('button',{name:'Close',exact:true}).click();
   const written = snapshot.projects[0]!.tasks.find(task=>task.description.startsWith('Written'))!;
   await page.locator(`[data-task-id="${written.id}"] .card-title`).click();
   await expect(drawer.locator('.result-summary .written-result')).toBeVisible();
-  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Real screenshot retained and rendered inline','Responsive result review','Collapsed technical details','Enlarged artifact in isolated viewer','Task preview route and interactive signup','Legacy result preparation action','Written deliverable visible']},null,2));
+  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Real screenshot retained and rendered inline','Responsive result review','Collapsed technical details','Enlarged artifact in isolated viewer','Task preview route and interactive signup','Legacy result preparation action','Legacy mixed preview blocked with clean-revision action','Written deliverable visible']},null,2));
   console.log(JSON.stringify({status:'passed',evidence}));
 } catch(error) {
   await app?.windows()[0]?.screenshot({path:join(evidence,'failure.png')}).catch(()=>undefined);

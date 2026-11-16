@@ -15,7 +15,8 @@ class AssemblyScopeAdapter extends FakeAdapter {
     if(request.context?.mode==='result-presentation') {
       this.presentations.push(request);
       expect(await readFile(join(request.cwd,'combined.txt'),'utf8')).toBe('Alpha result\nBeta result\n');
-      return {text:'The complete report is ready.',structured:{summary:'The complete report is ready.',writtenResult:'Alpha result\nBeta result',presentation:{kind:'written',instructions:['Read the combined report.'],artifacts:[],capture:[],preview:null,unavailableReason:null}}};
+      expect(await git(request.cwd,['ls-tree','--name-only','HEAD'])).not.toContain('review-only-');
+      return {text:'The complete report is ready.',structured:{applicationCommit:await git(request.cwd,['rev-parse','HEAD']),summary:'The complete report is ready.',writtenResult:'Alpha result\nBeta result',presentation:{kind:'written',instructions:['Read the combined report.'],artifacts:[],capture:[],preview:null,unavailableReason:null}}};
     }
     if(request.role==='integrator' && Array.isArray(request.context?.sources)) {
       this.assemblies.push(request);
@@ -29,7 +30,15 @@ class AssemblyScopeAdapter extends FakeAdapter {
       expect(await readFile(join(request.cwd,'alpha.txt'),'utf8')).toBe('Alpha result\n');expect(await readFile(join(request.cwd,'beta.txt'),'utf8')).toBe('Beta result\n');
       await expect(readFile(join(request.cwd,'combined.txt'))).rejects.toMatchObject({code:'ENOENT'});this.dependentSawOnlyInputs=true;
     }
-    return super.run(request);
+    const response=await super.run(request);
+    if(request.role==='worker') {
+      expect(await git(request.cwd,['ls-tree','--name-only','HEAD'])).not.toContain('review-only-');
+      const applicationCommit=await git(request.cwd,['rev-parse','HEAD']);
+      await writeFile(join(request.cwd,`review-only-${applicationCommit}.html`),'Ticket preview only');
+      await git(request.cwd,['add','.']);await git(request.cwd,['commit','-m','Retain ticket preview']);
+      response.structured={...response.structured as object,applicationCommit};
+    }
+    return response;
   }
 }
 it('assembles only prerequisites and completes an already-applied family without an empty application commit',async()=>{
@@ -42,6 +51,7 @@ it('assembles only prerequisites and completes an already-applied family without
     expect(adapter.presentations).toHaveLength(1);
     expect(parent.result).toMatchObject({summary:'The complete report is ready.',writtenResult:'Alpha result\nBeta result',presentation:{kind:'written',instructions:['Read the combined report.']}});
     for(const childId of parent.childTaskIds!) {const child=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===childId)!;await send({type:'complete',projectId:project.id,taskId:child.id,resultId:child.result!.id});await runtime.waitForIdle();const done=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===childId)!;expect(done.stage,done.intervention?.prompt).toBe('complete');}
+    expect(await git(project.repositoryPath,['ls-tree','--name-only','main'])).not.toContain('review-only-');
     const existingHead=await git(project.repositoryPath,['rev-parse','main']);const count=await git(project.repositoryPath,['rev-list','--count','main']);
     await send({type:'complete',projectId:project.id,taskId:parent.id,resultId:parent.result!.id});await runtime.waitForIdle();snapshot=await runtime.snapshot();const completed=snapshot.projects[0]!.tasks.find(task=>task.id===parent.id)!;
     expect(completed.stage,completed.intervention?.prompt).toBe('complete');expect(completed.operation!.appliedCommit).toBe(existingHead);expect(completed.operation!.checks.find(check=>check.command==='Independent integrated-result review')?.status).toBe('passed');expect(await git(project.repositoryPath,['rev-list','--count','main'])).toBe(count);expect(snapshot.scheduling!.queuedJobs).toBe(0);expect(snapshot.projects[0]!.tasks.every(task=>task.stage==='complete')).toBe(true);

@@ -13,7 +13,8 @@ async function verifyRetained(repo:string, record:ProjectRecord):Promise<void> {
   for(const archived of record.archives??[])tasks.push(await store.readArchived(archived.id));
   for(const task of tasks){
     for(const result of resultVersions(task)){
-      for(const revision of [result.baseCommit,result.sourceCommit,result.primaryBaseCommit].filter((item):item is string=>!!item))await git(repo,['cat-file','-e',`${oid(revision)}^{commit}`]);
+      for(const revision of [result.baseCommit,result.sourceCommit,result.reviewSourceCommit,result.primaryBaseCommit].filter((item):item is string=>!!item))await git(repo,['cat-file','-e',`${oid(revision)}^{commit}`]);
+      if(result.reviewSourceCommit) await git(repo,['merge-base','--is-ancestor',oid(result.sourceCommit),oid(result.reviewSourceCommit)]);
       for(const artifact of result.artifacts)await readArtifact(repo,artifact);
     }
     for(const operation of [...(task.operationHistory??[]),...(task.operation?[task.operation]:[])])for(const revision of [operation.candidateCommit,operation.appliedCommit].filter((item):item is string=>!!item))await git(repo,['cat-file','-e',`${oid(revision)}^{commit}`]);

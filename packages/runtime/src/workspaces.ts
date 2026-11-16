@@ -7,6 +7,7 @@ import type { BossPlan, CheckResult, ResultManifest } from '../../contracts/src/
 
 export interface PreparedResult {
   sourceCommit: string;
+  reviewSourceCommit?: string;
   baseCommit: string;
   primaryBaseCommit: string;
   output: ResultOutput;

@@ -33,7 +33,7 @@ export class FakeAdapter implements AgentAdapter {
     const demoContents: Record<string, string> = { alpha: 'Alpha result\n', beta: 'Beta result\n', combined: 'Alpha result\nBeta result\n' };
     if (context.mode === 'result-presentation') {
       const tickets = context.ticketResults as {title:string;result:{writtenResult:string}}[];
-      const structured = {summary:'The complete outcome is ready to review.',writtenResult:tickets.map(ticket=>`${ticket.title}: ${ticket.result.writtenResult}`).join('\n\n'),presentation:{kind:'written',instructions:['Read the complete result below.'],artifacts:[],capture:[],preview:null,unavailableReason:null}};
+      const structured = {applicationCommit:(await command('git',['rev-parse','HEAD'],{cwd:request.cwd,signal:request.signal})).trim(),summary:'The complete outcome is ready to review.',writtenResult:tickets.map(ticket=>`${ticket.title}: ${ticket.result.writtenResult}`).join('\n\n'),presentation:{kind:'written',instructions:['Read the complete result below.'],artifacts:[],capture:[],preview:null,unavailableReason:null}};
       return {text:structured.summary,structured,usage:{status:'unavailable'}};
     }
     if (request.role === 'boss') {
@@ -94,7 +94,7 @@ export class FakeAdapter implements AgentAdapter {
         await writeFile(join(request.cwd, `${parallel}.txt`), content);
         await git(['add', '--', `${parallel}.txt`]);
         if ((await git(['diff', '--cached', '--name-only'])).trim()) await git([...gitIdentity, 'commit', '-m', `Prepare parallel demo ${parallel}`]);
-        const structured = { summary: `${parallel}.txt is ready.`, writtenResult: `Prepared ${parallel}.txt with verified content${parallel === 'combined' ? ' by combining the accepted alpha and beta files' : ''}.`, commit: (await git(['rev-parse', 'HEAD'])).trim() };
+        const structured = { summary: `${parallel}.txt is ready.`, writtenResult: `Prepared ${parallel}.txt with verified content${parallel === 'combined' ? ' by combining the accepted alpha and beta files' : ''}.`, applicationCommit: (await git(['rev-parse', 'HEAD'])).trim(), commit: (await git(['rev-parse', 'HEAD'])).trim() };
         return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
       }
       if (/written report|nonvisual/i.test(description)) {
@@ -111,7 +111,7 @@ export class FakeAdapter implements AgentAdapter {
       await git(['add', '--', 'index.html']);
       if ((await git(['diff', '--cached', '--name-only'])).trim()) await git([...gitIdentity, 'commit', '-m', 'Add sample newsletter signup']);
       const commit = (await git(['rev-parse', 'HEAD'])).trim();
-      const structured = { summary: 'Newsletter signup is ready.', writtenResult: 'Added an accessible email form with browser validation and local confirmation. This sample does not send email or store subscriber data on a server.', commit };
+      const structured = { summary: 'Newsletter signup is ready.', writtenResult: 'Added an accessible email form with browser validation and local confirmation. This sample does not send email or store subscriber data on a server.', applicationCommit:commit, commit };
       return { text: structured.writtenResult, structured, usage: { status: 'unavailable' } };
     }
     const sources = Array.isArray(context.sources) && context.sources.length ? context.sources as {sourceCommit:unknown;baseCommit:unknown}[] : [{ sourceCommit: context.sourceCommit, baseCommit: context.baseCommit }];

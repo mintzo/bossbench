@@ -7,7 +7,7 @@ import { TaskDetail } from './components/TaskDetail';
 import { TaskCard } from './components/TaskCard';
 
 const at = '2026-01-01T00:00:00Z';
-const result = (id: string, taskId: string): ResultManifest => ({ id, taskId, ticketId: 'ticket', runId: 'run', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40), summary: id, writtenResult: `Evidence for ${id}`, checks: [], artifacts: [], createdAt: at });
+const result = (id: string, taskId: string): ResultManifest => ({ id, taskId, ticketId: 'ticket', runId: 'run', reviewSourceCommit:'a'.repeat(40), sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40), summary: id, writtenResult: `Evidence for ${id}`, checks: [], artifacts: [], createdAt: at });
 const task = (id: string): Task => ({ id, ticketId: `ticket-${id}`, title: id, description: id, revision: 1, createdAt: at, updatedAt: at, configuration: { provider: 'fake' }, configurationMode: 'inherit', stage: 'results', execution: 'idle', evidence: 'ready', decision: 'none', attention: 'result-ready', integration: 'none', answers: [], runs: [], history: [], result: result(`${id}-current`, id) });
 const child = { ...task('child'), parentTaskId: 'parent', resultHistory: [result('child-old', 'child')] };
 const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result('parent-current', 'parent'), kind: 'combined' as const, includedResults: [{ taskId: 'child', resultId: 'child-old', sourceCommit: 'a'.repeat(40), baseCommit: 'b'.repeat(40) }] } };
@@ -80,6 +80,17 @@ describe('combined-result revision navigation', () => {
     expect(buttonLabels(detail(parent))).toContain('Prepare review');
     expect(buttonLabels(detail({...parent,stage:'complete'}))).not.toContain('Prepare review');
     expect(buttonLabels(detail({...parent,resultHistory:[result('older','parent')]},'older'))).not.toContain('Prepare review');
+  });
+  it('blocks older mixed previews and offers a clean revision while keeping their previews readable', () => {
+    const legacy = {...task('legacy'),decision:'approved' as const,result:{...result('legacy-result','legacy'),reviewSourceCommit:undefined,presentation:{kind:'visual' as const,instructions:[],artifacts:[],preview:{command:{command:'node',args:['preview.cjs']},path:'/review.html'}}}};
+    const html=detail(legacy);
+    expect(buttonLabels(html)).toContain('Prepare clean result');
+    expect(buttonLabels(html)).toContain('Open preview');
+    expect(buttonLabels(html)).not.toContain('Complete');
+    expect(buttonLabels(html)).not.toContain('Approve only');
+    expect(html).not.toContain('Complete when you’re ready');
+    expect(buttonLabels(detail({...legacy,stage:'complete'}))).not.toContain('Prepare clean result');
+    expect(buttonLabels(detail({...legacy,stage:'applying',execution:'blocked',integration:'failed'}))).toContain('Prepare clean result');
   });
   it('shows Working on the parent card and details while its ticket runs', () => {
     const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, waitingReason: 'Waiting for delegated ticket' };

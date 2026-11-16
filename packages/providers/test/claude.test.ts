@@ -44,6 +44,8 @@ describe('Claude installed CLI bridge',()=>{
   it('blocks reviewer writes, native agents, unsandboxed commands, and symlink escapes',async()=>{
     const root=await realpath(await mkdtemp(join(tmpdir(),'bossbench-claude-permissions-')));dirs.push(root);await symlink(tmpdir(),join(root,'escape'));
     expect(await claudeToolPermission('Write',{file_path:join(root,'file')},root,[],false)).toContain('unavailable');
+    expect(await claudeToolPermission('mcp__bossbench_git__workspace',{action:'review-diff'},root,[],false)).toBeUndefined();
+    expect(await claudeToolPermission('mcp__bossbench_git__workspace',{action:'commit'},root,[],false)).toContain('unavailable');
     expect(await claudeToolPermission('Agent',{},root,[],true)).toContain('unavailable');
     expect(await claudeToolPermission('Bash',{dangerouslyDisableSandbox:true},root,[],true)).toContain('Unsandboxed');
     expect(await claudeToolPermission('Read',{file_path:join(root,'escape','outside.txt')},root,[],true)).toContain('outside');

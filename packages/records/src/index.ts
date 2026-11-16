@@ -120,7 +120,7 @@ export class RecordsStore {
         if(task.execution==='running'||task.runs.some(run=>run.status==='running')||task.stage==='applying')throw new RepositoryError('TASK_BUSY','Stop or settle active work before archival.');
         if((task.childTaskIds??[]).some(id=>!ids.has(id))||(task.parentTaskId&&!ids.has(task.parentTaskId)))throw new RepositoryError('ARCHIVE_FAMILY','Archive a complete outcome and its delegated tickets together.');
         for(const result of resultVersions(task))for(const artifact of result.artifacts)await readArtifact(this.repo,artifact);
-        const revisions=new Set(resultVersions(task).flatMap(result=>[result.sourceCommit,result.baseCommit,result.primaryBaseCommit]).concat([task.operation?.candidateCommit,task.operation?.appliedCommit],...(task.operationHistory??[]).map(operation=>[operation.candidateCommit,operation.appliedCommit])).filter((value):value is string=>!!value));
+        const revisions=new Set(resultVersions(task).flatMap(result=>[result.sourceCommit,result.reviewSourceCommit,result.baseCommit,result.primaryBaseCommit]).concat([task.operation?.candidateCommit,task.operation?.appliedCommit],...(task.operationHistory??[]).map(operation=>[operation.candidateCommit,operation.appliedCommit])).filter((value):value is string=>!!value));
         for(const revision of revisions){oid(revision);await git(this.repo,['cat-file','-e',`${revision}^{commit}`]);await git(this.repo,['update-ref',`refs/bossbench/archives/${task.id}/${revision}`,revision]);}
       }
       const restoreCommit=await this.write(snapshot,'Secure task records and evidence before archival');

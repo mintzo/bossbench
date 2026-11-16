@@ -51,6 +51,8 @@ export interface ResultPresentation {
 }
 export interface ResultManifest {
   id: string; taskId: string; ticketId: string; runId: string; sourceCommit: string; baseCommit: string;
+  /** Retained preview snapshot. Only sourceCommit is eligible for integration. */
+  reviewSourceCommit?: string;
   summary: string; writtenResult: string; checks: CheckResult[]; artifacts: Artifact[];
   presentation?: ResultPresentation;
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
