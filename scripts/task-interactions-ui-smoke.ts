@@ -41,7 +41,7 @@ try {
   for (const [width, height] of [[1440, 940], [1040, 700]]) {
     await desktopWindow.evaluate((win, size) => win.setSize(size.width, size.height), { width, height });
     await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
-    for (const selector of ['.card-summary', '.task-stage', '.card-time', '.agent-avatar svg', '.card-title']) {
+    for (const selector of ['.card-meta strong', '.task-stage', '.card-time', '.agent-avatar svg', '.card-title']) {
       await card.locator(selector).click();
       await expect(drawer.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
       await closeDrawer();
@@ -54,10 +54,10 @@ try {
   await page.keyboard.press('Enter');
   await closeDrawer();
   await expect(card.locator('.card-title')).toBeFocused();
-  await card.locator('.card-summary').click();
+  await card.locator('.card-meta strong').click();
   await page.keyboard.press('Escape');
   await noDialog();
-  await card.locator('.card-summary').click();
+  await card.locator('.card-meta strong').click();
   await page.locator('.drawer-overlay').click({ position: { x: 300, y: 200 } });
   await noDialog();
 
@@ -65,13 +65,13 @@ try {
   await card.getByRole('button', { name: 'Start task', exact: true }).locator('svg').first().click();
   await noDialog();
   await expect(card.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
-  await card.locator('.activity-toggle span').click();
-  await expect(card.locator('.activity-content')).toBeVisible();
-  await noDialog();
-  await card.getByRole('button', { name: 'Hide activity', exact: true }).focus();
+  await card.getByRole('button', { name: 'View result', exact: true }).click();
+  await drawer.getByRole('button', { name: 'View activity', exact: true }).click();
+  await expect(drawer.locator('.activity-content')).toBeVisible();
+  await drawer.getByRole('button', { name: 'Hide activity', exact: true }).focus();
   await page.keyboard.press('Space');
-  await expect(card.locator('.activity-content')).toHaveCount(0);
-  await noDialog();
+  await expect(drawer.locator('.activity-content')).toHaveCount(0);
+  await closeDrawer();
 
   const menu = card.locator('.card-menu');
   const trigger = menu.locator('summary');
@@ -117,13 +117,15 @@ try {
   await desktopWindow.evaluate(win => win.setSize(1440, 940));
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1440);
   const destination = page.locator('[data-column="complete"]');
-  const sourceBox = await card.boundingBox(), targetBox = await destination.boundingBox();
-  assert(sourceBox && targetBox);
+  const sourceBox = await card.boundingBox();
+  assert(sourceBox);
   await page.mouse.move(sourceBox.x + 10, sourceBox.y + 10);
   await page.mouse.down();
   await page.mouse.move(sourceBox.x + 30, sourceBox.y + 15, { steps: 5 });
   await expect(destination).toHaveClass(/drop-target/);
-  await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + 100, { steps: 12 });
+  const targetBox = await destination.boundingBox();
+  assert(targetBox);
+  await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 12 });
   await page.mouse.up();
   await noDialog();
   await expect(page.locator(`[data-column="complete"] [data-task-id="${first.id}"]`)).toBeVisible({ timeout: 60_000 });
@@ -148,13 +150,15 @@ try {
   await closeDrawer();
   await cancelSecond();
   const progress = page.locator('[data-column="progress"]');
-  const restartSource = await other.boundingBox(), restartTarget = await progress.boundingBox();
-  assert(restartSource && restartTarget);
+  const restartSource = await other.boundingBox();
+  assert(restartSource);
   await page.mouse.move(restartSource.x + 10, restartSource.y + 10);
   await page.mouse.down();
   await page.mouse.move(restartSource.x + 30, restartSource.y + 15, { steps: 5 });
   await expect(progress).toHaveClass(/drop-target/);
-  await page.mouse.move(restartTarget.x + restartTarget.width / 2, restartTarget.y + 100, { steps: 12 });
+  const restartTarget = await progress.boundingBox();
+  assert(restartTarget);
+  await page.mouse.move(restartTarget.x + restartTarget.width / 2, restartTarget.y + restartTarget.height / 2, { steps: 12 });
   await page.mouse.up();
   await noDialog();
   await expect(other.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
@@ -166,19 +170,19 @@ try {
   await send({ type: 'restoreTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
   await other.locator('.card-title').click();
   await drawer.getByRole('button', { name: 'Archive task', exact: true }).click();
+  await expect(other).toHaveCount(0, { timeout: 30_000 });
   await noDialog();
-  await expect(other).toHaveCount(0);
 
   // DOM input bypasses macOS hit testing. Opt in to also click the X with native input.
   const nativeClose = process.env.BOSSBENCH_VERIFY_NATIVE_CLOSE === '1';
   if (nativeClose) {
-    await card.locator('.card-summary').click();
+    await card.locator('.card-title').click();
     await desktopWindow.evaluate(win => { win.setTitle('Bossbench — Task interaction smoke test'); win.show(); win.focus(); });
     await expect(drawer).toBeVisible();
     console.log(JSON.stringify({ status: 'awaiting-native-close', directory }));
     await expect(drawer).toHaveCount(0, { timeout: 120_000 });
   }
-  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Start and activity buttons without opening details', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Starting from a card and toggling activity in the drawer', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {

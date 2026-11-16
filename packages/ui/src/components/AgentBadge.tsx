@@ -38,9 +38,12 @@ export function AgentBadge({ configuration, providers = [], custom = false, onCl
       const button = triggerRef.current?.getBoundingClientRect();
       const tooltip = tooltipRef.current?.getBoundingClientRect();
       if (!button || !tooltip) return;
-      const left = Math.max(8, Math.min(button.left, window.innerWidth - tooltip.width - 8));
+      const fitsBeside = onClick && button.right + tooltip.width + 16 <= window.innerWidth;
+      const left = fitsBeside ? button.right + 8 : Math.max(8, Math.min(button.left, window.innerWidth - tooltip.width - 8));
       const above = button.top - tooltip.height - 8;
-      const top = above >= 8 ? above : Math.max(8, Math.min(button.bottom + 8, window.innerHeight - tooltip.height - 8));
+      const top = fitsBeside
+        ? Math.max(8, Math.min(button.top, window.innerHeight - tooltip.height - 8))
+        : above >= 8 ? above : Math.max(8, Math.min(button.bottom + 8, window.innerHeight - tooltip.height - 8));
       setPosition({ left, top });
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -59,7 +62,7 @@ export function AgentBadge({ configuration, providers = [], custom = false, onCl
       window.removeEventListener('scroll', place, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, label, detail]);
+  }, [open, label, detail, !!onClick]);
 
   const triggerProps = {
     className: 'agent-badge agent-avatar',

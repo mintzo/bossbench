@@ -4,6 +4,7 @@ import type { BossbenchAPI, Snapshot } from '../../../packages/contracts/src/ind
 const api: BossbenchAPI = {
   snapshot: () => ipcRenderer.invoke('bossbench:snapshot'),
   command: command => ipcRenderer.invoke('bossbench:command', command),
+  resultFiles: (projectId, taskId, resultId) => ipcRenderer.invoke('bossbench:result-files', projectId, taskId, resultId),
   chooseDirectory: () => ipcRenderer.invoke('bossbench:choose-directory'),
   openPreview: (projectId, taskId, resultId) => ipcRenderer.invoke('bossbench:open-preview', projectId, taskId, resultId),
   exportProject: projectId => ipcRenderer.invoke('bossbench:export-project', projectId),

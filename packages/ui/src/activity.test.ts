@@ -19,6 +19,14 @@ describe('optional live activity', () => {
     expect(html).toContain('No recent activity reported');
     expect(html).toContain('Viewing adds no AI tokens');
   });
+  it('flags a missed heartbeat independently of the last activity event', () => {
+    const heartbeatAt = new Date(Date.now() - 40_000).toISOString();
+    const html = renderToStaticMarkup(React.createElement(ActivityContents, {
+      task, activity: { ...activity, heartbeatAt, lastEventAt: new Date().toISOString() },
+    }));
+    expect(html).toContain('Possibly stalled');
+    expect(html).toContain('missed its worker heartbeat');
+  });
   it('does not show stale running tools after cancellation, recovery, or waiting', () => {
     for (const patch of [{ stage: 'cancelled' }, { execution: 'blocked' }, { execution: 'waiting', waitingReason: 'Waiting for prerequisite' }]) {
       const stopped = { ...task, ...patch } as Task;

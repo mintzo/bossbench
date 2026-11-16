@@ -9,10 +9,11 @@ import { AgentBadge } from './AgentBadge';
 import { UsagePanel } from './UsagePanel';
 import { RecoveryPanel } from './RecoveryPanel';
 import { TaskActivityPanel } from './TaskActivity';
+import { taskConfiguration } from '../operations';
 import { reassessingRepair, repairProgress } from '../recovery';
 
 interface Props {
-  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; initialResultId?: string;
+  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; initialResultId?: string; initialActivityOpen?: boolean;
   onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onRetry: () => void; onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
   onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
@@ -37,15 +38,16 @@ export function TaskDetail(props: Props) {
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
   const childrenReady = children.length > 0 && children.every(child => child.result && child.evidence === 'ready');
   const parent = task.parentTaskId ? project.tasks.find(candidate => candidate.id === task.parentTaskId) : undefined;
-  const activeRun = task.runs.findLast(run => run.status === 'running');
-  const agentConfiguration = activeRun?.actualConfiguration || activeRun?.configuration || (task.configurationMode === 'inherit' ? project.defaults : task.configuration);
+  const agentConfiguration = taskConfiguration(task, project);
   return <Modal drawer title="Task details" onClose={onClose}>
-    <div className="drawer-body">
+    <div className="drawer-body task-drawer-body">
       <div className="detail-kicker"><span className="eyebrow">{project.name}</span><span className="detail-status">{taskStatus(task, project.tasks)}</span></div>
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
       <div className="detail-agent"><AgentBadge configuration={agentConfiguration} providers={providers} custom={task.configurationMode === 'override'}/><span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
-      <TaskActivityPanel key={task.id} task={task} tasks={project.tasks} activity={project.taskActivity?.[task.id]}/>
+      <TaskActivityPanel task={task} tasks={project.tasks} initiallyOpen={props.initialActivityOpen}
+        activity={current ? project.taskActivity?.[task.id] : undefined}
+        checks={[...(result?.checks ?? []), ...(current ? task.operation?.checks ?? [] : [])]}/>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
       {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
@@ -70,11 +72,12 @@ export function TaskDetail(props: Props) {
       <TaskSchedulingSection task={task} project={project} busy={busy} onSave={onScheduling}/>
       {task.plan && <section className="detail-section"><h2>The plan</h2><p>{task.plan.summary}</p><ol className="plan-steps">{task.plan.steps.map((step, index) => <li key={index}><span>{index + 1}</span>{step}</li>)}</ol><h3>What success looks like</h3><ul className="criteria">{task.plan.acceptanceCriteria.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul></section>}
       {task.answers.length > 0 && <section className="detail-section"><h2>Decisions</h2>{task.answers.map((entry, index) => <div className="decision-entry" key={index}><strong>{entry.question}</strong><p>{entry.answer}</p></div>)}</section>}
-      <UsagePanel title={children.length ? 'Feature usage' : 'Usage'} task={task} family={[task,...children]} runs={[...task.runs, ...children.flatMap(child => child.runs)]}/>
+      <details className="task-usage"><summary><Icon name="clock" size={16}/> Usage and timing</summary>
+        <UsagePanel title={children.length ? 'Feature usage' : 'Usage'} task={task} family={[task,...children]} runs={[...task.runs, ...children.flatMap(child => child.runs)]}/>
+      </details>
       <section className="detail-section"><h2>Activity</h2><ol className="timeline">{task.history.slice().reverse().map(entry => <li key={entry.id}><span className="timeline-dot"/><div><p>{entry.message}</p><time>{timeLabel(entry.at)}</time></div></li>)}</ol></section>
       <details className="technical-details"><summary>Technical details</summary><dl><dt>Task</dt><dd>{task.id}</dd><dt>Ticket</dt><dd>{task.ticketId}</dd><dt>Evidence</dt><dd>{task.evidence}</dd><dt>Execution</dt><dd>{task.execution}</dd>{result && <><dt>Source revision</dt><dd>{result.sourceCommit}</dd></>}{task.operation?.appliedCommit && <><dt>Applied commit</dt><dd>{task.operation.appliedCommit}</dd></>}</dl>
         <h3>Runs and actual configuration</h3>{task.runs.map(run => <div className="technical-run" key={run.id}><strong>{run.role} · {run.status}</strong><span>Requested: {configLabel(run.requestedConfiguration || run.configuration)}</span><span>Launched: {configLabel(run.configuration)}</span><span>Actual: {run.actualConfiguration ? configLabel(run.actualConfiguration) : run.usage?.model || 'Not reported'}</span>{run.providerVersion && <span>Provider version: {run.providerVersion}</span>}<span>{run.usage?.totalTokens !== undefined ? `${run.usage.totalTokens.toLocaleString()} tokens · ${run.usage.status}` : 'Token usage unavailable'}</span>{run.usage?.source && <span>Usage source: {run.usage.source}</span>}{run.usage?.models?.map(model => <div key={model.model} className="model-usage"><strong>{model.model}</strong><span>Input {model.inputTokens?.toLocaleString() ?? 'unavailable'} · output {model.outputTokens?.toLocaleString() ?? 'unavailable'}</span>{model.cachedInputTokens !== undefined && <span>Cached input: {model.cachedInputTokens.toLocaleString()}</span>}{model.reasoningOutputTokens !== undefined && <span>Reasoning output: {model.reasoningOutputTokens.toLocaleString()}</span>}</div>)}{run.summary && <p>{run.summary}</p>}</div>)}
-        {result?.checks.map((check, index) => <details key={index}><summary>{check.command}: {check.status}</summary><pre>{check.output || 'No output recorded.'}</pre></details>)}
         {!!task.acceptanceHistory?.length && <><h3>Acceptance history</h3>{task.acceptanceHistory.map((acceptance, index) => <p key={index}>{acceptance.action === 'approve' ? 'Approved' : 'Completion requested'} · {acceptance.resultId} · {timeLabel(acceptance.at)}</p>)}</>}
       </details>
       {!task.parentTaskId && task.stage === 'complete' && <section className="archive-task"><div><h3>Finished with this task?</h3><p>Archive it to remove it from the active board. Retained records and results stay recoverable.</p></div><button className="secondary-button small" disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>{task.archiveState === 'archiving' ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task'}</button></section>}

@@ -81,12 +81,13 @@ try {
   const parentId = await create('Delegated demo: prepare alpha, beta, and their combined output.');
   await expect.poll(async () => (await state(parentId)).result?.kind, { timeout: 120000 }).toBe('combined');
   await expect(card(parentId).getByRole('button', { name: 'Complete', exact: true })).toBeVisible({ timeout: 60000 });
-  await card(parentId).getByRole('button', { name: /Show tickets/ }).click();
+  await card(parentId).getByRole('button', { name: /tickets verified/ }).click();
   const parent = await state(parentId); assert.equal(parent.childTaskIds?.length, 3);
-  for (const childId of parent.childTaskIds!) await expect(card(childId)).toBeVisible();
-  await capture('04-expanded-delegated-outcome');
-  await card(parentId).getByRole('button', { name: 'View result', exact: true }).click();
+  const ticketList = page.getByRole('dialog').locator('.child-tickets');
+  await expect(ticketList.getByRole('button')).toHaveCount(3);
+  await capture('04-delegated-outcome');
   await expect(page.getByText('Completing this result accepts exactly these included ticket revisions.', { exact: true })).toBeVisible();
+  await page.getByText('Usage and timing', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Feature usage', exact: true })).toBeVisible();
   await capture('05-combined-evidence');
   await page.getByRole('dialog').getByRole('button', { name: 'Complete', exact: true }).click();

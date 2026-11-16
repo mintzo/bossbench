@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AgentConfig, AppCommand, BossbenchAPI, ProjectView, ProviderId, ProviderStatus, SchedulingSettings, SchedulingStatus, Snapshot, Task } from '../../contracts/src/index';
-import { canComplete, columnDropAction, columnDropLabels, columnFor, columns, isWaiting, latestUpdate, needsAnswer, needsRecovery, parseResourceKeys, providerNames, stageNames, taskStatus, timeLabel, type ColumnId } from './model';
+import { canComplete, columnDropAction, columnDropLabels, columnFor, columns, latestUpdate, needsAnswer, needsRecovery, parseResourceKeys, providerNames, stageNames, timeLabel, type ColumnId } from './model';
 import { Icon, Modal } from './components/primitives';
 import { TaskCard } from './components/TaskCard';
 import { TaskComposer } from './components/TaskComposer';
@@ -14,9 +14,12 @@ import { TaskDetail } from './components/TaskDetail';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { UsagePanel } from './components/UsagePanel';
+import { LiveFeed, NowView, OperationsBar } from './components/Operations';
+import { heartbeatMissing, isWorking, projectFeed, taskConfiguration } from './operations';
 import './styles.css';
 import './features.css';
 import './chat.css';
+import './operations.css';
 
 declare global { interface Window { bossbench?: BossbenchAPI } }
 const id = () => crypto.randomUUID();
@@ -29,10 +32,19 @@ function App() {
   const [panel, setPanel] = useState<'task' | 'boss' | 'settings' | 'connect' | 'status' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [taskResultId, setTaskResultId] = useState<string | null>(null);
-  const openTask = (id: string, resultId?: string) => { setTaskResultId(resultId ?? null); setTaskId(id); };
+  const [taskActivityOpen, setTaskActivityOpen] = useState(false);
+  const [view, setView] = useState<'board' | 'now'>('board');
+  const [now, setNow] = useState(Date.now);
+  const openTask = (id: string, resultId?: string) => { setTaskActivityOpen(false); setTaskResultId(resultId ?? null); setTaskId(id); };
+  const openProjectTask = (projectId: string, taskId: string, activity = false) => {
+    setProjectId(projectId); setPanel(null); openTask(taskId); setTaskActivityOpen(activity);
+  };
   const [draggedTask, setDraggedTask] = useState<string | null>(null);
   const [feedbackTaskId, setFeedbackTaskId] = useState<string | null>(null);
-  const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
   const api = window.bossbench;
   const acceptSnapshot = useCallback((next: Snapshot) => setSnapshot(current => !current || next.updatedAt >= current.updatedAt ? next : current), []);
   const refresh = useCallback(async () => {
@@ -103,19 +115,43 @@ function App() {
   const ticketCount = project?.tasks.filter(task => !!task.parentTaskId).length || 0;
   const questions = project?.tasks.filter(needsAnswer) || [];
   const recoveries = project?.tasks.filter(task => needsRecovery(task) || task.intervention?.kind === 'recovery') || [];
+  const active = project?.tasks.filter(isWorking) ?? [];
   const results = rootTasks.filter(canComplete);
-  const active = project?.tasks.filter(t => t.execution === 'running') || [];
-  const pendingJobs = project?.tasks.filter(task => isWaiting(task, project.tasks)) || [];
-  const done = rootTasks.filter(t => t.stage === 'complete');
-  const renderCard = (task: Task, nested = false): React.ReactNode => {
-    const children = (task.childTaskIds || []).map(childId => project!.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
-    return <div className={nested ? 'nested-ticket' : 'task-group'} key={task.id}>
-      <TaskCard task={task} activity={project!.taskActivity?.[task.id]} providers={snapshot?.providers} busy={busy} onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)} onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onRetry={() => void taskCommand('retryTask', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
-        onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)} children={children} expanded={expandedTasks.has(task.id)}
-        onToggleChildren={() => setExpandedTasks(current => { const next = new Set(current); if (next.has(task.id)) next.delete(task.id); else next.add(task.id); return next; })}/>
-      {expandedTasks.has(task.id) && children.map(child => renderCard(child, true))}
-    </div>;
-  };
+  const done = rootTasks.filter(task => task.stage === 'complete');
+  const projects = snapshot?.projects ?? [];
+  const events = useMemo(() => projectFeed(snapshot?.projects ?? []), [snapshot]);
+  const viewProjects = view === 'now' ? projects : project ? [project] : [];
+  const viewEvents = view === 'now' ? events : events.filter(event => event.project.id === project?.id);
+  const connected = !!snapshot && now - Date.parse(snapshot.updatedAt) < 45_000;
+  const activeProviders = new Set(projects.flatMap(project => project.tasks
+    .filter(task => isWorking(task) && !heartbeatMissing(project.taskActivity?.[task.id], now))
+    .map(task => taskConfiguration(task, project).provider)));
+  const ticketQuestions = questions.filter(task => task.parentTaskId);
+  const ticketRecoveries = recoveries.filter(task => task.parentTaskId);
+  const lanes = columns.map(column => ({
+    ...column, tasks: rootTasks.filter(task => columnFor(task, project?.tasks) === column.id),
+    action: !busy && dragged ? columnDropAction(dragged, column.id) : undefined,
+  }));
+  const populated = lanes.filter(lane => lane.tasks.length);
+  const empty = lanes.filter(lane => !lane.tasks.length);
+
+  const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
+    children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now}
+    onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
+    onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
+    onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
+
+  const renderLane = (lane: typeof lanes[number]) => <div key={lane.id} data-column={lane.id}
+    className={`board-column ${lane.tasks.length ? 'populated-lane' : 'collapsed-lane'} ${lane.action ? 'drop-target' : ''}`}
+    onDragOver={event => { event.dataTransfer.dropEffect = lane.action ? 'move' : 'none'; if (lane.action) event.preventDefault(); }}
+    onDrop={event => { event.preventDefault(); dropTask(lane.id); }}>
+    <div className="column-heading">
+      <span className={`status-dot ${lane.dot}`}/><h2>{lane.label}</h2><span className="column-count">{lane.tasks.length}</span>
+      {lane.id === 'backlog' && <button className="icon-button" aria-label="Add task to backlog" onClick={() => setPanel('task')}><Icon name="plus" size={16}/></button>}
+    </div>
+    {lane.action && <p className="column-description">{columnDropLabels[lane.action]}</p>}
+    {!!lane.tasks.length && <div className="column-cards">{lane.tasks.map(renderCard)}</div>}
+  </div>;
   return <div className="app">
     <aside className="sidebar">
       <div className="sidebar-titlebar" aria-hidden="true"/>
@@ -123,31 +159,40 @@ function App() {
       <div className="workspace-label"><span className="workspace-avatar">Y</span><div>Your workspace<small>Local on this Mac</small></div><span className="live-dot"/></div>
       <div className="sidebar-label">PROJECTS<button aria-label="Connect project" className="icon-button" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/></button></div>
       <ProjectList projects={snapshot?.projects ?? []} selectedId={projectId} busy={busy}
-        onSelect={projectId => { setProjectId(projectId); setTaskId(null); setPanel(null); }}
+        onSelect={projectId => { setProjectId(projectId); setTaskId(null); setPanel(null); setView('board'); }}
         onReorder={(projectId, beforeProjectId) => send({ type: 'reorderProject', commandId: id(), projectId, beforeProjectId })}/>
       <button className="sidebar-add" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/> Connect a project</button>
-      <div className="sidebar-bottom"><div className="sidebar-label">YOUR AGENTS</div>{snapshot?.providers.map(provider => <div className="provider-status" key={provider.id}><span className={`status-dot ${provider.ready ? 'green' : 'slate'}`}/><span>{providerNames[provider.id]}</span><small>{provider.ready ? 'Ready' : 'Unavailable'}</small></div>)}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div><div className="sidebar-footer"><span className="footer-avatar">Y</span><span>Your workspace</span><span className="version">Local</span></div></div>
+      <div className="sidebar-bottom"><div className="sidebar-label">YOUR AGENTS</div>{snapshot?.providers.map(provider => {
+        const working = connected && activeProviders.has(provider.id);
+        return <div className="provider-status" key={provider.id}><span className={`status-dot ${working ? 'blue' : provider.ready ? 'green' : 'slate'}`}/>
+          <span>{providerNames[provider.id]}</span><small className={working ? 'provider-working' : ''}>{working ? 'Working' : provider.ready ? 'Idle' : 'Unavailable'}</small>
+        </div>;
+      })}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>
     <main className="main">
       <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{project?.name || 'Getting started'}</strong></div><span className="local-badge"><span className="status-dot green"/> Local workspace</span></header>
-      {project && <nav className="project-tabs" aria-label="Project navigation"><div className="tabs"><button className="tab active" aria-current="page"><Icon name="grid" size={16}/> Board</button><button className="tab" onClick={() => setPanel('boss')}><Icon name="chat" size={16}/> Talk to Boss</button><button className="tab" onClick={() => setPanel('status')}><Icon name="activity" size={16}/> Project status</button><button className="tab" onClick={() => setPanel('archive')}><Icon name="folder" size={16}/> Archived{project.archives?.length ? ` (${project.archives.length})` : ''}</button></div><div className="project-actions"><button className="tab settings-tab" onClick={() => setPanel('settings')}><Icon name="settings" size={16}/> Settings</button><button className="primary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add task</button></div></nav>}
-      <div className="workspace-content" key={project?.id || 'welcome'}>
+      {project && <nav className="project-tabs" aria-label="Project navigation"><div className="tabs"><button className={`tab ${view === 'board' ? 'active' : ''}`} aria-current={view === 'board' ? 'page' : undefined} onClick={() => setView('board')}><Icon name="grid" size={16}/> Board</button><button className={`tab ${view === 'now' ? 'active' : ''}`} aria-current={view === 'now' ? 'page' : undefined} onClick={() => setView('now')}><Icon name="activity" size={16}/> Now</button><button className="tab" onClick={() => setPanel('boss')}><Icon name="chat" size={16}/> Talk to Boss</button><button className="tab" onClick={() => setPanel('status')}><Icon name="activity" size={16}/> Project status</button><button className="tab" onClick={() => setPanel('archive')}><Icon name="folder" size={16}/> Archived{project.archives?.length ? ` (${project.archives.length})` : ''}</button></div><div className="project-actions"><button className="tab settings-tab" onClick={() => setPanel('settings')}><Icon name="settings" size={16}/> Settings</button><button className="primary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add task</button></div></nav>}
+      <div className="workspace-content" key={view === 'now' ? 'now' : project?.id || 'welcome'}>
       {error && <div className="error-banner" role="alert"><Icon name="alert"/><span>{error}</span><button className="text-button" onClick={() => void refresh()}>Reconnect</button><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={16}/></button></div>}
       {loading && !snapshot ? <div className="center-state"><div className="spinner"/><h2>Opening your workspace</h2><p>Connecting to your local team…</p></div> : !snapshot ? <div className="center-state"><div className="empty-symbol"><Icon name="folder" size={30}/></div><h1>Your workspace is offline</h1><p>Launch the desktop app to work with your local agents and repositories.</p><button className="primary-button" onClick={() => void refresh()}><Icon name="retry"/> Try again</button></div> : !project ? <div className="welcome"><span className="eyebrow">A LITTLE DIRECTION. A LOT OF PROGRESS.</span><h1>Make room for<br/>your next big idea.</h1><p>Bring a project. Tell Boss what you want to achieve.<br/>Your team will take it from there.</p><div className="welcome-readiness">{snapshot.readiness?.git.ready === false && <div className="detail-error"><Icon name="alert"/><div><strong>Git needs setup</strong><p>{snapshot.readiness.git.message || "Install Git or the macOS command line tools, then refresh connections."}</p><button className="text-button" disabled={busy} onClick={refreshProviders}>Refresh connections</button></div></div>}</div><div className="welcome-actions"><button className="primary-button" onClick={() => setPanel('connect')}><Icon name="folder"/> Connect a project</button><button className="secondary-button" disabled={busy || snapshot.readiness?.git.ready === false} onClick={() => void send({ type: 'createSample', commandId: id(), provider: 'fake' })}>Try the sample <Icon name="arrow"/></button></div><div className="welcome-steps"><div><span>01</span><h3>Describe the outcome</h3><p>Boss turns your idea into a clear plan.</p></div><div><span>02</span><h3>Let your team work</h3><p>Follow the progress, answer what matters.</p></div><div><span>03</span><h3>Make it complete</h3><p>Review if you like. Apply when you’re ready.</p></div></div><div className="welcome-footnote"><Icon name="spark" size={16}/> The sample uses a demo agent. No account required.</div></div> : <>
-        <section className="project-pulse" aria-label="Project activity"><div className="boss-avatar"><Icon name="spark" size={22}/></div><div className="pulse-copy"><strong>{questions.length ? `${questions.length} ${questions.length === 1 ? 'decision needs' : 'decisions need'} your input` : results.length ? `${results.length} ${results.length === 1 ? 'result is' : 'results are'} ready for you` : recoveries.length ? 'Some work needs attention' : active.length ? 'Your team is making progress' : pendingJobs.length ? 'Work is waiting to start' : done.length ? 'Your latest work is complete' : 'Ready when you are'}<span className="boss-tag">BOSS</span></strong><p>{questions.length ? 'Answer a question to move the affected work forward.' : results.length ? 'Take a look, ask for a revision, or complete directly from a card.' : recoveries.length ? 'Open a recovery request to see what happened and choose the next step.' : active.length ? `${active.length} ${active.length === 1 ? 'work item is' : 'work items are'} running${pendingJobs.length ? ` · ${pendingJobs.length} queued or waiting` : ''}. Updates appear as work moves forward.` : pendingJobs.length ? `${pendingJobs.length} ${pendingJobs.length === 1 ? 'task is' : 'tasks are'} waiting for prerequisites or an available slot. Check a card for the reason.` : done.length ? 'Accepted changes have been applied and verified.' : 'Describe an outcome and Boss will organize the next steps.'}</p></div><div className="pulse-summary"><span><b>{active.length}</b> In progress</span><span><b>{results.length}</b> Ready</span><span><b>{done.length}</b> Complete</span></div></section>
-        {questions.length > 0 && <section className="attention-strip" aria-label="Needs your answer"><span><span className="status-dot amber"/> Needs your answer</span>{questions.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
-        {recoveries.length > 0 && <section className="attention-strip recovery-strip" aria-label="Recovery needed"><span><Icon name="alert" size={14}/> Needs attention</span>{recoveries.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
-        <div className="board-toolbar"><span>{rootTasks.length} {rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount ? ` · ${ticketCount} tickets` : ''}<span className="toolbar-divider"/>{providerNames[project.defaults.provider]}<span className="muted"> · project default</span></span><span className="updated">{snapshot.scheduling && <span className="queue-summary">{snapshot.scheduling.activeJobs}/{snapshot.scheduling.globalLimit} active · {snapshot.scheduling.queuedJobs} queued on this Mac</span>}<span className="status-dot green"/> Updated {timeLabel(snapshot.updatedAt)}</span></div>
-        <section className="board" aria-label="Task board">{columns.map(column => {
-          const tasks = project.tasks.filter(task => !task.parentTaskId && columnFor(task, project.tasks) === column.id);
-          const action = !busy && dragged ? columnDropAction(dragged, column.id) : undefined;
-          return <div key={column.id} data-column={column.id} className={`board-column ${action ? 'drop-target' : ''}`} onDragOver={event => { event.dataTransfer.dropEffect = action ? 'move' : 'none'; if (action) event.preventDefault(); }} onDrop={event => { event.preventDefault(); dropTask(column.id); }}>
-            <div className="column-heading"><span className={`status-dot ${column.dot}`}/><h2>{column.label}</h2><span className="column-count">{tasks.length}</span>{column.id === 'backlog' && <button className="icon-button" aria-label="Add task to backlog" onClick={() => setPanel('task')}><Icon name="plus" size={16}/></button>}</div><p className="column-description">{action ? columnDropLabels[action] : column.description}</p>
-            <div className="column-cards">{tasks.map(task => renderCard(task))}</div>
-            {!tasks.length && <div className={`column-empty ${column.id === 'backlog' ? 'add-empty' : ''}`}>{column.id === 'backlog' && !action ? <button onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add an idea</button> : <><Icon name={column.id === 'complete' ? 'check' : column.id === 'results' ? 'spark' : column.id === 'attention' ? 'alert' : 'clock'} size={20}/><span>{action ? columnDropLabels[action] : 'Nothing here yet'}</span></>}</div>}
-          </div>;
-        })}</section>
-        <div className="board-footer"><span><Icon name="check" size={14}/> Complete accepts and applies the selected result.</span><span>Inspecting results is always optional.</span></div>
+        <div className="operations-layout">
+          <div className="operations-main">
+            <OperationsBar projects={viewProjects} events={viewEvents} connected={connected} now={now} onOpen={openProjectTask}/>
+            {view === 'now' ? <NowView projects={projects} providers={snapshot.providers} now={now} onOpen={openProjectTask}/> : <>
+              {ticketQuestions.length > 0 && <section className="attention-strip" aria-label="Needs your answer"><span><span className="status-dot amber"/> Needs your answer</span>{ticketQuestions.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
+              {ticketRecoveries.length > 0 && <section className="attention-strip recovery-strip" aria-label="Recovery needed"><span><Icon name="alert" size={14}/> Needs attention</span>{ticketRecoveries.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
+              <div className="board-toolbar"><div><h1>Task board</h1><span>{rootTasks.length} {rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount > 0 && ` · ${ticketCount} tickets`}</span></div>
+                <span className="updated"><Icon name="branch" size={14}/>{project.primaryBranch}</span>
+              </div>
+              <section className="board" aria-label="Task board">
+                {populated.length > 0 && <div className="populated-lanes" style={{ gridTemplateColumns: populated.length === 1 ? 'minmax(254px, 430px)' : populated.map(lane => lane.id === 'progress' ? 'minmax(254px, 1.45fr)' : 'minmax(180px, 1fr)').join(' ') }}>{populated.map(renderLane)}</div>}
+                {empty.length > 0 && <div className="collapsed-lanes" aria-label="Empty columns">{empty.map(renderLane)}</div>}
+                {!populated.length && <div className="empty-board"><p>There are no tasks on this board yet.</p><button className="secondary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={15}/> Add a task</button></div>}
+              </section>
+            </>}
+          </div>
+          <LiveFeed events={viewEvents} connected={connected} now={now} onOpen={openProjectTask} workspace={view === 'now'}/>
+        </div>
       </>}
       </div>
     </main>
@@ -158,7 +203,7 @@ function App() {
     {panel === 'status' && project && <Modal title="Project status" onClose={() => setPanel(null)}><div className="modal-body"><p className="intro-copy">Recorded activity for {project.name}. Updated {timeLabel(snapshot!.updatedAt)}.</p><div className="status-grid">{[['In progress', active.length], ['Results ready', results.length], ['Needs your answer', questions.length], ['Complete', done.length]].map(([label, value]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div><h3>Latest updates</h3><div className="activity-list">{project.tasks.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6).map(task => <button key={task.id} onClick={() => { setPanel(null); openTask(task.id); }}><span><strong>{task.title}</strong><small>{latestUpdate(task)}</small></span><span>{timeLabel(task.updatedAt)}</span></button>)}{!project.tasks.length && <p className="muted">There’s no recorded work yet. Add a task to get started.</p>}</div><UsagePanel title="Project usage" runs={projectRuns(project)} incompleteReason={project.archivedUsageError}/></div></Modal>}
     {panel === 'archive' && project && <ArchivePanel project={project} busy={busy} onClose={() => setPanel(null)} onRestore={taskId => send({ type: 'restoreTask', commandId: id(), projectId: project.id, taskId })} onExport={api?.exportProject ? exportProject : undefined}/>}
     {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={busy} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
-    {selectedTask && project && <TaskDetail key={`${selectedTask.id}:${taskResultId || 'current'}`} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRetry={() => void taskCommand('retryTask', selectedTask)} onRecover={(action, instructions) => send({ type: 'resolveRecovery', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, action, instructions })} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => send({ type: 'answer', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, answer })} onFeedback={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
+    {selectedTask && project && <TaskDetail key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} initialActivityOpen={taskActivityOpen} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRetry={() => void taskCommand('retryTask', selectedTask)} onRecover={(action, instructions) => send({ type: 'resolveRecovery', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, action, instructions })} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => send({ type: 'answer', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, answer })} onFeedback={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
     {error && (panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
     {busy && <div className="saving-indicator" role="status"><span className="small-spinner"/> Saving your request…</div>}
   </div>;

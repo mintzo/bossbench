@@ -5,15 +5,16 @@ const clean = (text: string, limit: number) => text.replace(/[\u0000-\u001f\u007
 const now = () => new Date().toISOString();
 const LIMIT = 60;
 
-/** Bounded, in-memory telemetry; progress text and tool output are not retained. */
+/** Bounded, in-memory telemetry. Only configured project commands record output. */
 export class ActivityLog {
   private value: TaskActivity = { entries: [] };
   constructor(private changed: () => void) {}
   snapshot(): TaskActivity { return structuredClone(this.value); }
   touch(): void { this.value.lastEventAt = now(); this.changed(); }
-  start(label: string, detail?: string, role?: RunRole): string {
+  heartbeat(): void { this.value.heartbeatAt = now(); }
+  start(label: string, detail?: string, role?: RunRole, kind?: ActivityEntry['kind']): string {
     const id = randomUUID();
-    this.update({ id, label, detail, role, source: role ? 'agent' : 'runtime', status: 'running' });
+    this.update({ id, label, detail, role, kind, source: role ? 'agent' : 'runtime', status: 'running' });
     return id;
   }
   private update(input: Omit<ActivityEntry, 'startedAt' | 'updatedAt'>): void {
@@ -32,11 +33,11 @@ export class ActivityLog {
     if (event.activity) this.update({ ...event.activity, id: `${parentId}/${event.activity.id}`, parentId, source: 'agent', role });
     else this.touch();
   }
-  finish(id: string, status: Exclude<ActivityEntry['status'], 'running'>): void {
+  finish(id: string, status: Exclude<ActivityEntry['status'], 'running'>, output?: string): void {
     for (const entry of [...this.value.entries]) {
       if (entry.status === 'running' && (entry.id === id || entry.parentId === id)) {
         // A missing tool completion is not evidence the tool succeeded.
-        this.update({ ...entry, status: entry.id === id ? status : status === 'complete' ? 'interrupted' : status });
+        this.update({ ...entry, output: entry.id === id ? output?.slice(-2400) : undefined, status: entry.id === id ? status : status === 'complete' ? 'interrupted' : status });
       }
     }
   }

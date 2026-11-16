@@ -191,20 +191,20 @@ export class BossbenchRuntime {
     if (this.closed || this.activityTimer) return;
     this.activityTimer = setTimeout(() => { this.activityTimer = undefined; if (!this.closed) this.emit(); }, 500);
   };
-  private async observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }) {
+  private async observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }, kind?: 'check' | 'capture') {
     const key = [...this.activeLeases].find(([, active]) => active.id === lease.id)?.[0];
     if (!key) return;
     const [projectId,taskId] = key.split('/');
     const ctx = this.context(projectId!), task = this.task(ctx,taskId!);
     const activity = this.activity.get(key);
     const text = [command.command,...command.args].join(' ');
-    const entry = activity?.start(label,text);
+    const entry = activity?.start(label,text,undefined,kind);
     const timing: NonNullable<Task['timing']>['commands'][number] = {id:id('command'),command:text,category:label==='Preparing workspace'?'setup':label==='Starting browser-check preview'?'preview':'check',startedAt:now(),status:'running'};
     // Save with the next existing workflow checkpoint. Telemetry must not add
     // two whole-project Git writes to every npm probe, setup or test command.
     await this.mutate(ctx,async()=>{recordTiming(task,now());task.timing!.commands.push(timing);this.emit();});
-    return async (status: 'complete' | 'failed' | 'interrupted') => {
-      if (entry) activity?.finish(entry,status);
+    return async (status: 'complete' | 'failed' | 'interrupted', output?: string) => {
+      if (entry) activity?.finish(entry,status,output);
       await this.mutate(ctx,async()=>{timing.status=status;timing.finishedAt=now();this.emit();});
     };
   }
@@ -757,6 +757,10 @@ export class BossbenchRuntime {
     const { key, taskId, integration } = job;
     const activity = new ActivityLog(this.activityChanged);
     this.activity.set(key, activity);
+    // Snapshot polls read this signal separately from provider and command events.
+    activity.heartbeat();
+    const heartbeat = setInterval(() => activity.heartbeat(), 10_000);
+    heartbeat.unref();
     const setup = activity.start('Starting task');
     const abort = new AbortController();
     let releaseSlot = true;
@@ -812,6 +816,7 @@ export class BossbenchRuntime {
         this.history(task, task.stage === 'backlog' ? 'The worker has stopped. This task will stay in backlog until started.' : 'The cancelled worker and its owned processes have stopped.'); await this.persist(ctx, 'Finish stopping task');
       });
     }).finally(() => {
+      clearInterval(heartbeat);
       activity.stop();
       if (this.jobs.get(key)?.abort === abort) this.jobs.delete(key);
       if (releaseSlot) this.scheduler.finish(key); this.emit(); if (!this.closed) this.kickPump();
@@ -1207,7 +1212,7 @@ export class BossbenchRuntime {
     if (!await this.unchangedSource(workspace,source)) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
     this.assertIncludedCurrent(ctx,{includedResults:included} as ResultManifest);
     const resultId=id('result');
-    for (const command of ctx.record.recipe.capture ?? []) { const capture=await this.runCommand(command,workspace,signal,lease,this.commandTimeout(ctx,task)); if(capture.status !== 'passed') throw new CheckFailure(`Evidence capture failed: ${capture.command}\n${capture.output}`,[capture],await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`])); }
+    for (const command of ctx.record.recipe.capture ?? []) { const capture=await this.runCommand(command,workspace,signal,lease,this.commandTimeout(ctx,task),undefined,'capture'); if(capture.status !== 'passed') throw new CheckFailure(`Evidence capture failed: ${capture.command}\n${capture.output}`,[capture],await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`])); }
     await repositoryCommand(workspace,['diff','--quiet']); await repositoryCommand(workspace,['diff','--cached','--quiet']);
     if (await this.git.head(workspace) !== source) throw new Error('Evidence capture changed the source revision.');
     const artifacts=await ctx.store.prepareArtifacts(taskId,resultId,workspace,ctx.record.recipe.artifacts ?? []);
@@ -1316,10 +1321,10 @@ export class BossbenchRuntime {
     if (!await this.git.isApplied(ctx.path, ctx.record.primaryBranch, candidateCommit)) throw new Error('The expected commit was not found on the primary branch.');
     await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
-  private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS, env?:NodeJS.ProcessEnv): Promise<CheckResult> {
-    const finish = await this.observeCommand(lease, 'Running project command', command);
-    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); await finish?.('complete'); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
-    catch (error) { await finish?.(signal.aborted ? 'interrupted' : 'failed'); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
+  private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS, env?:NodeJS.ProcessEnv, kind: 'check' | 'capture' = 'check'): Promise<CheckResult> {
+    const finish = await this.observeCommand(lease, 'Running project command', command, kind);
+    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); await finish?.('complete',output); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
+    catch (error) { await finish?.(signal.aborted ? 'interrupted' : 'failed',String(error)); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
   }
   private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {
     if (task.archiveState === 'archiving') throw new Error('This task is being archived.');
@@ -1355,6 +1360,17 @@ export class BossbenchRuntime {
     let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,manifest.sourceCommit,{});
     if (await this.git.head(managed.path) !== manifest.sourceCommit) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,manifest.sourceCommit,{},manifest.sourceCommit,true);
     return this.startPreview(ctx, task, managed.path,signal,manifest);
+  }
+  async resultFiles(projectId: string, taskId: string, resultId: string): Promise<{ paths: string[]; truncated: boolean }> {
+    const ctx = this.context(projectId);
+    const task = this.task(ctx, taskId);
+    const result = task.result?.id === resultId ? task.result : task.resultHistory?.find(item => item.id === resultId);
+    if (!result || ![result.baseCommit, result.sourceCommit].every(commit => /^[\da-f]{40}(?:[\da-f]{24})?$/i.test(commit))) {
+      throw new Error('This result revision is unavailable.');
+    }
+    const output = await repositoryCommand(ctx.path, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', result.baseCommit, result.sourceCommit, '--']);
+    const paths = output.split('\0').filter(Boolean);
+    return { paths: paths.slice(0, 200), truncated: paths.length > 200 };
   }
   async readArtifact(projectId:string,taskId:string,resultId:string,artifactPath:string):Promise<{filename:string;mediaType:string;base64:string}> {
     const ctx=this.context(projectId); const task=ctx.record.tasks.find(task=>task.id===taskId) ?? await ctx.store.readArchived(taskId);

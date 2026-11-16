@@ -22,8 +22,8 @@ function buttonLabels(html: string): string[] {
 }
 function card(selected: Task, children?: Task[]): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {
-    task: selected, children, busy: false, onOpen: noop, onComplete: noop, onStart: noop,
-    onMoveToBacklog: noop, onRetry: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+    task: selected, project: { ...project, tasks: [selected, ...(children ?? [])] }, children: children ?? [], now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+    onMoveToBacklog: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
   }));
 }
 function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
@@ -63,10 +63,10 @@ describe('combined-result revision navigation', () => {
     expect(html).toContain('<span class="detail-status">Working</span>');
     expect(html).not.toContain('Waiting for delegated ticket');
     const card = renderToStaticMarkup(React.createElement(TaskCard, {
-      task: waiting, children: [working], busy: false, onOpen: noop, onComplete: noop, onStart: noop,
-      onMoveToBacklog: noop, onRetry: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+      task: waiting, project: { ...project, tasks }, children: [working], now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+      onMoveToBacklog: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
     }));
-    expect(card).toContain('<span class="task-stage blue">Working</span>');
+    expect(card).toContain('Working now');
     expect(card).not.toContain('card-waiting');
   });
   it('offers Move to backlog for in-progress details and Start task once deferred', () => {
@@ -114,7 +114,7 @@ describe('combined-result revision navigation', () => {
       expect(html).not.toContain('Applied and verified');
     }
     expect(buttonLabels(card(child))).toContain('View result');
-    expect(card(child)).toContain('<span class="task-stage green">Ticket complete</span>');
+    expect(card(child)).toContain('Ticket complete</span>');
     expect(buttonLabels(detail(child))).toContain('View parent task');
     const approved = detail({ ...child, decision: 'approved', acceptedResultId: child.result!.id });
     expect(approved).toContain('This ticket will be applied with the parent task.');
@@ -130,13 +130,13 @@ describe('combined-result revision navigation', () => {
     const revised = { ...child, id: 'revised', evidence: 'superseded' as const };
     const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, childTaskIds: [child.id, working.id, revised.id] };
     const children = [child, working, revised];
-    expect(card(waiting, children)).toContain('1/3 tickets complete');
-    expect(card(waiting, children)).toContain('<span class="task-stage blue">Working</span>');
+    expect(card(waiting, children)).toContain('1/3 tickets verified');
+    expect(card(waiting, children)).toContain('Working now');
     expect(buttonLabels(card(waiting, children))).not.toContain('Complete');
     expect(detail(waiting, undefined, { ...project, tasks: [waiting, ...children] })).toContain('<span>1/3 complete</span>');
-    expect(card(parent, [child])).toContain('1/1 tickets complete');
-    expect(card(parent, [{ ...child, evidence: 'superseded' }])).toContain('0/1 tickets complete');
-    expect(card(parent, [{ ...child, stage: 'complete', integration: 'applied' }])).toContain('1/1 tickets complete');
+    expect(card(parent, [child])).toContain('1/1 tickets verified');
+    expect(card(parent, [{ ...child, evidence: 'superseded' }])).toContain('0/1 tickets verified');
+    expect(card(parent, [{ ...child, stage: 'complete', integration: 'applied' }])).toContain('1/1 tickets verified');
   });
   it('starts an old web result at its exact revision without inventing live preview readiness', () => {
     const onPreview = vi.fn();

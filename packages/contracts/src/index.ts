@@ -9,9 +9,9 @@ export interface ModelUsage { model: string; inputTokens?: number; outputTokens?
 export interface Usage { inputTokens?: number; outputTokens?: number; totalTokens?: number; cost?: number; status: 'measured' | 'partial' | 'unavailable'; model?: string; source?: string; measuredAt?: string; costKind?: 'estimated' | 'reported'; currency?: string; models?: ModelUsage[]; measurementId?: string }
 export interface ProviderAllowance { provider: ProviderId; status: 'available' | 'stale' | 'unavailable'; scope: 'account'; windows: { id: string; label: string; usedPercent?: number; remainingPercent?: number; resetsAt?: string; windowMinutes?: number }[]; updatedAt?: string; refreshedAt: string; message?: string }
 export interface AgentEvent { type: 'progress' | 'tool' | 'usage'; text?: string; usage?: Usage; activity?: { id: string; label: string; detail?: string; status: 'running' | 'complete' | 'failed' } }
-export interface ActivityEntry { id: string; label: string; detail?: string; source: 'agent' | 'runtime'; role?: RunRole; parentId?: string; status: 'running' | 'complete' | 'failed' | 'interrupted'; startedAt: string; updatedAt: string }
+export interface ActivityEntry { id: string; label: string; detail?: string; kind?: 'check' | 'capture'; output?: string; source: 'agent' | 'runtime'; role?: RunRole; parentId?: string; status: 'running' | 'complete' | 'failed' | 'interrupted'; startedAt: string; updatedAt: string }
 /** Transient observations only. Never saved to project records or sent to an agent. */
-export interface TaskActivity { entries: ActivityEntry[]; lastEventAt?: string }
+export interface TaskActivity { entries: ActivityEntry[]; lastEventAt?: string; heartbeatAt?: string }
 export type RunRole = 'boss' | 'worker' | 'reviewer' | 'integrator';
 /** Machine-local provider state; never copied between workspaces or providers. */
 export interface AgentSession { id: string; tokenUsage?: Record<string, number>; unfinished?: boolean }
@@ -120,6 +120,7 @@ export interface BossbenchAPI {
   snapshot(): Promise<Snapshot>;
   command(command: AppCommand): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
+  resultFiles?(projectId: string, taskId: string, resultId: string): Promise<{ paths: string[]; truncated: boolean }>;
   chooseDirectory(): Promise<string | null>;
   openPreview(projectId: string, taskId: string, resultId?: string): Promise<void>;
   exportProject?(projectId: string): Promise<void>;
