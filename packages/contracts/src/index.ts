@@ -41,9 +41,18 @@ export interface PlannedTicket { key: string; title: string; description: string
 export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[]; delegationReason?: string }
 export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number }
 export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
+/** A user-facing handoff, separate from implementation and verification notes. */
+export interface ResultPresentation {
+  kind: 'visual' | 'behavior' | 'written';
+  instructions: string[];
+  artifacts: { path: string; label: string; caption: string }[];
+  preview?: { command: CommandSpec; path: string };
+  unavailableReason?: string;
+}
 export interface ResultManifest {
   id: string; taskId: string; ticketId: string; runId: string; sourceCommit: string; baseCommit: string;
   summary: string; writtenResult: string; checks: CheckResult[]; artifacts: Artifact[];
+  presentation?: ResultPresentation;
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
   kind?: 'ticket' | 'combined' | 'reconciliation'; includedResults?: {taskId:string;resultId:string;sourceCommit:string;baseCommit:string}[]; supersedesResultId?: string; primaryBaseCommit?: string;
 }
@@ -126,6 +135,7 @@ export interface BossbenchAPI {
   exportProject?(projectId: string): Promise<void>;
   importProject?(): Promise<Snapshot | null>;
   openArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
+  readArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<ArtifactContent>;
   saveArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
 }
 export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question', 'tickets', 'delegationReason'], properties: {

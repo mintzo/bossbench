@@ -31,6 +31,11 @@ export class FakeAdapter implements AgentAdapter {
     const answers = Array.isArray(context.answers) ? context.answers : [];
     const parallel = /parallel demo:\s*(alpha|beta|combined)\b/i.exec(description)?.[1]?.toLowerCase();
     const demoContents: Record<string, string> = { alpha: 'Alpha result\n', beta: 'Beta result\n', combined: 'Alpha result\nBeta result\n' };
+    if (context.mode === 'result-presentation') {
+      const tickets = context.ticketResults as {title:string;result:{writtenResult:string}}[];
+      const structured = {summary:'The complete outcome is ready to review.',writtenResult:tickets.map(ticket=>`${ticket.title}: ${ticket.result.writtenResult}`).join('\n\n'),presentation:{kind:'written',instructions:['Read the complete result below.'],artifacts:[],capture:[],preview:null,unavailableReason:null}};
+      return {text:structured.summary,structured,usage:{status:'unavailable'}};
+    }
     if (request.role === 'boss') {
       if (/delegated demo/i.test(description)) {
         const plan = { title: 'Delegated demo', summary: 'Prepare independent alpha and beta results, then combine their accepted outputs.', acceptanceCriteria: ['alpha.txt and beta.txt contain their expected results.', 'combined.txt contains both accepted results.'], steps: ['Prepare independent results.', 'Combine accepted outputs.', 'Review the final workspace.'], question: null, tickets: [ { key: 'alpha', title: 'Alpha', description: 'Parallel demo: alpha', steps: ['Write and verify alpha.txt.', 'Commit alpha.txt.'], resources: [], acceptanceCriteria: ['alpha.txt contains Alpha result.'], dependsOn: [] }, { key: 'beta', title: 'Beta', description: 'Parallel demo: beta', steps: ['Write and verify beta.txt.', 'Commit beta.txt.'], resources: [], acceptanceCriteria: ['beta.txt contains Beta result.'], dependsOn: [] }, { key: 'combined', title: 'Combined', description: 'Parallel demo: combined', steps: ['Read the accepted alpha and beta files.', 'Write, verify, and commit combined.txt.'], resources: [], acceptanceCriteria: ['combined.txt contains both accepted results.'], dependsOn: ['alpha', 'beta'] } ] };

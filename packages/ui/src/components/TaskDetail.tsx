@@ -39,15 +39,15 @@ export function TaskDetail(props: Props) {
   const childrenReady = children.length > 0 && children.every(child => child.result && child.evidence === 'ready');
   const parent = task.parentTaskId ? project.tasks.find(candidate => candidate.id === task.parentTaskId) : undefined;
   const agentConfiguration = taskConfiguration(task, project);
+  const activityPanel = <TaskActivityPanel task={task} tasks={project.tasks} initiallyOpen={props.initialActivityOpen}
+        activity={current ? project.taskActivity?.[task.id] : undefined}
+        checks={[...(result?.checks ?? []), ...(current ? task.operation?.checks ?? [] : [])]}/>;
   return <Modal drawer title="Task details" onClose={onClose}>
     <div className="drawer-body task-drawer-body">
       <div className="detail-kicker"><span className="eyebrow">{project.name}</span><span className="detail-status">{taskStatus(task, project.tasks)}</span></div>
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
       <h1>{task.title}</h1><p className="detail-description">{task.description}</p>
       <div className="detail-agent"><AgentBadge configuration={agentConfiguration} providers={providers} custom={task.configurationMode === 'override'}/><span className="config-origin">{task.configurationMode === 'inherit' ? 'Project defaults' : 'Task override'}</span></div>
-      <TaskActivityPanel task={task} tasks={project.tasks} initiallyOpen={props.initialActivityOpen}
-        activity={current ? project.taskActivity?.[task.id] : undefined}
-        checks={[...(result?.checks ?? []), ...(current ? task.operation?.checks ?? [] : [])]}/>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
       {(task.intervention?.kind==='recovery' || needsRecovery(task)) && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
@@ -59,13 +59,16 @@ export function TaskDetail(props: Props) {
       </section>}
       {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes were applied; recovery is needed' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {task.stage === 'applying' && task.execution === 'running' && !task.repair?.automatic && <div className="applying-panel"><span className="spinner"/><div><strong>Applying your accepted result</strong><p>A worker is integrating the change and checking the committed outcome.</p></div></div>}
-      {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(isTicketComplete).length}/{children.length} complete</span></div>
+      {props.initialActivityOpen && activityPanel}
+      <ResultPanel task={task} project={project} selected={result} onSelect={setSelectedId} onPreview={onPreview} onOpenTask={onOpenTask} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact} busy={busy} onPrepareReview={ready && !task.parentTaskId ? () => { void onFeedback('Prepare a user-facing review of this completed outcome. Preserve the implementation and provide the most appropriate deliverable: screenshots or a short video of the actual changed UI, a runnable focused preview/example, or the actual written result. Include concrete instructions for what to review. Use labeled fixture data if needed; do not concatenate technical verification reports. If visual evidence is unavailable, explain the specific limitation.'); } : undefined}/>
+      {!props.initialActivityOpen && activityPanel}
+      {children.length > 0 && <details className="detail-section child-tickets" open={!result}><summary>Work breakdown</summary><div className="section-heading"><h2>Tickets</h2><span>{children.filter(isTicketComplete).length}/{children.length} complete</span></div>
         {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child, project.tasks)}</span><Icon name="chevron" size={13}/></button>)}
         {current && !['backlog', 'complete', 'cancelled'].includes(task.stage) && <button className="secondary-button small combined-button" disabled={busy || !childrenReady || task.execution === 'running'} onClick={onCombined}>{task.result?.kind === 'combined' ? 'Refresh combined result' : 'Prepare combined result'}</button>}
         <p className="field-note">Tickets complete automatically after verification. Boss prepares and checks the combined result for your review. Individual ticket results stay available.</p>
-      </section>}
+      </details>}
       {selectedId && !result && <div className="revision-notice" role="alert">This retained revision is unavailable. Return to the current result to inspect it or make a new decision.</div>}
-      <ResultPanel task={task} project={project} selected={result} onSelect={setSelectedId} onPreview={onPreview} onOpenTask={onOpenTask} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact}/>
+
       {showFeedback && current && <section className="feedback-panel"><h3>What should change?</h3><textarea autoFocus aria-label="Revision feedback" rows={4} value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="Tell Boss what you’d like revised…"/><button className="primary-button small" disabled={busy || !feedback.trim()} onClick={async () => { if (await onFeedback(feedback.trim())) { setShowFeedback(false); setFeedback(''); setSelectedId(null); } }}>Request changes <Icon name="arrow" size={15}/></button></section>}
       {!!task.feedbackHistory?.length && <section className="detail-section"><h2>Feedback history</h2>{task.feedbackHistory.map((entry, index) => <div className="decision-entry" key={`${entry.resultId}-${index}`}><strong>Revision {Math.max(1, revisions.findIndex(revision => revision.id === entry.resultId) + 1)} · {timeLabel(entry.at)}</strong><p>{entry.text}</p></div>)}</section>}
       <TaskConfiguration task={task} project={project} providers={providers} busy={busy} onSave={onConfiguration}/>

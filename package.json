@@ -30,6 +30,7 @@
     "smoke:activity-ui": "node --import tsx scripts/activity-ui-smoke.ts",
     "smoke:header-ui": "node --import tsx scripts/header-ui-smoke.ts",
     "smoke:task-interactions-ui": "node --import tsx scripts/task-interactions-ui-smoke.ts",
+    "smoke:result-review-ui": "node --import tsx scripts/result-review-ui-smoke.ts",
     "smoke:project-order-ui": "node --import tsx scripts/project-order-ui-smoke.ts",
     "smoke:boss-chat-real": "node --import tsx packages/providers/test/real-boss-chat-runtime.ts"
   },

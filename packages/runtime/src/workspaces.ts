@@ -2,13 +2,14 @@ import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readFile, rename, readdir, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { RepositoryService } from '../../git/src/index.js';
+import type { ResultOutput } from './presentation.js';
 import type { BossPlan, CheckResult, ResultManifest } from '../../contracts/src/index.js';
 
 export interface PreparedResult {
   sourceCommit: string;
   baseCommit: string;
   primaryBaseCommit: string;
-  output: { summary: string; writtenResult: string };
+  output: ResultOutput;
   included: NonNullable<ResultManifest['includedResults']>;
   kind: NonNullable<ResultManifest['kind']>;
 }

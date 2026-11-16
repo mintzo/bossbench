@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
+import { presentationSchema } from '../../contracts/src/presentation.js';
 import { validateConversation } from './conversation.js';
 
 export const STATE_REF = 'refs/heads/bossbench/state';
@@ -51,6 +52,10 @@ export function validate(record: ProjectRecord): void {
     }
     for (const result of resultVersions(task)) {
       safeId(result.id);
+      if (result.presentation) {
+        const parsed = presentationSchema.safeParse(result.presentation);
+        if (!parsed.success || parsed.data.artifacts.some(item => !result.artifacts.some(artifact => artifact.path === item.path))) throw new RepositoryError('INVALID_RECORD', 'Result presentation must reference its own retained artifacts and a local preview.');
+      }
       for (const artifact of result.artifacts) {
         if (!artifact.path.startsWith(`.boss/tasks/${task.id}/artifacts/`) || path.posix.isAbsolute(artifact.path) || artifact.path.includes('\\') || artifact.path.split('/').some(part => part === '..' || part === '.')) throw new RepositoryError('INVALID_RECORD', 'Artifact references must be portable paths owned by their task.');
         if (!/^[a-f0-9]{64}$/.test(artifact.sha256) || !Number.isSafeInteger(artifact.size) || artifact.size < 0) throw new RepositoryError('INVALID_RECORD', 'Artifact hash and size must describe retained bytes.');

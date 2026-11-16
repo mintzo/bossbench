@@ -19,7 +19,7 @@ class RevisingAdapter extends FakeAdapter {
     }
     if (request.role==='integrator' && this.revised) {
       this.revised=false;await writeFile(join(request.cwd,'alpha.txt'),'Alpha result\n');await git(request.cwd,['add','alpha.txt']);await git(request.cwd,['commit','-m','Resolve alpha against current primary']);
-      return {text:'Prepared revised evidence.',structured:{status:'revised',summary:'Resolved the changed alpha wording.',writtenResult:'Replaces the external alpha wording with the accepted Alpha result. This changed reconciliation requires a new acceptance.',commit:await git(request.cwd,['rev-parse','HEAD'])}};
+      return {text:'Prepared revised evidence.',structured:{status:'revised',presentation:{kind:'written',instructions:['Review the updated Alpha wording.'],artifacts:[],capture:[],preview:null,unavailableReason:null},summary:'Resolved the changed alpha wording.',writtenResult:'Replaces the external alpha wording with the accepted Alpha result. This changed reconciliation requires a new acceptance.',commit:await git(request.cwd,['rev-parse','HEAD'])}};
     }
     return super.run(request);
   }
@@ -94,7 +94,7 @@ describe('M3 immutable results and delegated outcomes',()=>{
     const external=await git(project.repositoryPath,['rev-parse','main']);adapter.decision=true;adapter.revised=true;
     const waiting=await complete(ready);expect(waiting.intervention?.phase).toBe('integration');expect(waiting.execution).toBe('waiting');
     await send({type:'answer',projectId:project.id,taskId:ready.id,interventionId:waiting.intervention!.id,answer:'Keep the accepted result'});await runtime.waitForIdle();
-    const revised=await current(ready.id);expect(revised.stage,revised.intervention?.prompt).toBe('results');expect(revised.result!.kind).toBe('reconciliation');expect(revised.acceptedResultId).toBeUndefined();expect(revised.result!.supersedesResultId).toBe(ready.result!.id);
+    const revised=await current(ready.id);expect(revised.stage,revised.intervention?.prompt).toBe('results');expect(revised.result!.kind).toBe('reconciliation');expect(revised.result!.presentation).toMatchObject({kind:'written',instructions:['Review the updated Alpha wording.']});expect(revised.acceptedResultId).toBeUndefined();expect(revised.result!.supersedesResultId).toBe(ready.result!.id);
     expect(await git(project.repositoryPath,['rev-parse','main'])).toBe(external);expect(revised.runs.filter(run=>run.role==='boss')).toHaveLength(1);
     expect((await complete(revised)).stage).toBe('complete');expect(await readFile(join(project.repositoryPath,'alpha.txt'),'utf8')).toBe('Alpha result\n');
   },120000);

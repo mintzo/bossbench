@@ -20,3 +20,32 @@
 .activity-recent small{margin-left:auto;color:#64748b;font-size:10px}
 .activity-recent time{font-size:10px;color:#64748b;display:block;margin-top:4px}
 .activity-content .activity-footnote{font-size:10px;line-height:1.5;color:#64748b;margin:12px 0 0}
+
+/* Result review leads with the deliverable; engineering evidence is secondary. */
+.result-panel .result-summary{background:transparent;border:0;padding:0;margin:0 0 18px}
+.result-panel .result-summary>p{font-size:14px;line-height:1.75;color:#34435a}
+.result-panel .written-result{font-size:13px;color:#53627a}
+.result-visual{margin:18px 0;border:1px solid #dfe6ef;border-radius:10px;overflow:hidden;background:#fff}
+.result-visual-media{background:#f0f3f8;min-height:140px;display:flex;align-items:center;justify-content:center}
+.result-visual-media>p{padding:30px;font-size:12px;line-height:1.7;color:#667085}
+.result-image-button{display:block;width:100%;padding:0;border:0;background:transparent;cursor:zoom-in}
+.result-visual img,.result-visual video{display:block;width:100%;max-height:460px;object-fit:contain}
+.result-visual figcaption{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px 16px}
+.result-visual figcaption>div:first-child{min-width:0}
+.result-visual strong{font-size:13px;color:#34435a;overflow-wrap:anywhere}
+.result-visual figcaption p{font-size:12px;line-height:1.7;color:#667085;margin-top:5px}
+.result-visual small{display:block;font-size:11px;color:#7d8a9d;margin-top:6px}
+.result-file-actions{display:flex;gap:12px;flex-shrink:0;font-size:12px}
+.result-preview{background:#f6f9ff;border-color:#dce5f3;padding:16px;margin:18px 0}
+.result-preview>div{font-size:13px;color:#34435a}
+.result-preview small{font-size:11px;color:#667085;line-height:1.6;overflow-wrap:anywhere}
+.result-preview>button{flex-shrink:0}
+.result-review-gap{background:#fffaf0;border:1px solid #eee1c8;padding:14px 16px;border-radius:8px;margin:17px 0}
+.result-review-gap strong{font-size:12px;color:#846735}
+.result-review-gap p{font-size:12px;line-height:1.75;color:#756b59;margin-top:5px}
+.inspection-guidance ol{padding-left:20px;color:#53627a;font-size:13px;line-height:1.8}
+.inspection-guidance li+li{margin-top:6px}
+.result-technical{border-top:1px solid #e8edf4;margin-top:22px;padding-top:16px}
+.result-technical>summary,.child-tickets>summary{cursor:pointer;font-size:12px;color:#667085;line-height:1.8}
+.result-technical>summary>span{float:right;font-size:11px;color:#7d8a9d}
+.child-tickets[open]>summary{margin-bottom:15px}

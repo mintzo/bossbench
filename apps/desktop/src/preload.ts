@@ -10,6 +10,7 @@ const api: BossbenchAPI = {
   exportProject: projectId => ipcRenderer.invoke('bossbench:export-project', projectId),
   importProject: () => ipcRenderer.invoke('bossbench:import-project'),
   openArtifact: (projectId, taskId, resultId, artifactPath) => ipcRenderer.invoke('bossbench:open-artifact', projectId, taskId, resultId, artifactPath),
+  readArtifact: (projectId, taskId, resultId, artifactPath) => ipcRenderer.invoke('bossbench:read-artifact', projectId, taskId, resultId, artifactPath),
   saveArtifact: (projectId, taskId, resultId, artifactPath) => ipcRenderer.invoke('bossbench:save-artifact', projectId, taskId, resultId, artifactPath),
   subscribe(listener) {
     const receive = (_event: Electron.IpcRendererEvent, snapshot: Snapshot) => listener(snapshot);

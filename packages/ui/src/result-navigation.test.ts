@@ -55,6 +55,32 @@ describe('cancelled task actions', () => {
 });
 
 describe('combined-result revision navigation', () => {
+  it('leads with review media and instructions while keeping engineering details collapsed', () => {
+    const artifact = {path:'.boss/tasks/parent/artifacts/result/proof.png',sha256:'a'.repeat(64),mediaType:'image/png',size:100};
+    const selected = {...parent, result:{...parent.result,summary:'The Overview now starts with the presentation summary.',writtenResult:'Changed components and ran the build.',artifacts:[artifact],presentation:{kind:'visual' as const,instructions:['Check the guest and registered audience breakdown.'],artifacts:[{path:artifact.path,label:'Overview summary',caption:'Demo presentation data.'}]}}};
+    const html = detail(selected);
+    expect(html.indexOf('result-visual')).toBeLessThan(html.indexOf('Implementation and verification'));
+    expect(html.indexOf('What to review')).toBeLessThan(html.indexOf('Implementation and verification'));
+    expect(html).toContain('<details class="result-technical">');
+    expect(html).toContain('<details class="detail-section child-tickets">');
+    expect(html).toContain('Overview summary');
+    expect(html).toContain('Demo presentation data.');
+    expect(html.indexOf('Your result')).toBeLessThan(html.indexOf('View activity'));
+  });
+  it('keeps written deliverables visible and explains missing visual evidence honestly', () => {
+    const written = {...parent,result:{...parent.result,presentation:{kind:'written' as const,instructions:[],artifacts:[]}}};
+    expect(detail(written).indexOf(written.result.writtenResult)).toBeLessThan(detail(written).indexOf('Implementation and verification'));
+    const unavailable = {...parent,result:{...parent.result,presentation:{kind:'visual' as const,instructions:['Open Mintz, choose a presentation, and inspect Overview.'],artifacts:[],unavailableReason:'The demo requires an authenticated presentation.'}}};
+    expect(detail(unavailable)).toContain('Visual review is still needed');
+    expect(detail(unavailable)).toContain('The demo requires an authenticated presentation.');
+    expect(detail(parent)).toContain('No review preview was saved');
+    const document = {...parent,result:{...parent.result,artifacts:[{path:'.boss/tasks/parent/artifacts/result/report.pdf',sha256:'a'.repeat(64),mediaType:'application/pdf',size:100}]}};
+    expect(detail(document)).toContain('report.pdf');
+    expect(detail(document)).not.toContain('No review preview was saved');
+    expect(buttonLabels(detail(parent))).toContain('Prepare review');
+    expect(buttonLabels(detail({...parent,stage:'complete'}))).not.toContain('Prepare review');
+    expect(buttonLabels(detail({...parent,resultHistory:[result('older','parent')]},'older'))).not.toContain('Prepare review');
+  });
   it('shows Working on the parent card and details while its ticket runs', () => {
     const waiting = { ...parent, stage: 'ready' as const, execution: 'waiting' as const, result: undefined, waitingReason: 'Waiting for delegated ticket' };
     const working = { ...child, stage: 'execution' as const, execution: 'running' as const, result: undefined };

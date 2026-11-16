@@ -10,8 +10,13 @@ import { npmFixture } from '../test/npm-fixture.js';
 
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 class AssemblyScopeAdapter extends FakeAdapter {
-  assemblies:AgentRunRequest[]=[];dependentSawOnlyInputs=false;
+  assemblies:AgentRunRequest[]=[];dependentSawOnlyInputs=false;presentations:AgentRunRequest[]=[];
   override async run(request:AgentRunRequest):Promise<AgentRunResponse> {
+    if(request.context?.mode==='result-presentation') {
+      this.presentations.push(request);
+      expect(await readFile(join(request.cwd,'combined.txt'),'utf8')).toBe('Alpha result\nBeta result\n');
+      return {text:'The complete report is ready.',structured:{summary:'The complete report is ready.',writtenResult:'Alpha result\nBeta result',presentation:{kind:'written',instructions:['Read the combined report.'],artifacts:[],capture:[],preview:null,unavailableReason:null}}};
+    }
     if(request.role==='integrator' && Array.isArray(request.context?.sources)) {
       this.assemblies.push(request);
       if(request.context?.assemblyKind==='prerequisite-inputs') {
@@ -34,6 +39,8 @@ it('assembles only prerequisites and completes an already-applied family without
     await runtime.initialize();const project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});
     const created=(await send({type:'createTask',projectId:project.id,description:'Delegated demo: assemble prerequisites before implementing the dependent output.',start:true})).projects[0]!.tasks[0]!;await runtime.waitForIdle();
     let snapshot=await runtime.snapshot();const parent=snapshot.projects[0]!.tasks.find(task=>task.id===created.id)!;expect(parent.stage,parent.intervention?.prompt).toBe('results');expect(adapter.dependentSawOnlyInputs).toBe(true);expect(adapter.assemblies.filter(request=>request.context?.assemblyKind==='prerequisite-inputs')).toHaveLength(1);
+    expect(adapter.presentations).toHaveLength(1);
+    expect(parent.result).toMatchObject({summary:'The complete report is ready.',writtenResult:'Alpha result\nBeta result',presentation:{kind:'written',instructions:['Read the combined report.']}});
     for(const childId of parent.childTaskIds!) {const child=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===childId)!;await send({type:'complete',projectId:project.id,taskId:child.id,resultId:child.result!.id});await runtime.waitForIdle();const done=(await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===childId)!;expect(done.stage,done.intervention?.prompt).toBe('complete');}
     const existingHead=await git(project.repositoryPath,['rev-parse','main']);const count=await git(project.repositoryPath,['rev-list','--count','main']);
     await send({type:'complete',projectId:project.id,taskId:parent.id,resultId:parent.result!.id});await runtime.waitForIdle();snapshot=await runtime.snapshot();const completed=snapshot.projects[0]!.tasks.find(task=>task.id===parent.id)!;

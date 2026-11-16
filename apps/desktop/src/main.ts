@@ -123,7 +123,7 @@ async function showArtifact(content: ArtifactContent) {
   const type = content.mediaType.toLowerCase();
   const data = `data:${type};base64,${content.base64}`;
   if (type === 'application/pdf') { await view.webContents.loadURL(data); return; }
-  if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)) body = `<img alt="${escapeHtml(content.filename)}" src="${data}">`;
+  if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'].includes(type)) body = `<img alt="${escapeHtml(content.filename)}" src="${data}">`;
   else if (['video/mp4', 'video/webm'].includes(type)) body = `<video controls src="${data}"></video>`;
   else if (['audio/mpeg', 'audio/wav', 'audio/ogg'].includes(type)) body = `<audio controls src="${data}"></audio>`;
   else if (type.startsWith('text/') || ['application/json', 'application/xml'].includes(type)) body = `<pre>${escapeHtml(Buffer.from(content.base64, 'base64').toString('utf8'))}</pre>`;
@@ -162,6 +162,12 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     return request('importProject', file.filePaths[0], destination.filePaths[0]);
   });
   ipcMain.handle('bossbench:open-artifact', async (event, ...references) => { assertTrusted(event); const [projectId, taskId, resultId, artifactPath] = references; await showArtifact(await readArtifact(projectId, taskId, resultId, artifactPath)); });
+  ipcMain.handle('bossbench:read-artifact', async (event, projectId, taskId, resultId, artifactPath) => {
+    assertTrusted(event);
+    const content = await readArtifact(projectId, taskId, resultId, artifactPath);
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'video/mp4', 'video/webm'].includes(content.mediaType)) throw new Error('This file is available through Open or Save a copy.');
+    return content;
+  });
   ipcMain.handle('bossbench:save-artifact', async (event, ...references) => {
     assertTrusted(event); const [projectId, taskId, resultId, artifactPath] = references;
     const content = await readArtifact(projectId, taskId, resultId, artifactPath);
