@@ -19,7 +19,7 @@ import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, ReviewFa
 import { recordTiming } from './timing.js';
 import { PLANNING_POLICY, verificationPolicy, streamlinePlan } from './planning.js';
 import { PRESENTATION_POLICY, RESULT_SCHEMA, resultOutput, type ResultOutput } from './presentation.js';
-import { assertReviewIsolation, resultCommits } from './result-isolation.js';
+import { assertApplicationBoundary, resultCommits } from './result-isolation.js';
 import { ActivityLog } from './activity.js';
 import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
 import { USER_GUIDANCE_PROMPT, userGuidance } from './guidance.js';
@@ -965,11 +965,11 @@ export class BossbenchRuntime {
     }
   }
   private assertPublishable(ctx: ProjectContext, result: ResultManifest): void {
-    assertReviewIsolation(result);
+    assertApplicationBoundary(result);
     for (const included of result.includedResults ?? []) {
       const child = this.task(ctx,included.taskId);
       const revision = child.result?.id === included.resultId ? child.result : child.resultHistory?.find(item => item.id === included.resultId);
-      if (revision) assertReviewIsolation(revision);
+      if (revision) assertApplicationBoundary(revision);
     }
   }
   private invalidateParent(ctx: ProjectContext, child: Task): void {
@@ -985,7 +985,7 @@ export class BossbenchRuntime {
   }
   private included(task: Task): {taskId:string;resultId:string;sourceCommit:string;baseCommit:string} {
     const result = task.result; if (!result || task.evidence !== 'ready') throw new Error(`Ticket “${task.title}” has no stable result.`);
-    assertReviewIsolation(result);
+    assertApplicationBoundary(result);
     return {taskId:task.id,resultId:result.id,sourceCommit:result.sourceCommit,baseCommit:result.baseCommit};
   }
   private orderedTickets(ctx: ProjectContext, ids: string[]): Task[] {

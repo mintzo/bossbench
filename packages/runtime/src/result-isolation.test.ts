@@ -18,7 +18,7 @@ const commit = async (cwd:string, message:string) => {
 };
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=';
 
-it('keeps review-only additions and edits out of completion, retains previews through retry, archive and import, and blocks legacy mixed results', async () => {
+it('keeps review-only additions and edits out of completion, retains previews through retry, archive and import, and rejects results without a verified application boundary', async () => {
   const directory=await mkdtemp('/private/tmp/bossbench-review-isolation-');
   class Presenter extends FakeAdapter {
     workers=0; failReview=true; application=''; review=''; reviewerPaths:string[]=[];
@@ -78,14 +78,14 @@ it('keeps review-only additions and edits out of completion, retains previews th
     expect((await runtime.readArtifact(project.id,created.id,result.id,result.artifacts[0]!.path)).base64).toBe(pixel);
     await expect(readFile(join(imported.repositoryPath,'review.html'))).rejects.toMatchObject({code:'ENOENT'});
     await runtime.shutdown();
-    // A disposable retained-record fixture models a result from the old app.
-    const store=new RecordsStore(imported.repositoryPath,join(directory,'record-fixture'));const record=(await store.load())!;const legacy=record.tasks[0]!;
-    const mixed={...legacy.result!,id:'result-legacy',sourceCommit:adapter.review};delete mixed.reviewSourceCommit;
-    legacy.result=mixed;legacy.resultHistory!.push(mixed);legacy.stage='results';legacy.integration='none';legacy.decision='approved';legacy.acceptedResultId=mixed.id;delete legacy.operation;
-    record.revision++;await store.save(record,'Fixture: older approved mixed result');
+    // Missing boundary metadata must fail at the publication API, independently of UI controls.
+    const store=new RecordsStore(imported.repositoryPath,join(directory,'record-fixture'));const record=(await store.load())!;const invalid=record.tasks[0]!;
+    const mixed={...invalid.result!,id:'result-without-boundary',sourceCommit:adapter.review};delete mixed.reviewSourceCommit;
+    invalid.result=mixed;invalid.resultHistory!.push(mixed);invalid.stage='results';invalid.integration='none';invalid.decision='approved';invalid.acceptedResultId=mixed.id;delete invalid.operation;
+    record.revision++;await store.save(record,'Fixture: accepted result without a verified application boundary');
     runtime=new BossbenchRuntime({dataDirectory:join(directory,'import-local'),adapters:[adapter]});await runtime.initialize();
     const before=await git(imported.repositoryPath,['rev-parse','HEAD']);
-    await expect(send({type:'complete',projectId:project.id,taskId:created.id,resultId:mixed.id})).rejects.toThrow('older result may include review-only code');
+    await expect(send({type:'complete',projectId:project.id,taskId:created.id,resultId:mixed.id})).rejects.toThrow('Review-only files must be separated');
     expect(await git(imported.repositoryPath,['rev-parse','HEAD'])).toBe(before);
     expect((await runtime.snapshot()).projects[0]!.tasks[0]!.operation).toBeUndefined();
     expect(await (await fetch(await runtime.getPreviewUrl(project.id,created.id,mixed.id))).text()).toContain('Review-only fixture');

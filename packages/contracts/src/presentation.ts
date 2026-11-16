@@ -1,7 +1,4 @@
 import { z } from 'zod';
-import type { ResultManifest } from './index.js';
-
-export const needsReviewIsolation = (result: ResultManifest): boolean => !!result.presentation && result.sourceCommit !== result.baseCommit && !result.reviewSourceCommit;
 
 // Preview targets stay on the managed server, including after URL normalization.
 export const previewPath = z.string().max(4096).refine(value => {

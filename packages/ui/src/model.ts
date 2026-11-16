@@ -1,6 +1,5 @@
 import type { Stage, Task } from '../../contracts/src/index';
 import { canMoveToBacklog } from '../../domain/src/task-state';
-import { needsReviewIsolation } from '../../contracts/src/presentation';
 import { reassessingRepair } from './recovery';
 export { canMoveToBacklog };
 
@@ -29,11 +28,7 @@ function hasStableResult(task: Task): boolean {
     task.execution === 'idle' && task.integration === 'none' && !needsAttention(task);
 }
 export function canComplete(task: Task): boolean {
-  return !task.parentTaskId && hasStableResult(task) && !needsReviewIsolation(task.result!);
-}
-export function canPrepareReview(task: Task): boolean {
-  const blockedLegacy = task.stage === 'applying' && task.execution === 'blocked' && !!task.result && needsReviewIsolation(task.result) && !task.operation?.appliedCommit;
-  return (hasStableResult(task) || blockedLegacy) && (!task.parentTaskId || needsReviewIsolation(task.result!));
+  return !task.parentTaskId && hasStableResult(task);
 }
 // Delegated work finishes before the user accepts and applies the combined outcome.
 // Derive this from current evidence so retained tickets need no record migration.

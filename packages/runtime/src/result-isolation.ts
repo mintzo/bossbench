@@ -1,9 +1,8 @@
 import type { ResultManifest } from '../../contracts/src/index.js';
-import { needsReviewIsolation } from '../../contracts/src/presentation.js';
 import { git, RepositoryError } from '../../git/src/index.js';
 
-export function assertReviewIsolation(result: ResultManifest): void {
-  if (needsReviewIsolation(result)) throw new RepositoryError('REVIEW_ISOLATION_REQUIRED', 'This older result may include review-only code. Prepare a new revision that separates the application changes from its preview before completing it.');
+export function assertApplicationBoundary(result: ResultManifest): void {
+  if (result.presentation && result.sourceCommit !== result.baseCommit && !result.reviewSourceCommit) throw new RepositoryError('INVALID_RESULT', 'Review-only files must be separated from application changes before applying this result. Request a new result.');
 }
 
 /** Check the two immutable boundaries before any checks, captures or publication. */
