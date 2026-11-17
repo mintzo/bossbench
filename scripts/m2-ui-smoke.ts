@@ -53,11 +53,11 @@ try {
   const combinedId = await createBacklog('combined', ['alpha', 'beta']);
   const card = (taskId: string) => page.locator(`article[data-task-id="${taskId}"]`);
   await card(combinedId).locator('.card-title').click();
-  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Task configuration', exact: true }).click();
   await page.getByRole('button', { name: 'Edit timing', exact: true }).click();
   await page.getByRole('textbox', { name: 'Shared resources Optional', exact: true }).fill('combined-data');
-  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
-  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Task configuration', exact: true }).click();
+  await page.getByRole('button', { name: 'Task configuration', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Shared resources Optional', exact: true })).toHaveValue('combined-data');
   await page.getByRole('button', { name: 'Save timing', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Edit timing', exact: true })).toBeVisible();

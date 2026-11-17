@@ -114,7 +114,13 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect.poll(() => feed.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
   await expect(drawer.locator('.activity-status')).toContainText('Results ready');
   await expect(drawer.locator('.activity-current')).toHaveCount(0);
-  await expect(drawer.locator('.activity-recent')).toContainText('Reviewer is checking the result');
+  await expect(drawer.getByRole('heading', { name: 'Milestones', exact: true })).toBeVisible();
+  await expect(drawer.locator('.activity-history')).toContainText('Agent review finished');
+  await page.screenshot({ path: join(screenshots, 'bossbench-task-highlights.png'), animations: 'disabled' });
+  await drawer.getByRole('button', { name: 'All events', exact: true }).click();
+  await expect(drawer.getByRole('heading', { name: 'Task history', exact: true })).toBeVisible();
+  await drawer.locator('.activity-group > summary').filter({ hasText: 'Implementation run' }).click();
+  await expect(drawer.getByText('worker started.', { exact: true })).toBeVisible();
   await drawer.getByRole('button', { name: 'Raw logs', exact: true }).click();
   await expect(drawer.getByRole('heading', { name: 'Retained checks' })).toBeVisible();
   await drawer.locator('.raw-logs summary').first().click();
@@ -123,14 +129,14 @@ test('the signup keeps native email validation and submission feedback', async (
   assert.equal(measured?.partial, false);
   for (const category of ['setup', 'check']) assert.ok(measured.commands.some(command => command.category === category && command.status === 'complete'));
   await drawer.getByRole('tab', { name: 'Usage', exact: true }).click();
-  await expect(drawer.getByRole('heading', { name: 'Where the time went' })).toBeVisible();
+  await expect(drawer.getByRole('heading', { name: 'Time diagnostics', exact: true })).toBeVisible();
 
   await drawer.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Board', exact: true }).click();
   await page.locator(`[data-task-id="${done}"] .card-title`).click();
   await expect(drawer.getByRole('tab', { name: 'Activity', exact: true })).toHaveAttribute('aria-selected', 'false');
   await drawer.locator('.result-technical > summary').click();
-  await drawer.getByText('Changed files', { exact: true }).click();
+  await drawer.locator('.changed-files > summary').click();
   await expect(drawer.locator('.changed-files code')).toHaveText('index.html');
   console.log(JSON.stringify({ status: 'passed', screenshots, taskId }));
 } finally {

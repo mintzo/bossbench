@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { _electron, expect, type ElectronApplication } from '@playwright/test';
 import type { AgentRunRequest, AppCommand } from '../packages/contracts/src/index';
@@ -13,13 +13,32 @@ const evidence = resolve('.bossbench-local/result-review-ui');
 await mkdir(evidence,{recursive:true});
 class Presenter extends FakeAdapter {
   override async run(request:AgentRunRequest) {
+    const present = request.role === 'worker' && !/written report|without review media/i.test(String(request.context?.description));
+    if (present) {
+      // Earlier test captures remain as untracked files in the reusable workspace.
+      await Promise.all(['signup.png', 'signup-mobile.png'].map(path => rm(join(request.cwd, path), { force: true })));
+    }
     const response = await super.run(request);
-    if (request.role === 'worker' && !/written report|without review media/i.test(String(request.context?.description))) {
+    if (present) {
       response.structured = {...response.structured as object, presentation:{
-        kind:'visual', instructions:['Check the signup layout and readable email field.','Enter an email address, select Subscribe, and look for the confirmation.'],
-        artifacts:[{path:'signup.png',label:'Newsletter signup',caption:'The completed signup form, captured from this result. Sample data only.'}],
+        kind:'visual', instructions:['Check the layout and readable email field in Mobile signup.','Enter an email address, select Subscribe, and look for the confirmation.'],
+        artifacts:[
+          {path:'signup.png',label:'Newsletter signup',caption:'The completed signup form, captured from this result. Sample data only.'},
+          {path:'signup-mobile.png',label:'Mobile signup',caption:'The signup form at a narrow viewport.'},
+        ],
         preview:{command:{command:'node',args:['server.mjs']},path:'/index.html'}, unavailableReason:null,
-        capture:[{command:'node',args:['--input-type=module','-e',`import {chromium} from ${JSON.stringify(import.meta.resolve('@playwright/test'))}; const browser=await chromium.launch({channel:'chrome'});try{const page=await browser.newPage({viewport:{width:1000,height:720}});await page.goto(process.env.BOSSBENCH_PREVIEW_URL);await page.locator('section[data-bossbench-result]').screenshot({path:'signup.png'});}finally{await browser.close();}`]}],
+        capture:[{command:'node',args:['--input-type=module','-e',`
+          import {chromium} from ${JSON.stringify(import.meta.resolve('@playwright/test'))};
+          const browser = await chromium.launch({channel:'chrome'});
+          try {
+            for (const [width, path] of [[1000,'signup.png'],[390,'signup-mobile.png']]) {
+              const page = await browser.newPage({viewport:{width,height:720}});
+              await page.goto(process.env.BOSSBENCH_PREVIEW_URL);
+              await page.locator('section[data-bossbench-result]').screenshot({path});
+              await page.close();
+            }
+          } finally { await browser.close(); }
+        `]}],
       }};
     }
     return response;
@@ -35,9 +54,23 @@ try {
   await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});
   const visual = (await send({type:'createTask',projectId:project.id,description:'Add an email newsletter signup.',start:true})).projects[0]!.tasks[0]!;
   await runtime.waitForIdle();
-  const result = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
-  assert.equal(result.stage,'results',result.intervention?.prompt ?? 'Result did not finish');
-  assert.equal(result.result!.artifacts.length,1);
+  const original = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
+  assert.equal(original.stage,'results',original.intervention?.prompt ?? 'Result did not finish');
+  assert.equal(original.result!.artifacts.length,2);
+  await send({type:'approve',projectId:project.id,taskId:visual.id,resultId:original.result!.id});
+  await send({type:'requestChanges',projectId:project.id,taskId:visual.id,resultId:original.result!.id,feedback:'Preserve the mobile evidence and repeat the verification.'});
+  await runtime.waitForIdle();
+  const revised = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
+  assert.equal(revised.stage,'results',revised.intervention?.prompt ?? 'Revision did not finish');
+  assert.notEqual(revised.result!.id,original.result!.id);
+  await assert.rejects(send({
+    type:'requestChanges',projectId:project.id,taskId:visual.id,resultId:original.result!.id,
+    feedback:'This feedback was drafted before the current revision arrived.',
+  }), /The result changed/);
+  const unchanged = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
+  assert.equal(unchanged.result!.id,revised.result!.id);
+  assert.equal(unchanged.evidence,'ready');
+  assert.equal(unchanged.feedbackHistory?.length,1);
   await send({type:'createTask',projectId:project.id,description:'Signup result without review media.',start:true});
   await send({type:'createTask',projectId:project.id,description:'Written report of the sample project.',start:true});
   await runtime.waitForIdle();
@@ -54,17 +87,60 @@ try {
   await page.locator(`[data-task-id="${visual.id}"] .card-title`).click();
   await expect(drawer.getByRole('img',{name:'Newsletter signup',exact:true})).toBeVisible();
   await expect.poll(()=>drawer.getByRole('img',{name:'Newsletter signup',exact:true}).evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(1000);
+  await expect(drawer.getByText('Fixture data',{exact:true})).toBeVisible();
+  await expect(drawer.getByText('New revision needs a decision.',{exact:true})).toBeVisible();
   await expect(drawer.locator('.result-technical')).not.toHaveAttribute('open');
   await expect(drawer.locator('.written-result')).not.toBeVisible();
-  for (const [width,height] of [[1440,940],[1040,700]]) {
+  const gallery = drawer.getByRole('region',{name:'Visual evidence',exact:true});
+  await gallery.getByRole('button',{name:'Mobile signup',exact:true}).click();
+  await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
+  await expect(gallery.getByRole('button',{name:'Mobile signup',exact:true})).toHaveAttribute('aria-pressed','true');
+  await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();
+  await drawer.getByRole('button',{name:'View Mobile signup',exact:true}).click();
+  await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
+  await gallery.getByRole('button',{name:'Reference in feedback',exact:true}).click();
+  await expect(drawer.getByLabel('Revision feedback',{exact:true})).toBeFocused();
+  await expect(drawer.locator('.feedback-panel').getByText(/Evidence: Mobile signup/)).toBeVisible();
+  await drawer.locator('.feedback-panel').getByRole('button',{name:'Cancel',exact:true}).click();
+  await drawer.getByRole('button',{name:'Expand task view',exact:true}).click();
+  await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
+  await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();
+  await win.evaluate(window=>window.setMinimumSize(680,700));
+  for (const [width,height,columns] of [[1440,940,2],[680,700,1]]) {
     await win.evaluate((window,size)=>window.setSize(size.width,size.height),{width,height});
     await expect.poll(()=>page.evaluate(()=>innerWidth)).toBe(width);
-    await drawer.locator('.result-panel').scrollIntoViewIfNeeded();
+    assert.equal(await drawer.locator('.review-workspace').evaluate(element=>getComputedStyle(element).gridTemplateColumns.split(' ').length),columns);
+    await drawer.getByRole('tabpanel',{name:'Review',exact:true}).evaluate(element=>element.scrollTop=0);
     await page.screenshot({path:join(evidence,`review-${width}.png`)});
     assert.equal(await drawer.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
   }
+  await drawer.locator('.review-comparison > summary').click();
+  await expect(drawer.locator('.review-comparison-grid').getByRole('img',{name:'Newsletter signup',exact:true})).toHaveCount(2);
+  await drawer.locator('.review-comparison > summary').click();
+  await drawer.locator('.review-history > summary').click();
+  const feedback = drawer.locator('.review-history li details');
+  await expect(feedback.locator('summary')).toContainText('Preserve the mobile evidence');
+  await feedback.locator('summary').click();
+  await expect(feedback.locator('p')).toHaveText('Preserve the mobile evidence and repeat the verification.');
+  await drawer.locator('.review-history > summary').click();
   await drawer.getByRole('button',{name:'Enlarge Newsletter signup'}).click();
   await expect.poll(()=>app!.evaluate(({webContents})=>webContents.getAllWebContents().some(contents=>contents.getURL().startsWith('data:text/html')))).toBe(true);
+  const imageInspection = await app.evaluate(async ({ webContents }) => {
+    const contents = webContents.getAllWebContents().find(contents=>contents.getURL().startsWith('data:text/html'))!;
+    return contents.executeJavaScript(`(() => {
+      document.getElementById('actual').click();
+      const image = document.getElementById('image');
+      const actualWidth = image.getBoundingClientRect().width;
+      document.getElementById('in').click();
+      const viewport = document.getElementById('viewport');
+      viewport.scrollLeft = viewport.scrollWidth;
+      return { actualWidth, zoomedWidth: image.getBoundingClientRect().width, pan: viewport.scrollLeft, bridge: typeof window.bossbench };
+    })()`);
+  });
+  assert.equal(imageInspection.actualWidth,1000);
+  assert.equal(imageInspection.zoomedWidth,1250);
+  assert.ok(imageInspection.pan>0);
+  assert.equal(imageInspection.bridge,'undefined');
   await drawer.getByRole('button',{name:/^(Open|Restart) preview$/}).click();
   await expect.poll(()=>app!.evaluate(({webContents})=>webContents.getAllWebContents().some(contents=>/^http:\/\/127\.0\.0\.1:\d+\/index.html$/.test(contents.getURL())))).toBe(true);
   const preview = await app.evaluate(async ({webContents}) => {
@@ -85,7 +161,7 @@ try {
   const written = snapshot.projects[0]!.tasks.find(task=>task.description.startsWith('Written'))!;
   await page.locator(`[data-task-id="${written.id}"] .card-title`).click();
   await expect(drawer.locator('.result-summary .written-result')).toBeVisible();
-  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Real screenshot retained and rendered inline','Responsive result review','Collapsed technical details','Enlarged artifact in isolated viewer','Task preview route and interactive signup','Missing review preparation action','Written deliverable visible']},null,2));
+  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Real screenshots retained and selected through thumbnails and inspection links','Responsive quick and expanded review','Evidence references in the feedback composer','Paired revision evidence and retained feedback text','Stale revision feedback rejected without changing the current result','Collapsed technical details','Actual-size zoom and scroll panning in the isolated image viewer','Task preview route and interactive signup','Missing review preparation action','Written deliverable visible']},null,2));
   console.log(JSON.stringify({status:'passed',evidence}));
 } catch(error) {
   await app?.windows()[0]?.screenshot({path:join(evidence,'failure.png')}).catch(()=>undefined);

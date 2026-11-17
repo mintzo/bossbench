@@ -65,7 +65,8 @@ describe('combined-result revision navigation', () => {
     expect(html).toContain('<section class="detail-section child-tickets">');
     expect(html).toContain('Overview summary');
     expect(html).toContain('Demo presentation data.');
-    expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Result<\/button>/);
+    expect(html).toContain('Fixture data');
+    expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Review<\/button>/);
   });
   it('keeps written deliverables visible and explains missing visual evidence honestly', () => {
     const written = {...parent,result:{...parent.result,presentation:{kind:'written' as const,instructions:[],artifacts:[]}}};
@@ -73,6 +74,7 @@ describe('combined-result revision navigation', () => {
     const unavailable = {...parent,result:{...parent.result,presentation:{kind:'visual' as const,instructions:['Open Mintz, choose a presentation, and inspect Overview.'],artifacts:[],unavailableReason:'The demo requires an authenticated presentation.'}}};
     expect(detail(unavailable)).toContain('Visual review is still needed');
     expect(detail(unavailable)).toContain('The demo requires an authenticated presentation.');
+    expect(detail(unavailable)).toContain('Manual verification pending');
     expect(detail(parent)).toContain('No review preview was saved');
     const document = {...parent,result:{...parent.result,artifacts:[{path:'.boss/tasks/parent/artifacts/result/report.pdf',sha256:'a'.repeat(64),mediaType:'application/pdf',size:100}]}};
     expect(detail(document)).toContain('report.pdf');
@@ -87,6 +89,7 @@ describe('combined-result revision navigation', () => {
     const tasks = [waiting, working];
     const html = detail(waiting, undefined, { ...project, tasks });
     expect(html).toContain('<span class="detail-status">Working</span>');
+    expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Activity<\/button>/);
     expect(html).not.toContain('Waiting for delegated ticket');
     const card = renderToStaticMarkup(React.createElement(TaskCard, {
       task: waiting, project: { ...project, tasks }, children: [working], now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
@@ -94,6 +97,13 @@ describe('combined-result revision navigation', () => {
     }));
     expect(card).toContain('Working now');
     expect(card).not.toContain('card-waiting');
+  });
+  it('opens the brief for unresolved questions even when a result exists', () => {
+    const task = { ...parent, execution: 'waiting' as const, intervention: { id: 'question', kind: 'question' as const, prompt: 'Choose a color', choices: ['Blue'], createdAt: at } };
+    const html = detail(task);
+    expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Brief<\/button>/);
+    expect(html).toContain('Choose a color');
+    expect(buttonLabels(html)).not.toContain('Approve &amp; apply');
   });
   it('offers Move to backlog for in-progress details and Start task once deferred', () => {
     const working = { ...child, stage: 'execution' as const, execution: 'running' as const, evidence: 'pending' as const, result: undefined };
@@ -121,12 +131,12 @@ describe('combined-result revision navigation', () => {
     for (const revision of ['child-old', 'missing-revision']) {
       const html = detail(child, revision); const labels = buttonLabels(html);
       expect(labels).toContain('Return to current result');
-      expect(labels).not.toContain('Complete'); expect(labels).not.toContain('Approve only'); expect(labels).not.toContain('Request changes');
+      expect(labels).not.toContain('Approve &amp; apply'); expect(labels).not.toContain('Approve result'); expect(labels).not.toContain('Request changes');
       if (revision === 'missing-revision') expect(html).toContain('This retained revision is unavailable.');
       else expect(html).toContain('Evidence for child-old');
     }
-    expect(buttonLabels(detail(parent))).toContain('Complete');
-    expect(buttonLabels(detail(parent))).toContain('Approve only');
+    expect(buttonLabels(detail(parent))).toContain('Approve &amp; apply');
+    expect(buttonLabels(detail(parent))).toContain('Approve result');
   });
   it('shows verified tickets as complete with inspection but no approval controls', () => {
     for (const html of [detail(child), card(child)]) {
@@ -135,6 +145,8 @@ describe('combined-result revision navigation', () => {
       const labels = buttonLabels(html);
       expect(labels).not.toContain('Complete');
       expect(labels).not.toContain('Approve only');
+      expect(labels).not.toContain('Approve &amp; apply');
+      expect(labels).not.toContain('Approve result');
       expect(labels).not.toContain('Request changes');
       expect(html).not.toContain('The current revision needs a new decision.');
       expect(html).not.toContain('Applied and verified');
@@ -145,11 +157,8 @@ describe('combined-result revision navigation', () => {
     const approved = detail({ ...child, decision: 'approved', acceptedResultId: child.result!.id });
     expect(approved).toContain('This ticket will be applied with the parent task.');
     expect(approved).not.toContain('Complete when you’re ready');
-    for (const html of [detail(parent), card(parent)]) {
-      expect(buttonLabels(html)).toContain('Complete');
-      expect(buttonLabels(html)).toContain('Approve only');
-      expect(buttonLabels(html)).toContain('Request changes');
-    }
+    expect(buttonLabels(detail(parent))).toEqual(expect.arrayContaining(['Approve &amp; apply', 'Approve result', 'Request changes']));
+    expect(buttonLabels(card(parent))).toEqual(expect.arrayContaining(['Complete', 'Approve only', 'Request changes']));
   });
   it('counts finished ticket work immediately while the parent and remaining tickets continue', () => {
     const working = { ...child, id: 'working', stage: 'execution' as const, execution: 'running' as const, result: undefined };

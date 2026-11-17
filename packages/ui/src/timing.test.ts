@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Task, TaskTiming } from '../../contracts/src/index';
+import type { RunRecord, Task, TaskTiming } from '../../contracts/src/index';
 import { summarizeTiming } from './usage';
 import { UsagePanel } from './components/UsagePanel';
 
@@ -23,5 +23,33 @@ describe('durable task timing presentation',()=>{
     expect(html).toContain('Unavailable');
     expect(html).toContain('timing is partial');
     expect(summarizeTiming(task()).available).toBe(false);
+  });
+  it('shows measured tokens, individual timing bars, and distinct run usage', () => {
+    const measuredRun: RunRecord = {
+      id: 'worker', role: 'worker', status: 'complete', startedAt: date(0), finishedAt: date(10),
+      configuration: { provider: 'codex', model: 'requested-model' },
+      actualConfiguration: { provider: 'codex', model: 'reported-model', effort: 'high' },
+      usage: { status: 'measured', totalTokens: 9521 },
+    };
+    const completedTask = {
+      ...task({
+        commands: [{ id: 'c', command: 'npm test', category: 'check', status: 'complete', startedAt: date(16), finishedAt: date(18) }],
+        transitions: [
+          { at: date(0), state: 'working', stage: 'execution' },
+          { at: date(10), state: 'review', stage: 'results' },
+          { at: date(20), state: 'finished', stage: 'complete' },
+        ],
+      }),
+      stage: 'complete' as const,
+    };
+    const html = renderToStaticMarkup(React.createElement(UsagePanel, { runs: [measuredRun, measuredRun], task: completedTask }));
+    expect(html.match(/width:50%/g)).toHaveLength(2);
+    expect(html).toContain('Run usage (1)');
+    expect(html).toContain('reported-model');
+    expect(html).toContain('high');
+    expect(html).toContain('Provider measured');
+    expect(html).toContain('No cost reported');
+    expect(html).toContain('Command timings (1)');
+    expect(html).toContain('npm test');
   });
 });

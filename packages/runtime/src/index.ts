@@ -47,7 +47,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({type:z.literal('resolveRecovery'),...taskCommand,interventionId:z.string(),action:z.enum(['repair','extend-timeout','resume']),instructions:z.string().trim().max(20000).optional()}).strict(),
   z.object({ type: z.literal('answer'), ...taskCommand, interventionId: z.string(), answer: z.string().min(1).max(20000) }).strict(),
   ...(['complete', 'approve'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand, resultId: z.string() }).strict()),
-  z.object({ type: z.literal('requestChanges'), ...taskCommand, feedback: z.string().min(1).max(20000) }).strict(),
+  z.object({ type: z.literal('requestChanges'), ...taskCommand, feedback: z.string().min(1).max(20000), resultId: z.string().optional() }).strict(),
   z.object({ type: z.literal('updateTaskConfiguration'), ...taskCommand, configuration: configSchema.optional() }).strict(),
   z.object({ type: z.literal('updateRecipe'), ...common, projectId: z.string(), recipe: recipeSchema }).strict(),
   z.object({ type: z.literal('updateDefaults'), ...common, projectId: z.string(), configuration: configSchema }).strict(),
@@ -434,6 +434,7 @@ export class BossbenchRuntime {
           if(integration && task.operation)task.operation.status='queued';
           dispatch={taskId:task.id,integration};
         } else if (command.type === 'requestChanges') {
+          if (command.resultId !== undefined && task.result?.id !== command.resultId) throw new Error('The result changed. Open the current revision before requesting changes.');
           if (task.operation?.candidateCommit && !task.operation.appliedCommit && await this.noteAppliedCandidate(ctx, task)) {
             this.history(task, 'Recovered the candidate already applied to primary before processing feedback.');
             await this.persist(ctx, 'Reconcile publication before feedback');

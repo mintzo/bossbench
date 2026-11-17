@@ -120,7 +120,7 @@ export type AppCommand =
   | { type: 'resolveRecovery'; commandId: string; projectId: string; taskId: string; interventionId: string; action: RecoveryAction; instructions?: string }
   | { type: 'answer'; commandId: string; projectId: string; taskId: string; interventionId: string; answer: string }
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }
-  | { type: 'requestChanges'; commandId: string; projectId: string; taskId: string; feedback: string }
+  | { type: 'requestChanges'; commandId: string; projectId: string; taskId: string; feedback: string; resultId?: string }
   | { type: 'updateDefaults'; commandId: string; projectId: string; configuration: AgentConfig }
   | { type: 'updateTaskConfiguration'; commandId: string; projectId: string; taskId: string; configuration?: AgentConfig }
   | { type: 'updateRecipe'; commandId: string; projectId: string; recipe: ProjectRecipe }

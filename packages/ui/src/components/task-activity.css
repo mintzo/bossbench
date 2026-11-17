@@ -1,0 +1,186 @@
+.task-activity {
+  --activity-muted: #4e607c;
+  color: #25354f;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.task-activity .activity-switch {
+  gap: 4px;
+  padding: 7px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+
+.task-activity .activity-switch button {
+  min-height: 34px;
+  padding: 6px 11px;
+  font-size: 13px;
+}
+
+.task-activity .activity-switch button:hover {
+  background: #edf2fb;
+}
+
+.task-activity .activity-content {
+  margin: 14px 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8faff;
+}
+
+.task-activity .activity-status {
+  font-size: 14px;
+}
+
+.task-activity .activity-current {
+  margin-bottom: 0;
+}
+
+.task-activity .activity-note {
+  margin-block: 8px;
+  color: var(--activity-muted);
+  font-size: 13px;
+}
+
+.activity-history,
+.task-activity .raw-logs {
+  padding: 14px 16px 16px;
+}
+
+.task-activity .activity-history h3,
+.task-activity .raw-logs h3 {
+  margin-block: 0 7px;
+  color: #25354f;
+  font-size: 14px;
+}
+
+.activity-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-events > li {
+  position: relative;
+  margin-inline-start: 6px;
+  padding: 9px 0 9px 15px;
+  border-inline-start: 1px solid #dce5f2;
+}
+
+.activity-events > li::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 15px;
+  inset-inline-start: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7393c9;
+}
+
+.activity-event-title,
+.activity-event-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+}
+
+.activity-event-title strong {
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+.activity-event-meta,
+.activity-group time,
+.task-activity .raw-logs time {
+  color: var(--activity-muted);
+  font-size: 11px;
+}
+
+.activity-events p {
+  margin-block-start: 3px;
+  color: var(--activity-muted);
+  white-space: pre-wrap;
+}
+
+.activity-event-status {
+  display: inline-flex;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: #ecf1f7;
+  color: #405474;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.activity-event-status:is([data-status='Finished'], [data-status='Recovered']) {
+  background: #e8f4ed;
+  color: #246045;
+}
+
+.activity-event-status[data-status='Failed'] {
+  background: #fdf0e5;
+  color: #8b461d;
+}
+
+.activity-group {
+  margin-block: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.activity-retries {
+  margin-block: 0;
+}
+
+.activity-group > summary {
+  padding: 9px 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.activity-group > summary > :is(span, time),
+.task-activity .raw-logs time {
+  margin-inline-start: 8px;
+}
+
+.activity-group > summary > span:not(.activity-event-status) {
+  color: var(--activity-muted);
+  font-weight: 400;
+}
+
+.activity-group > .activity-events {
+  padding: 0 10px 5px;
+}
+
+.activity-payload {
+  margin-block-start: 4px;
+  font-size: 12px;
+}
+
+.activity-payload > summary,
+.task-activity .raw-logs summary {
+  cursor: pointer;
+  color: #244e9a;
+}
+
+.activity-payload > pre,
+.task-activity .raw-logs pre {
+  max-height: 230px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin-block: 5px;
+  padding: 8px 10px;
+  background: #f1f5fb;
+  border-radius: 6px;
+  color: #324461;
+  font: 11px/1.6 var(--mono);
+}
+
+.task-activity .raw-logs > section + section {
+  margin-block-start: 18px;
+}

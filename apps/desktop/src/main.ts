@@ -105,6 +105,89 @@ async function readArtifact(projectId: unknown, taskId: unknown, resultId: unkno
   if (!content || typeof content.base64 !== 'string' || content.base64.length > 20_000_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(content.base64)) throw new Error('The artifact could not be loaded safely.');
   return { ...content, filename: content.filename.replace(/^[a-f0-9]{64}-/i, '') };
 }
+
+function artifactImagePage(title: string, data: string) {
+  const nonce = randomUUID();
+  return `<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
+    <title>${title}</title>
+    <style>
+      * { box-sizing: border-box }
+      body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr); background: #edf2f9; color: #34425a; font: 14px system-ui }
+      header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 16px; background: #fff; border-bottom: 1px solid #dce5f1 }
+      h1 { margin: 0; font-size: 14px; overflow-wrap: anywhere }
+      nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+      button { padding: 5px 9px; border: 1px solid #cbd7eb; border-radius: 5px; background: #fff; color: #34425a; font: inherit; cursor: pointer }
+      button[aria-pressed=true] { background: #eef3ff; border-color: #839ce7; color: #2946a0 }
+      output { min-width: 44px; padding-inline: 4px; text-align: center; font-variant-numeric: tabular-nums }
+      #viewport { overflow: auto; scrollbar-gutter: stable }
+      #viewport.pannable { cursor: grab }
+      #viewport.dragging { cursor: grabbing }
+      #surface { display: grid; place-items: center; width: max-content; min-width: 100%; min-height: 100% }
+      img { display: block; width: min(100vw, 100%); height: auto; user-select: none }
+      :focus-visible { outline: 2px solid #5473d3; outline-offset: -2px }
+    </style>
+    <header><h1>${title}</h1><nav aria-label="Image zoom">
+      <button id="fit" aria-pressed="true">Fit</button><button id="actual" aria-pressed="false">Actual size</button>
+      <button id="out" aria-label="Zoom out">−</button><output id="scale" aria-label="Zoom level"></output><button id="in" aria-label="Zoom in">+</button>
+    </nav></header>
+    <main id="viewport" tabindex="0" aria-label="Image viewport">
+      <div id="surface"><img id="image" draggable="false" alt="${title}" src="${data}"></div>
+    </main>
+    <script nonce="${nonce}">
+      const viewport = document.getElementById('viewport');
+      const surface = document.getElementById('surface');
+      const image = document.getElementById('image');
+      const fit = document.getElementById('fit');
+      const actual = document.getElementById('actual');
+      const zoomOut = document.getElementById('out');
+      const zoomIn = document.getElementById('in');
+      const scale = document.getElementById('scale');
+      let mode = 'fit';
+      let zoom = 1;
+      let drag;
+      function render() {
+        if (!image.naturalWidth) return;
+        const x = (viewport.scrollLeft + viewport.clientWidth / 2) / surface.offsetWidth;
+        const y = (viewport.scrollTop + viewport.clientHeight / 2) / surface.offsetHeight;
+        if (mode === 'fit') zoom = Math.min(viewport.clientWidth / image.naturalWidth, viewport.clientHeight / image.naturalHeight, 1);
+        image.style.width = Math.max(1, Math.floor(image.naturalWidth * zoom)) + 'px';
+        viewport.scrollLeft = x * surface.offsetWidth - viewport.clientWidth / 2;
+        viewport.scrollTop = y * surface.offsetHeight - viewport.clientHeight / 2;
+        viewport.classList.toggle('pannable', viewport.scrollWidth > viewport.clientWidth || viewport.scrollHeight > viewport.clientHeight);
+        scale.value = Math.max(1, Math.round(zoom * 100)) + '%';
+        fit.setAttribute('aria-pressed', mode === 'fit');
+        actual.setAttribute('aria-pressed', mode === 'manual' && zoom === 1);
+        zoomOut.disabled = zoom <= 0.1;
+        zoomIn.disabled = zoom >= 8;
+      }
+      function setZoom(value) {
+        mode = 'manual';
+        zoom = Math.min(8, Math.max(0.1, value));
+        render();
+      }
+      fit.onclick = () => { mode = 'fit'; render(); };
+      actual.onclick = () => setZoom(1);
+      zoomOut.onclick = () => setZoom(zoom / 1.25);
+      zoomIn.onclick = () => setZoom(zoom * 1.25);
+      image.addEventListener('load', render);
+      new ResizeObserver(render).observe(viewport);
+      viewport.addEventListener('pointerdown', event => {
+        if (event.pointerType !== 'mouse' || event.button !== 0 || !viewport.classList.contains('pannable') || event.target !== image) return;
+        drag = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+        viewport.setPointerCapture(event.pointerId);
+        viewport.classList.add('dragging');
+      });
+      viewport.addEventListener('pointermove', event => {
+        if (!drag) return;
+        viewport.scrollLeft = drag.left + drag.x - event.clientX;
+        viewport.scrollTop = drag.top + drag.y - event.clientY;
+      });
+      viewport.addEventListener('lostpointercapture', () => { drag = undefined; viewport.classList.remove('dragging'); });
+      render();
+    </script></html>`;
+}
+
 async function showArtifact(content: ArtifactContent) {
   const artifactSession = session.fromPartition(`artifact-${randomUUID()}`);
   artifactSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -123,8 +206,12 @@ async function showArtifact(content: ArtifactContent) {
   const type = content.mediaType.toLowerCase();
   const data = `data:${type};base64,${content.base64}`;
   if (type === 'application/pdf') { await view.webContents.loadURL(data); return; }
-  if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'].includes(type)) body = `<img alt="${escapeHtml(content.filename)}" src="${data}">`;
-  else if (['video/mp4', 'video/webm'].includes(type)) body = `<video controls src="${data}"></video>`;
+  if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'].includes(type)) {
+    const imagePage = artifactImagePage(escapeHtml(content.filename), data);
+    await view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(imagePage)}`);
+    return;
+  }
+  if (['video/mp4', 'video/webm'].includes(type)) body = `<video controls src="${data}"></video>`;
   else if (['audio/mpeg', 'audio/wav', 'audio/ogg'].includes(type)) body = `<audio controls src="${data}"></audio>`;
   else if (type.startsWith('text/') || ['application/json', 'application/xml'].includes(type)) body = `<pre>${escapeHtml(Buffer.from(content.base64, 'base64').toString('utf8'))}</pre>`;
   else body = '<p>This file type is available through Save a copy.</p>';

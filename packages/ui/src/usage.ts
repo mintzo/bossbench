@@ -1,7 +1,17 @@
 import type { ProjectView, RunRecord, Task } from '../../contracts/src/index';
 
 export function projectRuns(project: ProjectView): RunRecord[] {
-  return [...new Map([...project.tasks.flatMap(task => task.runs), ...(project.archivedRuns || []), ...(project.conversation?.runs || [])].map(run => [run.id, run])).values()];
+  return distinctRuns([...project.tasks.flatMap(task => task.runs), ...(project.archivedRuns || []), ...(project.conversation?.runs || [])]);
+}
+
+export function distinctRuns(runs: RunRecord[]): RunRecord[] {
+  return [...new Map(runs.map(run => [run.id, run])).values()];
+}
+
+export function elapsedMilliseconds(record: Pick<RunRecord, 'startedAt' | 'finishedAt' | 'status'>, at = Date.now()): number {
+  const start = Date.parse(record.startedAt);
+  const end = record.finishedAt ? Date.parse(record.finishedAt) : record.status === 'running' ? at : start;
+  return Math.max(0, end - start);
 }
 
 export interface UsageSummary {
@@ -10,7 +20,7 @@ export interface UsageSummary {
   agentMilliseconds: number;
 }
 export function summarizeRuns(input: RunRecord[], at = Date.now()): UsageSummary {
-  const runs = [...new Map(input.map(run => [run.id, run])).values()];
+  const runs = distinctRuns(input);
   const tokenRuns = runs.filter(run => run.usage?.totalTokens !== undefined);
   const costs = new Map<string, { currency: string; value: number; estimated: boolean; count: number; incomplete: boolean }>();
   for (const run of runs) {
@@ -25,7 +35,7 @@ export function summarizeRuns(input: RunRecord[], at = Date.now()): UsageSummary
     totalTokens: tokenRuns.length ? tokenRuns.reduce((total, run) => total + run.usage!.totalTokens!, 0) : undefined,
     tokenStatus: !tokenRuns.length ? 'unavailable' : tokenRuns.length !== runs.length || tokenRuns.some(run => run.usage!.status !== 'measured') ? 'partial' : 'measured',
     costs: [...costs.values()].map(cost => ({ currency: cost.currency, value: cost.value, estimated: cost.estimated, partial: cost.count !== runs.length || cost.incomplete })),
-    agentMilliseconds: runs.reduce((total, run) => total + Math.max(0, (run.finishedAt ? Date.parse(run.finishedAt) : run.status === 'running' ? at : Date.parse(run.startedAt)) - Date.parse(run.startedAt)), 0),
+    agentMilliseconds: runs.reduce((total, run) => total + elapsedMilliseconds(run, at), 0),
   };
 }
 export function taskWallTime(task: Task, at = Date.now()): number {
@@ -47,7 +57,7 @@ export function summarizeTiming(task: Task, family: Task[] = [task], at = Date.n
   };
   const commands = [...new Map(family.flatMap(item=>item.timing?.commands ?? []).map(command=>[command.id,command])).values()];
   const commandTime = (category: 'setup' | 'check' | 'preview') => commands.filter(command=>command.category===category)
-    .reduce((sum,command)=>sum+Math.max(0,(command.finishedAt ? Date.parse(command.finishedAt) : command.status==='running' ? at : Date.parse(command.startedAt))-Date.parse(command.startedAt)),0);
+    .reduce((sum,command)=>sum+elapsedMilliseconds(command, at),0);
   return {
     firstResultMs: Number.isFinite(firstResult) ? Math.max(0,firstResult-Date.parse(task.createdAt)) : undefined,
     available: !!task.timing,

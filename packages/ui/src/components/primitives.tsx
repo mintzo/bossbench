@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal';
+export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse';
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
@@ -18,18 +18,22 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     branch: <><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 7.5v9M18 8.5a6 6 0 0 1-6 6H6"/></>,
     flask: <path d="M9 3h6m-5 0v7L5 19a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-9V3M8 14h8"/>,
     play: <path d="m8 4 12 8-12 8Z"/>, retry: <><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></>,
+    expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>,
+    collapse: <path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"/>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
-export function Modal({ children, title, onClose, drawer = false }: { children: React.ReactNode; title: string; onClose: () => void; drawer?: boolean }) {
+export function Modal({ children, title, onClose, drawer = false, className, headerActions }: {
+  children: React.ReactNode; title: string; onClose: () => void; drawer?: boolean; className?: string; headerActions?: React.ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement;
     const root = ref.current;
-    root?.querySelector<HTMLElement>('button, input, textarea, select')?.focus();
+    root?.querySelector<HTMLElement>('.modal-heading button[aria-label="Close"]')?.focus();
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !event.defaultPrevented) onClose();
       if (event.key === 'Tab' && root) {
         const focusable = [...root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')].filter(element => element.getAttribute('tabindex') !== '-1' && element.getClientRects().length > 0);
         const first = focusable[0], last = focusable.at(-1);
@@ -41,8 +45,8 @@ export function Modal({ children, title, onClose, drawer = false }: { children: 
     return () => { document.removeEventListener('keydown', key); previous?.focus(); };
   }, []);
   return <div className={`overlay ${drawer ? 'drawer-overlay' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className={drawer ? 'drawer' : 'modal'} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
-      <div className="modal-heading"><h2>{title}</h2><button className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close"/></button></div>{children}
+    <div className={`${drawer ? 'drawer' : 'modal'}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className="modal-heading"><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close"/></button></div>{children}
     </div>
   </div>;
 }
