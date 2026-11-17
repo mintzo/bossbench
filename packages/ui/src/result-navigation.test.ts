@@ -62,10 +62,10 @@ describe('combined-result revision navigation', () => {
     expect(html.indexOf('result-visual')).toBeLessThan(html.indexOf('Implementation and verification'));
     expect(html.indexOf('What to review')).toBeLessThan(html.indexOf('Implementation and verification'));
     expect(html).toContain('<details class="result-technical">');
-    expect(html).toContain('<details class="detail-section child-tickets">');
+    expect(html).toContain('<section class="detail-section child-tickets">');
     expect(html).toContain('Overview summary');
     expect(html).toContain('Demo presentation data.');
-    expect(html.indexOf('Your result')).toBeLessThan(html.indexOf('View activity'));
+    expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Result<\/button>/);
   });
   it('keeps written deliverables visible and explains missing visual evidence honestly', () => {
     const written = {...parent,result:{...parent.result,presentation:{kind:'written' as const,instructions:[],artifacts:[]}}};

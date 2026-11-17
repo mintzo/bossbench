@@ -6,12 +6,12 @@ import { ActivityContents, TaskActivityPanel, activityStatus } from './component
 
 const task = { id: 'task', stage: 'execution', execution: 'running' } as Task;
 const activity: TaskActivity = { lastEventAt: new Date(Date.now() - 60_000).toISOString(), entries: [{ id: 'tool', source: 'agent', status: 'running', label: 'Running command', detail: 'npm test', startedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
-describe('optional live activity', () => {
-  it('renders only the disclosure until explicitly opened', () => {
-    const html = renderToStaticMarkup(React.createElement(TaskActivityPanel, { task, activity }));
-    expect(html).toContain('View activity');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).not.toMatch(/npm test|Last update|activity-content/);
+describe('task live activity', () => {
+  it('renders live events and the raw logs control only on the Activity tab', () => {
+    expect(renderToStaticMarkup(React.createElement(TaskActivityPanel, { task, activity, active: false }))).toBe('');
+    const html = renderToStaticMarkup(React.createElement(TaskActivityPanel, { task, activity, active: true }));
+    expect(html).toContain('Raw logs');
+    expect(html).toContain('npm test');
   });
   it('shows current actions and honest silence without declaring a stalled run', () => {
     const html = renderToStaticMarkup(React.createElement(ActivityContents, { task, activity }));

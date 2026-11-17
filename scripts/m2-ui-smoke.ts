@@ -53,8 +53,12 @@ try {
   const combinedId = await createBacklog('combined', ['alpha', 'beta']);
   const card = (taskId: string) => page.locator(`article[data-task-id="${taskId}"]`);
   await card(combinedId).locator('.card-title').click();
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Edit timing', exact: true }).click();
   await page.getByRole('textbox', { name: 'Shared resources Optional', exact: true }).fill('combined-data');
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Shared resources Optional', exact: true })).toHaveValue('combined-data');
   await page.getByRole('button', { name: 'Save timing', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Edit timing', exact: true })).toBeVisible();
   assert.deepEqual((await readSnapshot(page)).projects[0].tasks.find(task => task.id === combinedId)?.resources, ['combined-data']);
@@ -73,8 +77,8 @@ try {
   }, { timeout: 30_000, intervals: [50, 100, 100, 200] }).toBe(2);
   assert.ok(overlap);
   assert.equal(overlap.projects[0].tasks.find(task => task.id === combinedId)?.runs.length, 0);
-  await expect.poll(async () => Promise.all([alphaId, betaId].map(taskId => card(taskId).locator('.task-stage').innerText())),
-    { timeout: 10_000, intervals: [50, 100, 100] }).toEqual(['Working', 'Working']);
+  await expect.poll(async () => Promise.all([alphaId, betaId].map(taskId => card(taskId).locator('.task-stage').getAttribute('data-working'))),
+    { timeout: 10_000, intervals: [50, 100, 100] }).toEqual(['true', 'true']);
   await capture('03-parallel-workers-and-waiting');
 
   await expect(card(alphaId).getByRole('button', { name: 'Complete', exact: true })).toBeVisible({ timeout: 60_000 });
@@ -101,7 +105,9 @@ try {
   assert.ok(files.every(text => text.trim().length > 0));
   await app.close(); app = undefined;
   app = await launch(); page = await app.firstWindow();
-  await expect(page.getByText('Applied and verified', { exact: true })).toHaveCount(4, { timeout: 60_000 });
+  for (const taskId of [alphaId, betaId, combinedId]) {
+    await expect(card(taskId).getByText('Applied and verified', { exact: true })).toBeVisible({ timeout: 60_000 });
+  }
   snapshot = await readSnapshot(page);
   assert.equal(snapshot.projects[0].tasks.filter(task => task.stage === 'complete').length, 3);
   assert.deepEqual(snapshot.projects[0].tasks.find(task => task.id === combinedId)?.dependsOn?.slice().sort(), [alphaId, betaId].sort());

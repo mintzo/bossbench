@@ -106,6 +106,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect(page.locator('.now-agents')).toContainText('Running project checks');
   await page.screenshot({ path: join(screenshots, 'bossbench-now.png'), animations: 'disabled' });
   await feed.getByRole('button', { name: /Running project checks/ }).click();
+  await expect(drawer.getByRole('tab', { name: 'Activity', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(drawer.locator('.activity-current')).toContainText('Running project command');
   await expect(drawer.locator('.activity-status')).toContainText('Last update');
 
@@ -121,13 +122,13 @@ test('the signup keeps native email validation and submission feedback', async (
   const measured = (await state(taskId)).timing;
   assert.equal(measured?.partial, false);
   for (const category of ['setup', 'check']) assert.ok(measured.commands.some(command => command.category === category && command.status === 'complete'));
-  await drawer.getByText('Usage and timing', { exact: true }).click();
+  await drawer.getByRole('tab', { name: 'Usage', exact: true }).click();
   await expect(drawer.getByRole('heading', { name: 'Where the time went' })).toBeVisible();
 
   await drawer.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Board', exact: true }).click();
   await page.locator(`[data-task-id="${done}"] .card-title`).click();
-  await expect(drawer.getByRole('button', { name: 'View activity', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(drawer.getByRole('tab', { name: 'Activity', exact: true })).toHaveAttribute('aria-selected', 'false');
   await drawer.locator('.result-technical > summary').click();
   await drawer.getByText('Changed files', { exact: true }).click();
   await expect(drawer.locator('.changed-files code')).toHaveText('index.html');

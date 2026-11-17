@@ -10,7 +10,7 @@ import { projectRuns } from './usage';
 import { ConnectProject } from './components/ConnectProject';
 import { ProjectSettings } from './components/ProjectSettings';
 import { ProjectList } from './components/ProjectList';
-import { TaskDetail } from './components/TaskDetail';
+import { TaskDetail, type TaskDetailTab } from './components/TaskDetail';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { UsagePanel } from './components/UsagePanel';
@@ -20,6 +20,7 @@ import './styles.css';
 import './features.css';
 import './chat.css';
 import './operations.css';
+import './components/task-detail.css';
 
 declare global { interface Window { bossbench?: BossbenchAPI } }
 const id = () => crypto.randomUUID();
@@ -32,12 +33,14 @@ function App() {
   const [panel, setPanel] = useState<'task' | 'boss' | 'settings' | 'connect' | 'status' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [taskResultId, setTaskResultId] = useState<string | null>(null);
-  const [taskActivityOpen, setTaskActivityOpen] = useState(false);
+  const [taskTab, setTaskTab] = useState<TaskDetailTab>();
   const [view, setView] = useState<'board' | 'now'>('board');
   const [now, setNow] = useState(Date.now);
-  const openTask = (id: string, resultId?: string) => { setTaskActivityOpen(false); setTaskResultId(resultId ?? null); setTaskId(id); };
+  const openTask = (id: string, resultId?: string, tab?: TaskDetailTab) => {
+    setTaskTab(tab); setTaskResultId(resultId ?? null); setTaskId(id);
+  };
   const openProjectTask = (projectId: string, taskId: string, activity = false) => {
-    setProjectId(projectId); setPanel(null); openTask(taskId); setTaskActivityOpen(activity);
+    setProjectId(projectId); setPanel(null); openTask(taskId, undefined, activity ? 'activity' : undefined);
   };
   const [draggedTask, setDraggedTask] = useState<string | null>(null);
   const [feedbackTaskId, setFeedbackTaskId] = useState<string | null>(null);
@@ -140,7 +143,7 @@ function App() {
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
     children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
-    onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
+    onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
 
@@ -209,7 +212,7 @@ function App() {
     {panel === 'status' && project && <Modal title="Project status" onClose={() => setPanel(null)}><div className="modal-body"><p className="intro-copy">Recorded activity for {project.name}. Updated {timeLabel(snapshot!.updatedAt)}.</p><div className="status-grid">{[['In progress', active.length], ['Results ready', results.length], ['Needs your answer', questions.length], ['Complete', done.length]].map(([label, value]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div><h3>Latest updates</h3><div className="activity-list">{project.tasks.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6).map(task => <button key={task.id} onClick={() => { setPanel(null); openTask(task.id); }}><span><strong>{task.title}</strong><small>{latestUpdate(task)}</small></span><span>{timeLabel(task.updatedAt)}</span></button>)}{!project.tasks.length && <p className="muted">There’s no recorded work yet. Add a task to get started.</p>}</div><UsagePanel title="Project usage" runs={projectRuns(project)} incompleteReason={project.archivedUsageError}/></div></Modal>}
     {panel === 'archive' && project && <ArchivePanel project={project} busy={busy} onClose={() => setPanel(null)} onRestore={taskId => send({ type: 'restoreTask', commandId: id(), projectId: project.id, taskId })} onExport={api?.exportProject ? exportProject : undefined}/>}
     {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={busy} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
-    {selectedTask && project && <TaskDetail key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} initialActivityOpen={taskActivityOpen} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRetry={() => void taskCommand('retryTask', selectedTask)} onRecover={(action, instructions) => send({ type: 'resolveRecovery', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, action, instructions })} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => send({ type: 'answer', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, answer })} onFeedback={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
+    {selectedTask && project && <TaskDetail key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRetry={() => void taskCommand('retryTask', selectedTask)} onRecover={(action, instructions) => send({ type: 'resolveRecovery', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, action, instructions })} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => send({ type: 'answer', commandId: id(), projectId: project.id, taskId: selectedTask.id, interventionId: selectedTask.intervention!.id, answer })} onFeedback={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
     {error && (panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
     {busy && <div className="saving-indicator" role="status"><span className="small-spinner"/> Saving your request…</div>}
   </div>;

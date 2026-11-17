@@ -10,11 +10,11 @@ import { LiveTaskProgress } from './LiveTaskProgress';
 
 interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
-  onOpen: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
+  onOpen: () => void; onOpenOverview?: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
   onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void;
 }
 
-export function TaskCard({ task, project, children, providers, busy, now, connected = true, onOpen, onComplete, onStart, onMoveToBacklog, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
+export function TaskCard({ task, project, children, providers, busy, now, connected = true, onOpen, onOpenOverview = onOpen, onComplete, onStart, onMoveToBacklog, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -67,7 +67,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     <button className="card-title" onClick={onOpen}>{task.title}</button>
     {task.stage === 'backlog' && task.title !== task.description && <p className="card-summary">{task.description}</p>}
     {issue && <button className="card-question" onClick={onOpen}><Icon name="chat" size={15}/><span>{needsRecovery(task) ? recoveryIssue(taskRecovery(task)) : task.intervention?.prompt || latestUpdate(task)}</span><Icon name="chevron" size={12}/></button>}
-    {childrenNeedingAttention > 0 && <button className="card-question" onClick={onOpen}><Icon name="alert" size={15}/><span>{childrenNeedingAttention} {childrenNeedingAttention === 1 ? 'ticket needs' : 'tickets need'} your input</span><Icon name="chevron" size={12}/></button>}
+    {childrenNeedingAttention > 0 && <button className="card-question" onClick={onOpenOverview}><Icon name="alert" size={15}/><span>{childrenNeedingAttention} {childrenNeedingAttention === 1 ? 'ticket needs' : 'tickets need'} your input</span><Icon name="chevron" size={12}/></button>}
     {waiting && !issue && <div className="card-waiting"><Icon name="clock" size={14}/><span>{task.waitingReason || (task.execution === 'queued' ? 'Queued for an available slot' : 'Waiting for prerequisite work')}</span></div>}
     {!finished && <div className="card-meta">
       <AgentBadge configuration={configuration} providers={providers} custom={focus.configurationMode === 'override'} onClick={onOpen}/>
@@ -78,7 +78,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
       <LiveTaskProgress action={action} detail={action.detail || (focus !== task ? focus.title : undefined)} live={live}/>
       <div className="card-signal">{stale ? 'Worker heartbeat missing' : !connected ? 'Waiting for workspace updates' : activity?.lastEventAt ? `Last event · ${relativeTime(activity.lastEventAt, now).toLowerCase()}` : 'Waiting for first event'}</div>
     </>}
-    {children.length > 0 && <button className="ticket-progress" onClick={onOpen}><span>{children.filter(isTicketComplete).length}/{children.length} tickets verified</span><Icon name="chevron" size={13}/></button>}
+    {children.length > 0 && <button className="ticket-progress" onClick={onOpenOverview}><span>{children.filter(isTicketComplete).length}/{children.length} tickets verified</span><Icon name="chevron" size={13}/></button>}
     {(ready || ticketComplete && task.stage !== 'complete') && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button>{ready && <button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button>}</div>}
     {ticketComplete && task.stage !== 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Verified · no review needed</div>}
     {task.stage === 'backlog' && <button className="card-start" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/> Start task<Icon name="arrow" size={14}/></button>}

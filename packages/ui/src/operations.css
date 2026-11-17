@@ -287,18 +287,15 @@
 .now-agent button small, .now-agent p { color: #536382; font-size: 12px; line-height: 1.5; }
 .now-agent p { margin-top: 8px; }
 
-.task-drawer-body .detail-description { color: #52617e; font-size: 13px; }
-.task-drawer-body h1 { font-weight: 700; }
-.activity-switch { display: flex; gap: 6px; padding: 6px 11px; border-top: 1px solid var(--border); background: #f7f9fd; }
+.activity-switch { display: flex; gap: 6px; padding: 6px 11px; background: #f7f9fd; }
 .activity-switch button { border: 0; border-radius: 5px; padding: 5px 8px; background: none; color: #53617a; font-size: 12px; }
 .activity-switch button[aria-pressed='true'] { background: #e6edff; color: #244ab9; font-weight: 650; }
 .raw-logs { padding: 12px; color: #455777; font-size: 12px; }
 .raw-logs details { margin: 8px 0; }
-.raw-logs summary, .changed-files summary, .task-usage > summary { cursor: pointer; }
+.raw-logs summary, .changed-files summary { cursor: pointer; }
 .raw-logs pre { max-height: 230px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f0f3fa; border-radius: 7px; padding: 10px; font: 11px/1.5 var(--mono); }
-.task-usage, .changed-files { border: 1px solid var(--border); margin: 14px 0; padding: 10px 12px; border-radius: 8px; }
-.task-usage > summary svg, .changed-files summary svg { vertical-align: text-bottom; margin: 0 5px; color: #4b62a0; }
-.task-usage .usage-panel { margin-top: 10px; }
+.changed-files { border: 1px solid var(--border); margin: 14px 0; padding: 10px 12px; border-radius: 8px; }
+.changed-files summary svg { vertical-align: text-bottom; margin: 0 5px; color: #4b62a0; }
 .changed-files ul { padding-inline-start: 23px; color: #53617a; }
 .changed-files code { overflow-wrap: anywhere; }
 .changed-files p { margin: 7px 0; }

@@ -33,6 +33,7 @@ try {
   await card(taskId).locator('.card-title').click();
   await page.getByRole('button', { name: 'Green', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Complete', exact: true })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('tab', { name: 'Result', exact: true })).toHaveAttribute('aria-selected', 'true');
   const original = (await state(taskId)).result!;
   await expect.poll(async () => (await state(taskId)).result?.preview?.status, { timeout: 60000 }).toBe('ready');
   await page.getByRole('button', { name: 'Open preview', exact: false }).click();
@@ -44,7 +45,10 @@ try {
   assert.equal(previewEvidence.bridge, 'undefined'); assert.equal(previewEvidence.node, 'undefined'); assert.equal(previewEvidence.process, 'undefined'); assert.match(previewEvidence.text, /Thanks for subscribing/);
   const previewImage = await app.evaluate(async ({ webContents }) => (await webContents.getAllWebContents().find(contents => /^http:\/\/(127\.0\.0\.1|localhost):/.test(contents.getURL()))!.capturePage()).toPNG().toString('base64'));
   const previewPath = join(directory, '01-inspected-preview.png'); await writeFile(previewPath, Buffer.from(previewImage, 'base64')); screenshots.push(previewPath);
+  await page.getByRole('tab', { name: 'Overview', exact: true }).click();
   await page.getByRole('button', { name: 'Request changes', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Result', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('Revision feedback', { exact: true })).toBeFocused();
   await page.getByLabel('Revision feedback', { exact: true }).fill('Please keep the signup accessible and recheck its confirmation.');
   await page.locator('.feedback-panel').getByRole('button', { name: 'Request changes', exact: false }).click();
   await expect.poll(async () => { const task = await state(taskId); return task.result?.id !== original.id && task.evidence === 'ready' && task.execution === 'idle'; }, { timeout: 60000 }).toBe(true);
@@ -64,6 +68,7 @@ try {
 
   const backlogId = await create('A written report about the sample project.', false);
   await card(backlogId).locator('.card-title').click();
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Change agent', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Use project defaults', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save task agent', exact: true }).click();
@@ -84,10 +89,13 @@ try {
   await card(parentId).getByRole('button', { name: /tickets verified/ }).click();
   const parent = await state(parentId); assert.equal(parent.childTaskIds?.length, 3);
   const ticketList = page.getByRole('dialog').locator('.child-tickets');
-  await expect(ticketList.getByRole('button')).toHaveCount(3);
+  await expect(ticketList.getByRole('heading', { name: 'Tickets', exact: true })).toBeVisible();
+  await expect(ticketList.locator('button:not(.combined-button)')).toHaveCount(3);
   await capture('04-delegated-outcome');
+  await page.getByRole('tab', { name: 'Result', exact: true }).click();
+  await page.locator('.result-technical > summary').click();
   await expect(page.getByText('Completing this result accepts exactly these included ticket revisions.', { exact: true })).toBeVisible();
-  await page.getByText('Usage and timing', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Usage', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Feature usage', exact: true })).toBeVisible();
   await capture('05-combined-evidence');
   await page.getByRole('dialog').getByRole('button', { name: 'Complete', exact: true }).click();

@@ -1,8 +1,7 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CheckResult, Task, TaskActivity } from '../../../contracts/src/index';
 import { hasRunningTickets, taskStatus } from '../model';
 import { heartbeatMissing } from '../operations';
-import { Icon } from './primitives';
 
 export function elapsedActivity(at: string, now: number): string {
   const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
@@ -39,29 +38,25 @@ export function ActivityContents({ task, tasks = [], activity }: { task: Task; t
   </div>;
 }
 
-export function TaskActivityPanel({ task, tasks, activity, checks = [], initiallyOpen = false }: {
-  task: Task; tasks?: readonly Task[]; activity?: TaskActivity; checks?: CheckResult[]; initiallyOpen?: boolean;
+export function TaskActivityPanel({ task, tasks, activity, checks = [], active }: {
+  task: Task; tasks?: readonly Task[]; activity?: TaskActivity; checks?: CheckResult[]; active: boolean;
 }) {
-  const [open, setOpen] = useState(initiallyOpen);
   const [raw, setRaw] = useState(false);
-  const id = useId();
+  if (!active) return null;
   const commandLogs = activity?.entries.filter(entry => entry.kind && entry.output).slice().reverse() ?? [];
   return <section className="task-activity">
-    <button className="activity-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}><Icon name="activity" size={16}/><span>{open ? 'Hide activity' : 'View activity'}</span><Icon name="chevron" size={13}/></button>
-    {open && <div id={id}>
-      <div className="activity-switch" role="group" aria-label="Activity view">
-        <button aria-pressed={!raw} onClick={() => setRaw(false)}>Activity</button>
-        <button aria-pressed={raw} onClick={() => setRaw(true)}>Raw logs</button>
-      </div>
-      {raw ? <div className="raw-logs">
-        {checks.length > 0 && <><h3>Retained checks</h3>{checks.map((check, index) => <details key={index}>
-          <summary>{check.command} · {check.status}</summary><pre>{check.output || 'No output recorded.'}</pre>
-        </details>)}</>}
-        {commandLogs.length > 0 && <><h3>Recent command output</h3>{commandLogs.map(entry => <details key={entry.id}>
-          <summary>{entry.detail || entry.label} · {entry.status}</summary><pre>{entry.output}</pre>
-        </details>)}</>}
-        {checks.length === 0 && commandLogs.length === 0 && <p>No command output has been recorded for this task yet.</p>}
-      </div> : <ActivityContents task={task} tasks={tasks} activity={activity}/>}
-    </div>}
+    <div className="activity-switch" role="group" aria-label="Activity view">
+      <button aria-pressed={!raw} onClick={() => setRaw(false)}>Live activity</button>
+      <button aria-pressed={raw} onClick={() => setRaw(true)}>Raw logs</button>
+    </div>
+    {raw ? <div className="raw-logs">
+      {checks.length > 0 && <><h3>Retained checks</h3>{checks.map((check, index) => <details key={index}>
+        <summary>{check.command} · {check.status}</summary><pre>{check.output || 'No output recorded.'}</pre>
+      </details>)}</>}
+      {commandLogs.length > 0 && <><h3>Recent command output</h3>{commandLogs.map(entry => <details key={entry.id}>
+        <summary>{entry.detail || entry.label} · {entry.status}</summary><pre>{entry.output}</pre>
+      </details>)}</>}
+      {checks.length === 0 && commandLogs.length === 0 && <p>No command output has been recorded for this task yet.</p>}
+    </div> : <ActivityContents task={task} tasks={tasks} activity={activity}/>}
   </section>;
 }

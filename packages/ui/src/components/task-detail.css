@@ -1,0 +1,131 @@
+.task-drawer-header,
+.task-drawer-tabs {
+  flex-shrink: 0;
+  padding-inline: 29px;
+}
+
+.task-drawer-header {
+  padding-top: 18px;
+}
+
+.task-drawer-header .detail-kicker {
+  gap: 12px;
+  margin-bottom: 9px;
+}
+
+.task-drawer-header .eyebrow {
+  overflow-wrap: anywhere;
+}
+
+.task-drawer-header .detail-status {
+  flex-shrink: 0;
+  color: #52617e;
+}
+
+.task-drawer-header .task-status-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff8eb;
+  border-color: #efdfbf;
+  color: #794c13;
+}
+
+.task-drawer-header h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.task-drawer-header .parent-link {
+  margin-block: 8px 0;
+  text-align: left;
+}
+
+.task-drawer-tabs {
+  display: flex;
+  gap: clamp(2px, 1vw, 12px);
+  padding-top: 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.task-drawer-tabs button {
+  padding: 11px clamp(6px, 1vw, 12px) 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: #53617a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.task-drawer-tabs button:hover {
+  background: #f4f7fc;
+}
+
+.task-drawer-tabs button[aria-selected='true'] {
+  background: #eef3ff;
+  color: #2e4798;
+  border-bottom-color: var(--blue);
+}
+
+.task-drawer-tabs button:focus-visible,
+.task-drawer-body:focus-visible {
+  outline: 2px solid #9bb8ff;
+  outline-offset: -3px;
+}
+
+.task-drawer-body {
+  min-height: 0;
+  padding-block: 22px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.task-drawer-body .detail-description {
+  color: #52617e;
+  font-size: 13px;
+}
+
+.task-drawer-body > :first-child {
+  margin-top: 0;
+}
+
+.task-drawer-body > .detail-section:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.task-drawer-body > .applying-panel {
+  margin-bottom: 18px;
+}
+
+.task-drawer-body .feedback-panel {
+  margin-bottom: 22px;
+}
+
+.task-drawer-body .task-result-empty button {
+  margin-top: 12px;
+}
+
+.task-drawer-footer,
+.task-drawer-footer > div {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 500px) {
+  .task-drawer-header,
+  .task-drawer-tabs,
+  .task-drawer-body,
+  .task-drawer-footer {
+    padding-inline: 14px;
+  }
+}

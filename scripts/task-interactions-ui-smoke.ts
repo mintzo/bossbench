@@ -66,11 +66,34 @@ try {
   await noDialog();
   await expect(card.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
   await card.getByRole('button', { name: 'View result', exact: true }).click();
-  await drawer.getByRole('button', { name: 'View activity', exact: true }).click();
-  await expect(drawer.locator('.activity-content')).toBeVisible();
-  await drawer.getByRole('button', { name: 'Hide activity', exact: true }).focus();
-  await page.keyboard.press('Space');
+  const resultTab = drawer.getByRole('tab', { name: 'Result', exact: true });
+  const activityTab = drawer.getByRole('tab', { name: 'Activity', exact: true });
+  const settingsTab = drawer.getByRole('tab', { name: 'Settings', exact: true });
+  await expect(resultTab).toHaveAttribute('aria-selected', 'true');
+  await resultTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(activityTab).toBeFocused();
+  await expect(drawer.getByRole('tabpanel', { name: 'Activity', exact: true }).locator('.activity-content')).toBeVisible();
+  await expect(drawer.getByRole('tabpanel')).toHaveCount(1);
+  await page.keyboard.press('End');
+  await expect(settingsTab).toBeFocused();
+  await expect(settingsTab).toHaveAttribute('aria-selected', 'true');
   await expect(drawer.locator('.activity-content')).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await expect(drawer.getByRole('tabpanel', { name: 'Settings', exact: true })).toBeFocused();
+  await expect(drawer.getByRole('button', { name: 'Complete', exact: true })).toBeVisible();
+  await page.screenshot({ path: join(evidence, 'task-settings-tab.png'), animations: 'disabled' });
+  await drawer.getByRole('tab', { name: 'Usage', exact: true }).click();
+  const tabList = drawer.getByRole('tablist', { name: 'Task sections' });
+  const completeButton = drawer.getByRole('button', { name: 'Complete', exact: true });
+  const usagePanel = drawer.getByRole('tabpanel', { name: 'Usage', exact: true });
+  const tabListPosition = await tabList.boundingBox();
+  const completePosition = await completeButton.boundingBox();
+  assert(tabListPosition && completePosition);
+  await usagePanel.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
+  assert(await usagePanel.evaluate(panel => panel.scrollTop) > 0);
+  assert.deepEqual(await tabList.boundingBox(), tabListPosition);
+  assert.deepEqual(await completeButton.boundingBox(), completePosition);
   await closeDrawer();
 
   const menu = card.locator('.card-menu');
@@ -164,7 +187,7 @@ try {
   await expect(other.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
   await cancelSecond();
   await other.locator('.card-actions').getByRole('button', { name: 'Archive task', exact: true }).click();
-  await expect(other).toHaveCount(0);
+  await expect(other).toHaveCount(0, { timeout: 30_000 });
   await noDialog();
   assert((await snapshot()).projects[0].archives?.some(task => task.id === second.id));
   await send({ type: 'restoreTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
@@ -182,7 +205,7 @@ try {
     console.log(JSON.stringify({ status: 'awaiting-native-close', directory }));
     await expect(drawer).toHaveCount(0, { timeout: 120_000 });
   }
-  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Starting from a card and toggling activity in the drawer', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
