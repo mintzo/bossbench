@@ -14,6 +14,7 @@ import { TaskDetailHeader } from './TaskDetailHeader';
 
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
+  expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onRetry: () => void; onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
   onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
@@ -33,7 +34,7 @@ export type TaskDetailTab = typeof taskTabs[number][0];
 
 const configLabel = (config: AgentConfig) => [providerNames[config.provider], config.model || 'Provider default model', config.effort].filter(Boolean).join(' · ');
 export function TaskDetail(props: Props) {
-  const { task, project, providers, busy, onClose, onComplete, onPreview, onRetry, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
+  const { task, project, providers, busy, expanded, onExpandedChange, onClose, onComplete, onPreview, onRetry, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
   const attention = needsAttention(task);
   const recoveryNeeded = needsRecovery(task);
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
@@ -50,7 +51,6 @@ export function TaskDetail(props: Props) {
   const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackTrigger = useRef<HTMLButtonElement>(null);
   const briefBody = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
   const [showConfiguration, setShowConfiguration] = useState(false);
   const tabId = (tab: TaskDetailTab) => `${tabsId}-tab-${tab}`;
   const [answer, setAnswer] = useState('');
@@ -237,7 +237,7 @@ export function TaskDetail(props: Props) {
       <button type="button" className="icon-button" title="Task configuration" aria-label="Task configuration" aria-expanded={showConfiguration}
         aria-controls={configurationId} onClick={() => setShowConfiguration(value => !value)}><Icon name="settings" size={17}/></button>
       <button type="button" className="icon-button" aria-label={expanded ? 'Restore quick view' : 'Expand task view'}
-        title={expanded ? 'Restore quick view' : 'Expand task view'} onClick={() => setExpanded(value => !value)}><Icon name={expanded ? 'collapse' : 'expand'} size={18}/></button>
+        title={expanded ? 'Restore quick view' : 'Expand task view'} onClick={() => onExpandedChange(!expanded)}><Icon name={expanded ? 'collapse' : 'expand'} size={18}/></button>
     </div>
   }>
     <TaskDetailHeader task={task} project={project} providers={providers} children={children} parent={parent} result={result}

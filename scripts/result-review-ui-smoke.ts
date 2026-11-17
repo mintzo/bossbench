@@ -102,6 +102,8 @@ try {
   await expect(drawer.getByLabel('Revision feedback',{exact:true})).toBeFocused();
   await expect(drawer.locator('.feedback-panel').getByText(/Evidence: Mobile signup/)).toBeVisible();
   await drawer.locator('.feedback-panel').getByRole('button',{name:'Cancel',exact:true}).click();
+  await drawer.getByRole('button',{name:'Restore quick view',exact:true}).click();
+  await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await drawer.getByRole('button',{name:'Expand task view',exact:true}).click();
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();

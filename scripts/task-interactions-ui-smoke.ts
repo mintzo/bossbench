@@ -13,10 +13,11 @@ const profile = join(directory, 'electron');
 await mkdir(profile);
 const entry = join(directory, 'launch.cjs');
 await writeFile(entry, `const { app } = require('electron');\napp.setPath('userData', ${JSON.stringify(profile)});\nrequire(${JSON.stringify(resolve('dist/desktop/main.cjs'))});\n`);
+const launch = () => _electron.launch({ args: [entry], env: { ...process.env, BOSSBENCH_DATA_DIR: join(directory, 'runtime') }, timeout: 60_000 });
 
 let app: ElectronApplication | undefined;
 try {
-  app = await _electron.launch({ args: [entry], env: { ...process.env, BOSSBENCH_DATA_DIR: join(directory, 'runtime') }, timeout: 60_000 });
+  app = await launch();
   const page = await app.firstWindow();
   const desktopWindow = await app.browserWindow(page);
   const send = (command: AppCommand) => page.evaluate(command => window.bossbench!.command(command), command);
@@ -37,6 +38,9 @@ try {
   await send({ type: 'cancelTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
   const card = page.locator(`[data-task-id="${first.id}"]`);
   const other = page.locator(`[data-task-id="${second.id}"]`);
+  await card.locator('.card-title').click();
+  await expect(drawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
+  await closeDrawer();
 
   for (const [width, height] of [[1440, 940], [1040, 700]]) {
     await desktopWindow.evaluate((win, size) => win.setSize(size.width, size.height), { width, height });
@@ -58,7 +62,7 @@ try {
   await page.keyboard.press('Escape');
   await noDialog();
   await card.locator('.card-meta strong').click();
-  await page.locator('.drawer-overlay').click({ position: { x: 300, y: 200 } });
+  await page.locator('.drawer-overlay').click({ position: { x: 5, y: 200 } });
   await noDialog();
 
   // Clicking a nested icon must only start work, without opening the card.
@@ -98,6 +102,7 @@ try {
   await expect(firstStep).not.toHaveAttribute('open');
   await firstStep.locator('summary').click();
   await expect(firstStep).toHaveAttribute('open', '');
+  await drawer.getByRole('button', { name: 'Restore quick view', exact: true }).click();
   const compactWidth = (await drawer.boundingBox())!.width;
   await drawer.getByRole('button', { name: 'Expand task view', exact: true }).click();
   assert((await drawer.boundingBox())!.width > compactWidth);
@@ -189,6 +194,7 @@ try {
   };
   await cancelSecond();
   await other.locator('.card-title').click();
+  await expect(drawer.getByRole('button', { name: 'Expand task view', exact: true })).toBeVisible();
   await expect(drawer.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: join(evidence, 'cancelled-task.png') });
   await drawer.getByRole('button', { name: 'Restart task', exact: true }).click();
@@ -228,7 +234,20 @@ try {
     console.log(JSON.stringify({ status: 'awaiting-native-close', directory }));
     await expect(drawer).toHaveCount(0, { timeout: 120_000 });
   }
-  const report = { status: 'passed', directory, nativeClose, checks: ['Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
+  await app.close();
+  app = undefined;
+  app = await launch();
+  const reopened = await app.firstWindow();
+  const reopenedCard = reopened.locator(`[data-task-id="${first.id}"] .card-title`);
+  const reopenedDrawer = reopened.getByRole('dialog', { name: 'Task details', exact: true });
+  await reopenedCard.click({ timeout: 60_000 });
+  await expect(reopenedDrawer.getByRole('button', { name: 'Expand task view', exact: true })).toBeVisible();
+  await reopenedDrawer.getByRole('button', { name: 'Expand task view', exact: true }).click();
+  await reopenedDrawer.getByRole('button', { name: 'Close', exact: true }).click();
+  await reopenedCard.click();
+  await expect(reopenedDrawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
+
+  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
