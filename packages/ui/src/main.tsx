@@ -122,6 +122,7 @@ function App() {
   const results = rootTasks.filter(canComplete);
   const done = rootTasks.filter(task => task.stage === 'complete');
   const projects = snapshot?.projects ?? [];
+  const openingWorkspace = loading && !snapshot;
   const events = useMemo(() => projectFeed(snapshot?.projects ?? []), [snapshot]);
   const viewProjects = view === 'now' ? projects : project ? [project] : [];
   const viewEvents = view === 'now' ? events : events.filter(event => event.project.id === project?.id);
@@ -164,7 +165,7 @@ function App() {
       <div className="brand"><span className="brand-mark">b<span/></span><span>bossbench<span className="brand-dot">.</span></span></div>
       <div className="workspace-label"><span className="workspace-avatar">Y</span><div>Your workspace<small>Local on this Mac</small></div><span className="live-dot"/></div>
       <div className="sidebar-label">PROJECTS<button aria-label="Connect project" className="icon-button" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/></button></div>
-      <ProjectList projects={snapshot?.projects ?? []} selectedId={projectId} busy={busy}
+      <ProjectList projects={projects} selectedId={projectId} busy={busy} loading={openingWorkspace}
         onSelect={projectId => { setProjectId(projectId); setTaskId(null); setPanel(null); setView('board'); }}
         onReorder={(projectId, beforeProjectId) => send({ type: 'reorderProject', commandId: id(), projectId, beforeProjectId })}/>
       <button className="sidebar-add" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/> Connect a project</button>

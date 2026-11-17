@@ -3,10 +3,11 @@ import type { ProjectView } from '../../../contracts/src/index';
 import { needsAnswer, needsRecovery } from '../model';
 import '../project-list.css';
 
-export function ProjectList({ projects, selectedId, busy, onSelect, onReorder }: {
+export function ProjectList({ projects, selectedId, busy, loading, onSelect, onReorder }: {
   projects: ProjectView[];
   selectedId: string;
   busy: boolean;
+  loading: boolean;
   onSelect: (projectId: string) => void;
   onReorder: (projectId: string, beforeProjectId: string | null) => Promise<boolean>;
 }) {
@@ -42,7 +43,7 @@ export function ProjectList({ projects, selectedId, busy, onSelect, onReorder }:
 
   return <>
     <p id={instructionsId} className="project-list-sr-only">Drag to reorder projects, or hold Alt and press the up or down arrow key.</p>
-    <nav aria-label="Projects" className={`project-list${dragging ? ' is-reordering' : ''}`}
+    <nav aria-label="Projects" aria-busy={loading} className={`project-list${dragging ? ' is-reordering' : ''}`}
       onDragOver={event => {
         if (!draggedId.current || !canReorder) return;
         event.preventDefault();
@@ -60,7 +61,12 @@ export function ProjectList({ projects, selectedId, busy, onSelect, onReorder }:
         endDrag();
         void move(projectId, target);
       }}>
-      {projects.map((project, index) => {
+      {loading ? ['wide', 'short', 'medium'].map(width => (
+        <div key={width} className={`project-skeleton-row ${width}`} aria-hidden="true">
+          <span className="project-initial"/>
+          <span className="project-skeleton-name"/>
+        </div>
+      )) : projects.map((project, index) => {
         const attention = project.tasks.filter(task => needsAnswer(task) || needsRecovery(task)).length;
         return <button key={project.id} type="button" data-project-id={project.id}
           className={`project-link${selectedId === project.id ? ' selected' : ''}${dragging === project.id ? ' is-dragging' : ''}${dragging && beforeId === project.id ? ' drop-before' : ''}${dragging && beforeId === null && index === projects.length - 1 ? ' drop-after' : ''}`}
@@ -97,8 +103,8 @@ export function ProjectList({ projects, selectedId, busy, onSelect, onReorder }:
           </span>}
         </button>;
       })}
-      {!projects.length && <p className="sidebar-empty">Your projects will appear here.</p>}
+      {!loading && !projects.length && <p className="sidebar-empty">Your projects will appear here.</p>}
     </nav>
-    <div className="project-list-sr-only" role="status">{announcement}</div>
+    <div className="project-list-sr-only" role="status">{loading ? 'Loading projects…' : announcement}</div>
   </>;
 }
