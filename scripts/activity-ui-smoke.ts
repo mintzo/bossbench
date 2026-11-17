@@ -62,6 +62,19 @@ test('the signup keeps native email validation and submission feedback', async (
   git(['add', '--', 'test/signup.test.mjs']);
   git(['-c', 'user.name=Bossbench Smoke', '-c', 'user.email=sample@bossbench.local', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Add sample signup regression check']);
 
+  await page.evaluate(() => {
+    const observed = new Set<string>();
+    document.addEventListener('animationstart', event => {
+      if (!event.animationName.startsWith('action-')) return;
+      observed.add(event.animationName);
+      document.body.dataset.observedMotion = [...observed].join(' ');
+    });
+    const observer = new MutationObserver(() => {
+      for (const animation of document.getAnimations()) if (animation.id) observed.add(animation.id);
+      document.body.dataset.observedMotion = [...observed].join(' ');
+    });
+    observer.observe(document.querySelector('.operations-layout')!, { childList: true, subtree: true, attributes: true });
+  });
   const taskId = await create('Verify the signup with a written report');
   const card = page.locator(`[data-task-id="${taskId}"]`);
   const drawer = page.getByRole('dialog', { name: 'Task details' });
@@ -70,7 +83,23 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect(card.getByText('Working now')).toBeVisible();
   await expect(card.locator('[aria-current="step"]')).toHaveText('Test');
   await expect(feed.getByRole('button', { name: /Running project checks/ })).toBeVisible();
+  await expect(card.locator('.tool-ring')).toHaveCSS('animation-duration', '2.4s');
+  await expect(page.locator('.provider-status .working-dot')).toHaveCount(1);
+  for (const name of ['action-enter', 'action-exit', 'phase-highlight', 'feed-row-update', 'feed-row-shift']) {
+    await expect(page.locator('body')).toHaveAttribute('data-observed-motion', new RegExp(`\\b${name}\\b`));
+  }
   await page.screenshot({ path: join(screenshots, 'bossbench-board.png'), animations: 'disabled' });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(card.locator('.tool-ring')).toHaveCSS('animation-name', 'none');
+  await expect(card.locator('.task-stage')).toHaveCSS('animation-name', 'none');
+  await expect.poll(() => feed.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
+  await page.clock.setFixedTime(Date.now() + 40_000);
+  await expect(card.locator('.task-stage')).toHaveText('Possibly stalled');
+  await expect(card.locator('.tool-ring')).toHaveCount(0);
+  await expect(page.locator('.provider-status').filter({ hasText: 'Demo agent' })).toContainText('Heartbeat missing');
+  await page.clock.setFixedTime(Date.now());
+  await expect(card.locator('.task-stage')).toHaveText('Working now');
 
   await page.getByRole('button', { name: 'Now', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
@@ -81,6 +110,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect(drawer.locator('.activity-status')).toContainText('Last update');
 
   await waitFor(taskId, 'results');
+  await expect.poll(() => feed.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
   await expect(drawer.locator('.activity-status')).toContainText('Results ready');
   await expect(drawer.locator('.activity-current')).toHaveCount(0);
   await expect(drawer.locator('.activity-recent')).toContainText('Reviewer is checking the result');
@@ -98,6 +128,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await page.getByRole('button', { name: 'Board', exact: true }).click();
   await page.locator(`[data-task-id="${done}"] .card-title`).click();
   await expect(drawer.getByRole('button', { name: 'View activity', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await drawer.locator('.result-technical > summary').click();
   await drawer.getByText('Changed files', { exact: true }).click();
   await expect(drawer.locator('.changed-files code')).toHaveText('index.html');
   console.log(JSON.stringify({ status: 'passed', screenshots, taskId }));

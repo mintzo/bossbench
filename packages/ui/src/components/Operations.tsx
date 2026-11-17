@@ -1,21 +1,12 @@
 import React from 'react';
 import type { ProjectView, ProviderId, ProviderStatus } from '../../../contracts/src/index';
 import { canComplete, isTicketComplete, isWaiting, needsAttention, providerNames, taskStatus } from '../model';
-import { currentAction, heartbeatMissing, isWorking, taskConfiguration, type FeedEvent } from '../operations';
+import { currentAction, heartbeatMissing, isWorking, relativeTime, taskConfiguration, type FeedEvent } from '../operations';
+import { LiveFeedList } from './LiveFeedList';
 import { AgentIcon } from './AgentIcon';
 import { Icon, type IconName } from './primitives';
 
 export type OpenProjectTask = (projectId: string, taskId: string, activity?: boolean) => void;
-
-export function relativeTime(at: string, now: number): string {
-  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
-  if (seconds < 5) return 'Just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-  return `${Math.floor(minutes / 1440)}d ago`;
-}
 
 interface OperationProps {
   projects: ProjectView[];
@@ -61,15 +52,8 @@ export function LiveFeed({ events, connected, now, onOpen, workspace = false }: 
       <span className={`connection-pill ${connected ? 'green' : 'amber'}`}><span className={`status-dot ${connected ? 'green' : 'amber'}`}/>{connected ? 'Live' : 'Offline'}</span>
     </header>
     <p className="feed-scope">{workspace ? 'Across your workspace' : 'This project'}</p>
-    {events.length > 0 ? <ol className="feed-list">{events.slice(0, 12).map(event => <li key={`${event.project.id}/${event.task.id}/${event.id}`}>
-      <button className="feed-event" onClick={() => onOpen(event.project.id, event.task.id, true)}>
-        <span className={`signal-icon ${event.tone}`}><Icon name={event.icon} size={15}/></span>
-        <span className="feed-copy"><strong>{event.label}</strong><span title={event.task.title}>{workspace ? `${event.project.name} · ` : ''}{event.task.title}</span>
-          {event.detail && <code title={event.detail}>{event.detail}</code>}
-        </span>
-        <time dateTime={event.at} title={new Date(event.at).toLocaleString()}>{relativeTime(event.at, now)}</time>
-      </button>
-    </li>)}</ol> : <p className="feed-empty">Activity will appear here as tasks run, finish, or need your input.</p>}
+    <LiveFeedList events={events.slice(0, 12)} connected={connected} workspace={workspace} now={now} onOpen={onOpen}/>
+    {!events.length && <p className="feed-empty">Activity will appear here as tasks run, finish, or need your input.</p>}
   </aside>;
 }
 
@@ -99,7 +83,7 @@ export function NowView({ projects, providers, now, onOpen }: Pick<OperationProp
         {jobs.length > 0 ? <ul>{jobs.map(({ project, task, activity }) => <li key={`${project.id}/${task.id}`}>
           <button onClick={() => onOpen(project.id, task.id, isWorking(task))}>
             {(needsAttention(task) || isWorking(task) && heartbeatMissing(activity, now)) && <span className="signal-icon amber"><Icon name="alert" size={14}/></span>}
-            <span className="now-job"><strong>{task.title}</strong><small>{project.name} · {isWorking(task) ? heartbeatMissing(activity, now) ? 'Possibly stalled' : currentAction(task, activity).label : taskStatus(task)}</small>
+            <span className="now-job"><strong>{task.title}</strong><small>{project.name} · {isWorking(task) ? heartbeatMissing(activity, now) ? 'Possibly stalled' : currentAction(task, activity, project.recipe).label : taskStatus(task)}</small>
               {!isWorking(task) && task.waitingReason && <small>{task.waitingReason}</small>}
             </span><Icon name="chevron" size={15}/>
           </button>

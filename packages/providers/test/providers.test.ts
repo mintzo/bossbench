@@ -48,8 +48,8 @@ describe('Codex adapter protocol', () => {
     const events: AgentEvent[] = [];
     const response = await mock('activity').run(request({ onEvent: event => events.push(event) }));
     expect(events.filter(event => event.activity?.id === 'command').map(event => event.activity)).toEqual([
-      { id: 'command', label: 'Running command', detail: 'npm test', status: 'running' },
-      { id: 'command', label: 'Running command', detail: 'npm test', status: 'failed' },
+      { id: 'command', label: 'Running command', detail: 'npm test', kind: 'tool', status: 'running' },
+      { id: 'command', label: 'Running command', detail: 'npm test', kind: 'tool', status: 'failed' },
     ]);
     expect(JSON.stringify(events)).not.toContain('Private tool output');
     expect(response.usage?.totalTokens).toBe(16);

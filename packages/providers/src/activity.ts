@@ -17,7 +17,8 @@ export function codexActivity(item: Record<string, unknown>, completed: boolean)
   const detail = item.type === 'commandExecution' ? text(item.command)
     : item.type === 'fileChange' && Array.isArray(item.changes) ? item.changes.slice(0, 4).map(change => text(change?.path)).filter(Boolean).join(', ')
     : item.type === 'mcpToolCall' || item.type === 'dynamicToolCall' ? text(item.tool) : undefined;
-  return { id: item.id, label, detail, status: completed ? failed ? 'failed' : 'complete' : 'running' };
+  const tool = ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch'].includes(String(item.type));
+  return { id: item.id, label, detail, ...(tool ? { kind: 'tool' } : {}), status: completed ? failed ? 'failed' : 'complete' : 'running' };
 }
 
 export function claudeToolActivity(id: string, name: string, input: unknown): Activity {
@@ -26,5 +27,5 @@ export function claudeToolActivity(id: string, name: string, input: unknown): Ac
   const detail = ['Read', 'Edit', 'Write'].includes(name) ? text(data.file_path)
     : name === 'Glob' || name === 'Grep' ? text(data.pattern)
     : name === 'Bash' ? text(data.command) : name;
-  return { id, label: labels[name] ?? 'Using tool', detail, status: 'running' };
+  return { id, label: labels[name] ?? 'Using tool', detail, kind: 'tool', status: 'running' };
 }

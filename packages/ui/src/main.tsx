@@ -123,9 +123,12 @@ function App() {
   const viewProjects = view === 'now' ? projects : project ? [project] : [];
   const viewEvents = view === 'now' ? events : events.filter(event => event.project.id === project?.id);
   const connected = !!snapshot && now - Date.parse(snapshot.updatedAt) < 45_000;
-  const activeProviders = new Set(projects.flatMap(project => project.tasks
-    .filter(task => isWorking(task) && !heartbeatMissing(project.taskActivity?.[task.id], now))
-    .map(task => taskConfiguration(task, project).provider)));
+  const workerHealth = new Map<ProviderId, boolean>();
+  for (const project of projects) for (const task of project.tasks.filter(isWorking)) {
+    const provider = taskConfiguration(task, project).provider;
+    const healthy = !heartbeatMissing(project.taskActivity?.[task.id], now);
+    workerHealth.set(provider, workerHealth.get(provider) || healthy);
+  }
   const ticketQuestions = questions.filter(task => task.parentTaskId);
   const ticketRecoveries = recoveries.filter(task => task.parentTaskId);
   const lanes = columns.map(column => ({
@@ -136,7 +139,7 @@ function App() {
   const empty = lanes.filter(lane => !lane.tasks.length);
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
-    children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now}
+    children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
     onOpen={() => openTask(task.id)} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
@@ -163,9 +166,12 @@ function App() {
         onReorder={(projectId, beforeProjectId) => send({ type: 'reorderProject', commandId: id(), projectId, beforeProjectId })}/>
       <button className="sidebar-add" onClick={() => setPanel('connect')} disabled={!snapshot}><Icon name="plus" size={16}/> Connect a project</button>
       <div className="sidebar-bottom"><div className="sidebar-label">YOUR AGENTS</div>{snapshot?.providers.map(provider => {
-        const working = connected && activeProviders.has(provider.id);
-        return <div className="provider-status" key={provider.id}><span className={`status-dot ${working ? 'blue' : provider.ready ? 'green' : 'slate'}`}/>
-          <span>{providerNames[provider.id]}</span><small className={working ? 'provider-working' : ''}>{working ? 'Working' : provider.ready ? 'Idle' : 'Unavailable'}</small>
+        const healthy = workerHealth.get(provider.id);
+        const working = connected && healthy === true;
+        const tone = working ? 'blue' : healthy !== undefined ? 'amber' : provider.ready ? 'green' : 'slate';
+        const status = working ? 'Working' : healthy === false ? 'Heartbeat missing' : healthy ? 'Reconnecting' : provider.ready ? 'Idle' : 'Unavailable';
+        return <div className="provider-status" key={provider.id}><span className={`status-dot ${tone}${working ? ' working-dot' : ''}`}/>
+          <span>{providerNames[provider.id]}</span><small className={working ? 'provider-working' : ''}>{status}</small>
         </div>;
       })}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>

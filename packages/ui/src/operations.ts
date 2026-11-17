@@ -1,4 +1,4 @@
-import type { ActivityEntry, ProjectView, Task, TaskActivity } from '../../contracts/src/index';
+import type { ActivityEntry, ProjectRecipe, ProjectView, Task, TaskActivity } from '../../contracts/src/index';
 import { hasRunningTickets, needsAttention } from './model';
 
 export const phases = ['Plan', 'Build', 'Test', 'Verify', 'Apply'] as const;
@@ -25,37 +25,51 @@ export function heartbeatMissing(activity: TaskActivity | undefined, now: number
   return !!activity?.heartbeatAt && now - Date.parse(activity.heartbeatAt) >= 35_000;
 }
 
-function livePhase(task: Task, entry?: ActivityEntry): Phase {
+function livePhase(task: Task, entry: ActivityEntry | undefined, checking: boolean): Phase {
   if (task.stage === 'applying') return 'Apply';
   if (entry?.kind === 'check') return 'Test';
-  if (task.stage === 'validation') return 'Verify';
+  if (task.stage === 'validation') return checking ? 'Test' : 'Verify';
   if (task.stage === 'planning') return 'Plan';
   return 'Build';
 }
 
-export function currentAction(task: Task, activity?: TaskActivity) {
-  const entry = activity?.entries.findLast(entry => entry.status === 'running');
-  const phase = livePhase(task, entry);
+export function currentAction(task: Task, activity?: TaskActivity, recipe?: ProjectRecipe) {
+  const entries = activity?.entries ?? [];
+  const entry = entries.findLast(entry => entry.status === 'running');
+  const check = entries.findLastIndex(entry => entry.kind === 'check');
+  const review = entries.findLastIndex(entry => entry.role === 'reviewer');
+  const checking = !!(recipe?.check.length || recipe?.browserCheck?.length || check !== -1) &&
+    entry?.kind !== 'capture' && review <= check;
+  const phase = livePhase(task, entry, checking);
   const fallback: Record<Phase, string> = {
-    Plan: 'Planning the task', Build: 'Preparing the task workspace', Test: 'Running project checks',
+    Plan: 'Planning the task', Build: 'Preparing the task workspace', Test: 'Preparing project checks',
     Verify: 'Verifying the result', Apply: 'Applying accepted changes',
   };
   const startedAt = task.timing?.transitions.findLast(transition => transition.state === 'working')?.at;
   const completed = new Set<Phase>();
   if (task.plan) completed.add('Plan');
   if (task.runs.some(run => run.role === 'worker' && run.status === 'complete')) completed.add('Build');
-  if (activity?.entries.some(item => item.kind === 'check' && item.status === 'complete') &&
-      !activity.entries.some(item => item.kind === 'check' && ['failed', 'running'].includes(item.status))) completed.add('Test');
+  if (phase === 'Verify' && entries[check]?.status === 'complete') completed.add('Test');
   if (task.stage === 'applying' && task.result) {
-    if (task.result.checks.some(check => check.status === 'passed') && task.result.checks.every(check => check.status === 'passed')) completed.add('Test');
+    if (task.result.checks.some(check => check.command !== 'Independent agent review' && check.status === 'passed')) completed.add('Test');
     completed.add('Verify');
   }
   return {
     phase, completed,
     label: entry ? activityLabel(entry) : fallback[phase],
     detail: entry?.detail,
+    toolRunning: !!entry?.kind,
+    icon: actionIcon(phase, entry),
     startedAt: activity?.entries.find(item => item.label === 'Starting task')?.startedAt ?? startedAt ?? entry?.startedAt,
   };
+}
+
+function actionIcon(phase: Phase, entry?: ActivityEntry): FeedEvent['icon'] | 'terminal' | 'folder' {
+  if (entry?.kind === 'check') return 'flask';
+  if (entry?.kind === 'capture') return 'folder';
+  if (entry?.label === 'Running Git operation') return 'branch';
+  if (entry?.label === 'Running command' || entry?.kind === 'tool' && entry.source === 'runtime') return 'terminal';
+  return phase === 'Build' ? 'code' : phase === 'Apply' ? 'branch' : 'activity';
 }
 
 function activityLabel(entry: ActivityEntry): string {
@@ -102,7 +116,7 @@ export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
         id: entry.id, project, task, at: entry.updatedAt, label: activityLabel(entry),
         detail: /^(Editing|Writing) file/.test(entry.label) ? entry.detail : undefined,
         tone: entry.status === 'failed' ? 'amber' : entry.status === 'running' ? 'blue' : entry.status === 'interrupted' ? 'slate' : 'green',
-        icon: entry.status === 'failed' ? 'alert' : entry.kind ? 'flask' : entry.detail ? 'code' : entry.status === 'complete' ? 'check' : 'activity',
+        icon: entry.status === 'failed' ? 'alert' : entry.kind === 'check' ? 'flask' : entry.detail ? 'code' : entry.status === 'complete' ? 'check' : 'activity',
       });
     }
     if (task.result && task.evidence === 'ready') {
@@ -129,4 +143,14 @@ export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
     }
   }
   return events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+export function relativeTime(at: string, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
+  if (seconds < 5) return 'Just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
+  return `${Math.floor(minutes / 1440)}d ago`;
 }

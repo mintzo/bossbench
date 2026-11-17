@@ -199,7 +199,7 @@ export class BossbenchRuntime {
     const ctx = this.context(projectId!), task = this.task(ctx,taskId!);
     const activity = this.activity.get(key);
     const text = [command.command,...command.args].join(' ');
-    const entry = activity?.start(label,text,undefined,kind);
+    const entry = activity?.start(label,text,undefined,kind ?? 'tool');
     const timing: NonNullable<Task['timing']>['commands'][number] = {id:id('command'),command:text,category:label==='Preparing workspace'?'setup':label==='Starting browser-check preview'?'preview':'check',startedAt:now(),status:'running'};
     // Save with the next existing workflow checkpoint. Telemetry must not add
     // two whole-project Git writes to every npm probe, setup or test command.
