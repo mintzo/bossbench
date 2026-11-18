@@ -63,8 +63,8 @@ try {
   await page.getByRole('button', { name: 'Approve result', exact: true }).click();
   await expect.poll(async () => (await state(taskId)).decision).toBe('approved');
   await page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await state(taskId)).stage, { timeout: 60000 }).toBe('complete');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
 
   const backlogId = await create('A written report about the sample project.', false);
   await card(backlogId).locator('.card-title').click();
@@ -99,11 +99,11 @@ try {
   await expect(page.getByRole('heading', { name: 'Feature usage', exact: true })).toBeVisible();
   await capture('05-combined-evidence');
   await page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await state(parentId)).stage, { timeout: 120000 }).toBe('complete');
   await expect(card(parentId).getByText('Applied and verified', { exact: true })).toBeVisible({ timeout: 60000 });
   const completedParent = await state(parentId);
   for (const childId of completedParent.childTaskIds!) { const child = await state(childId); assert.equal(child.stage, 'complete'); assert.equal(child.operation?.appliedCommit, completedParent.operation?.appliedCommit); }
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByText('Unavailable from provider', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Project usage', exact: true })).toBeVisible();

@@ -193,10 +193,8 @@ export function TaskDetail(props: Props) {
         <button ref={feedbackTrigger} className="text-button" disabled={busy} onClick={() => openFeedback()}>Request changes</button>
         <button className="secondary-button" disabled={busy || task.decision === 'approved'} title="Record approval and leave integration for later" onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve result'}</button>
         <button className="primary-button" disabled={busy} title={`Approve this revision and start a worker to apply it to ${project.primaryBranch}`} onClick={() => {
-          setShowConfiguration(false);
-          setSelectedId(null);
-          setSelectedTab(undefined);
           onComplete();
+          onClose();
         }}><Icon name="check" size={16}/> Approve &amp; apply</button>
       </div>
     </>;
