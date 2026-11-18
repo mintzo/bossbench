@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { AgentRunRequest, AppCommand } from '../../contracts/src/index.js';
+import type { AgentRunRequest, AppCommand, ProjectRecord } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { ProcessResources } from '../../processes/src/index.js';
 import { claudeGitOperation } from '../../providers/src/claude-git.js';
@@ -22,6 +22,16 @@ const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AA
 it.each(['automatic', 'after manual repair'])('repairs a task preview and capture %s while reusing verified application checks', async mode => {
   const directory = await mkdtemp('/private/tmp/bossbench-evidence-repair-');
   const checkLog = join(directory, 'checks');
+  // Exercise real worktrees, previews, and captures without saving every
+  // activity event to Git. The retained-record workflow is tested below.
+  const records = new WeakMap<RecordsStore, ProjectRecord>();
+  const load = vi.spyOn(RecordsStore.prototype, 'load').mockImplementation(async function (this: RecordsStore) {
+    return structuredClone(records.get(this) ?? null);
+  });
+  const save = vi.spyOn(RecordsStore.prototype, 'save').mockImplementation(async function (this: RecordsStore, record) {
+    records.set(this, structuredClone(record));
+    return '0'.repeat(40);
+  });
   const startPreview = mode === 'after manual repair'
     ? vi.spyOn(ProcessResources.prototype, 'startPreview').mockRejectedValueOnce(new Error('Preview listener ownership could not be verified.'))
     : undefined;
@@ -107,8 +117,10 @@ it.each(['automatic', 'after manual repair'])('repairs a task preview and captur
     expect(url).toMatch(/\/review\?fixture=1#signup$/);
     expect(await (await fetch(url)).text()).toBe('Fixture ready');
   } finally {
-    startPreview?.mockRestore();
     await runtime.shutdown();
+    startPreview?.mockRestore();
+    load.mockRestore();
+    save.mockRestore();
     await rm(directory, { recursive: true, force: true });
   }
 }, 180_000);
