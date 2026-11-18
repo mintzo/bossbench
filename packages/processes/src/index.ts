@@ -19,6 +19,9 @@ export interface RunOptions { command: CommandSpec; cwd: string; lease: Resource
 export class CommandTimeoutError extends Error {
   constructor(message:string,readonly timeoutMs:number) { super(message); this.name='CommandTimeoutError'; }
 }
+export class PreviewStartupError extends Error {
+  constructor(message: string) { super(message); this.name = 'PreviewStartupError'; }
+}
 export interface PreviewOptions extends RunOptions { key: string; readinessPath?: string; preferredPort?: number; onExit?: (reason: string, status?: 'stopped' | 'unknown') => void }
 interface ProcessRecord { schemaVersion: 1; id: string; leaseId: string; managerId: string; launchToken: string; kind: 'command' | 'preview' | 'provider'; key?: string; projectId?: string; taskId?: string; attemptId?: string; cwd: string; command: string; startedAt: string; parentPid: number; pid?: number; port?: number; state: 'starting' | 'running' | 'stopping' | 'exited' | 'failed' | 'unknown'; exitCode?: number | null; signal?: string | null; finishedAt?: string; message?: string }
 interface Owned { record: ProcessRecord; child: ChildProcessWithoutNullStreams; closed: Promise<void>; write: Promise<void>; stopPromise?: Promise<void> }
@@ -231,6 +234,7 @@ export class ProcessResources {
   }
   private async launchPreview(options: PreviewOptions): Promise<ManagedPreview> {
     let lastError = 'Preview did not become ready.';
+    const readinessPath = options.readinessPath ?? '/';
     for (let attempt = 0; attempt < 3; attempt++) {
       if (options.signal?.aborted) throw interrupted();
       let reservation: Awaited<ReturnType<ProcessResources['reserve']>>;
@@ -242,18 +246,25 @@ export class ProcessResources {
       const command = { ...options.command, args: options.command.args.map(argument => argument.replaceAll('{port}', String(port))) };
       try { owned = await this.start(options.lease, command, options.cwd, 'preview', { key: options.key, port, env: { PORT: String(port), HOST: '127.0.0.1', BOSSBENCH_PREVIEW_ATTEMPT: String(attempt + 1) } }); }
       catch (error) { this.reservedPorts.delete(port); throw error; }
-      let errors = ''; let ready = false;
+      let errors = ''; let ready = false; let status: number | undefined;
+      let unverifiedListener = false;
       owned.child.stdout.on('data', () => {}); owned.child.stderr.on('data', data => { errors = (errors + String(data)).slice(-4000); }); owned.child.stdin.end();
       const abort = () => { void this.stop(owned).catch(() => {}); };
       options.signal?.addEventListener('abort', abort, { once: true });
       const url = `http://127.0.0.1:${port}`;
+      const readinessUrl = new URL(readinessPath, url);
       const deadline = Date.now() + (options.timeoutMs ?? 10_000);
       try {
         while (Date.now() < deadline && this.owned.has(owned.record.id) && !options.signal?.aborted) {
           if (/EADDRINUSE|address already in use/i.test(errors)) break;
           try {
-            const response = await fetch(new URL(options.readinessPath ?? '/', url), { signal: AbortSignal.timeout(400), redirect: 'error' });
-            if (response.ok && owned.child.pid && owned.child.exitCode === null && owned.child.signalCode === null && await this.ownsListener(port, owned.child.pid) && this.owned.has(owned.record.id)) { ready = true; break; }
+            const response = await fetch(readinessUrl, { signal: AbortSignal.timeout(400), redirect: 'error' });
+            status = response.status;
+            void response.body?.cancel().catch(() => undefined);
+            if (response.ok) {
+              if (owned.child.pid && owned.child.exitCode === null && owned.child.signalCode === null && await this.ownsListener(port, owned.child.pid) && this.owned.has(owned.record.id)) { ready = true; break; }
+              unverifiedListener = true;
+            }
           } catch { /* Waiting for this owned process to listen. */ }
           await pause(80);
         }
@@ -267,14 +278,22 @@ export class ProcessResources {
           }).catch(error => { options.onExit?.(`Preview process ownership needs recovery: ${String(error)}`, 'unknown'); });
           return { key: options.key, url, port, pid: owned.child.pid!, leaseId: options.lease.id, stop: () => this.stop(owned) };
         }
-        lastError = owned.record.message ?? errors.trim() ?? lastError;
+        const exit = owned.child.exitCode ?? owned.child.signalCode;
+        lastError = [
+          status === undefined ? undefined : `${readinessPath} returned HTTP ${status}.`,
+          exit === null ? undefined : `Preview process exited (${exit}).`,
+          owned.record.message,
+          errors.trim(),
+        ].filter(Boolean).join('\n') || `No HTTP response from ${readinessPath} within the preview startup window.`;
       } finally {
         options.signal?.removeEventListener('abort', abort);
         if (!ready) { await this.stop(owned); this.reservedPorts.delete(port); }
       }
-      if (!/EADDRINUSE|address already in use/i.test(lastError)) break;
+      if (/EADDRINUSE|address already in use/i.test(lastError)) continue;
+      if (unverifiedListener) throw new Error(`Preview listener ownership could not be verified. ${lastError}`);
+      break;
     }
-    throw new Error(`Preview could not start or its listener ownership could not be verified. ${lastError}`);
+    throw new PreviewStartupError(`Preview could not start at ${readinessPath}. ${lastError}`);
   }
   async stopPreview(key: string): Promise<void> {
     const current = this.previews.get(key); current?.abort.abort();

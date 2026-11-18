@@ -27,7 +27,7 @@ export interface WorkspaceRecord {
   setupRepairs?: string[];
   integrationRepairId?: string;
   result?: PreparedResult;
-  verification?: { key: string; checks: CheckResult[]; review?: CheckResult };
+  verification?: { key: string; checks: CheckResult[]; reviewKey?: string; review?: CheckResult };
 }
 export interface ManagedWorkspace { path: string; record: WorkspaceRecord; reused: boolean; save(): Promise<void> }
 export const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

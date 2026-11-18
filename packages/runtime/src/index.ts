@@ -12,10 +12,10 @@ import { RecordsStore } from '../../records/src/index.js';
 import { createAdapters } from '../../providers/src/index.js';
 import { createSampleRepository } from './sample.js';
 import { FairScheduler, validateDependencyChange, type ScheduledJob, type SchedulerLimits } from './scheduler.js';
-import { CommandTimeoutError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
+import { CommandTimeoutError, PreviewStartupError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
 import { TaskWorkspaces, fingerprint, readJson, writeJson, type ManagedWorkspace } from './workspaces.js';
 import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
-import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, recoveryFor, repairPrompt } from './recovery.js';
+import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, EvidenceFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, isEvidenceFailure, recoveryFor, repairPrompt } from './recovery.js';
 import { recordTiming } from './timing.js';
 import { PLANNING_POLICY, verificationPolicy, streamlinePlan } from './planning.js';
 import { PRESENTATION_POLICY, RESULT_SCHEMA, resultOutput, type ResultOutput } from './presentation.js';
@@ -421,7 +421,8 @@ export class BossbenchRuntime {
             const failure=failureDetails(intervention.prompt.startsWith('Repair reassessment:')?task.repair?.failure ?? recovery.details:recovery.details);
             const guidance=intervention.recovery?.guidance;
             const instructions=[guidance?.repairInstructions ?? task.automaticRepair?.reassessment?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
-            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
+            const review = isEvidenceFailure(failure) ? task.repair?.review : undefined;
+            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(review ? {review} : {}),...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
             if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
@@ -830,12 +831,14 @@ export class BossbenchRuntime {
     this.checkActive(task,signal);
     // Only known setup/verification failures may re-enter implementation.
     // Provider, access, ownership, and publication errors require recovery.
-    if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic)) return false;
+    const evidence = error instanceof EvidenceFailure ? error : undefined;
+    if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic && !evidence)) return false;
     if (!recoveryFor(task,error.message,error).actions.includes('repair')) return false;
     if (error instanceof ReviewFailure && error.guidance?.resolution==='user') return false;
     const phase = integration ? 'integration' : 'execution';
     const setup=error instanceof PreparationFailure;
-    const lastFailure = fingerprint({phase,setup,tree:error.sourceTree,writtenResult:error instanceof ReviewFailure?error.writtenResult:undefined,failures:setup?error.command:error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message});
+    const failures = setup ? error.command : error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message;
+    const lastFailure = fingerprint({phase,setup,tree:error.sourceTree,evidence:evidence && {step:evidence.step,command:evidence.command},writtenResult:error instanceof ReviewFailure?error.writtenResult:undefined,failures});
     let retry = false;
     await this.mutate(ctx,async()=>{
       this.checkActive(task,signal);
@@ -863,10 +866,11 @@ export class BossbenchRuntime {
         const instructions=error instanceof ReviewFailure ? error.guidance?.repairInstructions : undefined;
         task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true,
           instructions:[state.reassessment?.instructions,instructions].filter(Boolean).join('\n\n') || undefined,
+          ...(evidence && !integration ? {review:{applicationCommit:evidence.applicationCommit}} : {}),
           ...(setup?{setup:{refreshNpmLockfile:error.refreshNpmLockfile}}:{})};
         task.execution='running';task.attention='none';delete task.intervention;
         if (!integration) { task.stage='execution';task.evidence='preparing'; }
-        this.history(task,assess?'Two verification repairs failed. Boss will reassess the approach before further work.':`${setup?'Fixing project setup':'Verification failed. Worker is fixing failing checks'} (attempt ${budget.attempts} of ${limit}).`);
+        this.history(task,assess?'Two verification repairs failed. Boss will reassess the approach before further work.':`${setup?'Fixing project setup':evidence?'Worker is fixing the review preview or capture':'Verification failed. Worker is fixing failing checks'} (attempt ${budget.attempts} of ${limit}).`);
         retry = true;
       }
       budget.lastFailure=lastFailure;
@@ -911,7 +915,7 @@ export class BossbenchRuntime {
     const activity = this.activity.get(this.key(ctx.record.id, taskId));
     const labels = { boss: 'Boss is planning', worker: 'Worker is implementing', reviewer: 'Reviewer is checking the result', integrator: 'Agent is applying accepted changes' };
     const task=this.task(ctx,taskId),repair=task.repair,state=task.automaticRepair;
-    const label = request.context?.mode==='repair-reassessment'?'Boss is reassessing the repair approach':repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':'Worker is fixing failing checks'} (attempt ${repair.setup?state?.setup?.attempts ?? state?.attempts:state?.attempts} of ${!repair.setup && state?.reassessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
+    const label = request.context?.mode==='repair-reassessment'?'Boss is reassessing the repair approach':repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':repair.review?'Worker is fixing review evidence':'Worker is fixing failing checks'} (attempt ${repair.setup?state?.setup?.attempts ?? state?.attempts:state?.attempts} of ${!repair.setup && state?.reassessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
     const entry = activity?.start(label, undefined, request.role);
     try {
       const response = await this.runAgent(ctx, taskId, { ...request, onEvent: event => {
@@ -1088,12 +1092,15 @@ export class BossbenchRuntime {
     if (managed.record.execution?.key !== executionKey) {
       const plan = repair && resumed ? managed.record.execution?.plan : undefined;
       managed.record.execution = { key: executionKey, ...(plan ? {plan} : {}) };
-      delete managed.record.result; delete managed.record.verification;
+      delete managed.record.result;
+      if (!repair?.review) delete managed.record.verification;
       await managed.save();
     }
     if(repair && !repair.setup && managed.record.execution!.repairId!==repair.id) {
       managed.record.execution!.repairId=repair.id;
-      delete managed.record.result;delete managed.record.verification;await managed.save();
+      delete managed.record.result;
+      if (!repair.review) delete managed.record.verification;
+      await managed.save();
     }
     await this.mutate(ctx,async()=>{this.history(task,managed.reused?'Reusing the task worktree and checking its environment.':'Preparing a new task worktree and its environment.');await this.persist(ctx,'Prepare task environment');});
     if (resumed && primaryBase !== initial.head) await this.mutate(ctx,async()=>{this.history(task,'Continuing from the saved task base. Changes on the latest primary branch will be reconciled when applying the result.');await this.persist(ctx,'Retain task base during recovery');});
@@ -1198,11 +1205,12 @@ export class BossbenchRuntime {
     }
     const taskId=task.id; const lease=this.lease(ctx,taskId); const plan=task.plan;
     const {source, reviewSource} = await resultCommits(workspace,base,output.applicationCommit,!!output.presentation);
+    if (task.repair?.review && source !== task.repair.review.applicationCommit) throw new Error('Repairing review evidence changed the verified application commit. Restore the saved application commit and keep the fix in the review snapshot.');
     if (!managed.record.result || managed.record.result.sourceCommit !== source || (managed.record.result.reviewSourceCommit ?? managed.record.result.sourceCommit) !== reviewSource) {
       if (await this.git.changed(workspace)) throw new Error('The worker left uncommitted changes. Retry so a worker can finish and commit its existing work.');
       await this.git.retainCommit(ctx.path, source, `refs/bossbench/results/${task.id}/${source}`);
       managed.record.result = {sourceCommit:source,reviewSourceCommit:reviewSource,baseCommit:base,primaryBaseCommit:primaryBase,output,included,kind};
-      delete managed.record.verification; await managed.save();
+      await managed.save();
     }
     if (!await this.unchangedSource(workspace,reviewSource)) throw new Error('The saved implementation has uncommitted edits. Retry to finish those edits before verification.');
     await this.git.retainCommit(ctx.path, source, `refs/bossbench/results/${task.id}/${source}`);
@@ -1211,14 +1219,16 @@ export class BossbenchRuntime {
     if (!await this.unchangedSource(validationWorkspace,source)) throw new Error('The application verification workspace changed. Prepare a fresh revision.');
     await this.mutate(ctx, async () => { this.checkActive(task, signal); task.stage = 'validation'; task.evidence = 'preparing'; await this.persist(ctx, 'Prepare result checks'); });
     await this.preparation.prepare(validationWorkspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
-    const verification = await this.savedChecks(ctx,task,{...managed,path:validationWorkspace},{source,reviewSource,base,primaryBase,output,included,plan,kind},signal);
+    const verification = await this.savedChecks(ctx,task,{...managed,path:validationWorkspace},{source,base,primaryBase,included,plan,kind},signal);
     const checks = [...verification.checks];
     if (checks.some(check => check.status !== 'passed')) throw new CheckFailure(`Required checks failed. ${checks.filter(check => check.status !== 'passed').map(check => `${check.command}\n${check.output}`).join('\n')}`,checks,await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]));
-    if (verification.review?.status !== 'passed') {
+    const reviewKey = fingerprint({reviewSource,output});
+    if (verification.review?.status !== 'passed' || verification.reviewKey !== reviewKey) {
       const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: validationWorkspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, reviewSourceCommit: reviewSource, includedResults: included, presentation:output.presentation, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. ${REVIEW_GUIDANCE_PROMPT} Fail for material gaps. The application delta must contain only requested product changes and genuine regression tests; fail if task-only demo pages, synthetic-data wiring, capture scripts, preview servers, or review-output ignore rules are included. Review-only scaffolding lives separately at reviewSourceCommit=${reviewSource}. Inspect it read-only using git diff ${source}..${reviewSource} and git show ${reviewSource}:path. It must use the actual application components and must not change product behavior to fake a passing demonstration. Those extra files are deliberately absent from this application checkout and are never integrated. Inspect the proposed user handoff as well: visual tasks need real media, capture commands that produce it, or a runnable focused preview. Check that preview/capture commands and instructions correspond to the actual changed view and source. Missing feasible review deliverables should be repaired within scope. When access/tooling makes capture unavailable, require an honest explanation and useful manual steps; do not invent a passing visual check. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nUser review handoff: ${JSON.stringify(output.presentation ?? null)}\nChecks: ${JSON.stringify(checks)}` });
       const reviewResult = parseReview(structuredOutput(review));
       if (await this.git.changed(validationWorkspace) || await this.git.head(validationWorkspace) !== source) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
       verification.review = { command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary };
+      verification.reviewKey = reviewKey;
       await managed.save();
       if (!reviewResult.passed) throw new ReviewFailure(`Review needs changes: ${reviewResult.summary}`,await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]),output.writtenResult,reviewResult.guidance ?? undefined);
     }
@@ -1228,18 +1238,26 @@ export class BossbenchRuntime {
     this.assertIncludedCurrent(ctx,{includedResults:included} as ResultManifest);
     if (validationWorkspace !== workspace) await this.preparation.prepare(workspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
     const resultId=id('result');
-    const captureCommands = [...(ctx.record.recipe.capture ?? []), ...(output.presentation?.capture ?? [])];
-    const previewCommand = output.presentation?.preview?.command ?? ctx.record.recipe.preview;
+    const recipeCaptures = ctx.record.recipe.capture ?? [];
+    const taskCaptures = output.presentation?.capture ?? [];
+    const taskPreview = output.presentation?.preview;
+    const previewCommand = taskPreview?.command ?? (taskCaptures.length ? ctx.record.recipe.preview : undefined);
+    const previewPath = taskPreview?.path ?? '/';
     const captureKey = `${this.key(ctx.record.id,taskId)}/capture/${lease.id}`;
     try {
-      // Existing recipe captures may be offline exports; an optional preview
-      // must not become a new prerequisite for those retained workflows.
-      const preview = output.presentation?.capture.length && previewCommand ? await this.processes.startPreview({key:captureKey,command:previewCommand,cwd:workspace,lease,signal}) : undefined;
-      const env = preview ? {BOSSBENCH_PREVIEW_URL:new URL(output.presentation?.preview?.path ?? '/',preview.url).href} : undefined;
-      for (const command of captureCommands) {
+      const preview = previewCommand ? await this.processes.startPreview({key:captureKey,command:previewCommand,cwd:workspace,lease,signal,readinessPath:previewPath}).catch(async error => {
+        if (!(error instanceof PreviewStartupError) || signal.aborted) throw error;
+        const failure = {command:[previewCommand.command,...previewCommand.args].join(' '),status:'failed' as const,output:error.message};
+        throw new EvidenceFailure('preview',failure,await repositoryCommand(workspace,['rev-parse',`${reviewSource}^{tree}`]),source,{command:previewCommand,path:previewPath});
+      }) : undefined;
+      // Recipe captures may be offline exports and retain their configured prerequisites.
+      const env = preview && taskCaptures.length ? {BOSSBENCH_PREVIEW_URL:new URL(previewPath,preview.url).href} : undefined;
+      for (const [index, command] of [...recipeCaptures, ...taskCaptures].entries()) {
         const capture=await this.runCommand(command,workspace,signal,lease,this.commandTimeout(ctx,task),env,'capture');
         this.checkActive(task,signal);
-        if(capture.status !== 'passed') throw new CheckFailure(`Evidence capture failed: ${capture.command}\n${capture.output}`,[capture],await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]));
+        if (capture.status === 'passed') continue;
+        if (index >= recipeCaptures.length) throw new EvidenceFailure('capture',capture,await repositoryCommand(workspace,['rev-parse',`${reviewSource}^{tree}`]),source,command);
+        throw new CheckFailure(`Evidence capture failed: ${capture.command}\n${capture.output}`,[capture],await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]));
       }
     } finally { await this.processes.stopPreview(captureKey); }
     await repositoryCommand(workspace,['diff','--quiet']); await repositoryCommand(workspace,['diff','--cached','--quiet']);
@@ -1378,14 +1396,15 @@ export class BossbenchRuntime {
       await repositoryCommand(workspace,['diff','--quiet']);
       await repositoryCommand(workspace,['diff','--cached','--quiet']);
       if (await this.git.head(workspace) !== (manifest.reviewSourceCommit ?? manifest.sourceCommit)) throw new Error('Preview preparation changed the recorded source revision.');
-      const preview = await this.processes.startPreview({ key, command: recipe, cwd: workspace, lease, signal, onExit: (reason, status) => {
+      const readinessPath = manifest.presentation?.preview?.path ?? '/';
+      const preview = await this.processes.startPreview({ key, command: recipe, cwd: workspace, lease, signal, readinessPath, onExit: (reason, status) => {
         if (this.previews.get(key)?.leaseId !== lease.id) return;
         this.previews.delete(key);
         if (task.result?.id === resultId && task.result?.preview) task.result.preview = { status: status === 'unknown' ? 'failed' : 'stopped', message: reason };
         this.emit();
         void this.processes.release(lease.id).catch(error => console.error(`Preview cleanup requires recovery: ${String(error)}`));
       } });
-      const url = new URL(manifest.presentation?.preview?.path ?? '/',preview.url).href;
+      const url = new URL(readinessPath,preview.url).href;
       this.previews.set(key, { ...preview, url, taskId: task.id, projectId: ctx.record.id });
       if (task.result && task.result.id === resultId) task.result.preview = { status: 'ready', url };
       this.emit(); return url;

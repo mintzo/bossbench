@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { AgentRunRequest, AppCommand } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
+import { ProcessResources } from '../../processes/src/index.js';
 import { claudeGitOperation } from '../../providers/src/claude-git.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
 import { RecordsStore } from '../../records/src/index.js';
@@ -17,6 +18,100 @@ const commit = async (cwd:string, message:string) => {
   return git(cwd,['rev-parse','HEAD']);
 };
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=';
+
+it.each(['automatic', 'after manual repair'])('repairs a task preview and capture %s while reusing verified application checks', async mode => {
+  const directory = await mkdtemp('/private/tmp/bossbench-evidence-repair-');
+  const checkLog = join(directory, 'checks');
+  const startPreview = mode === 'after manual repair'
+    ? vi.spyOn(ProcessResources.prototype, 'startPreview').mockRejectedValueOnce(new Error('Preview listener ownership could not be verified.'))
+    : undefined;
+  class Presenter extends FakeAdapter {
+    public workerRequests: AgentRunRequest[] = [];
+    public application = '';
+    public preview = '';
+
+    override async run(request: AgentRunRequest) {
+      if (request.role !== 'worker') return super.run(request);
+      this.workerRequests.push(request);
+      const attempt = this.workerRequests.length;
+      if (attempt === 1) {
+        await super.run(request);
+        this.application = await git(request.cwd, ['rev-parse', 'HEAD']);
+        await writeFile(join(request.cwd, 'preview.cjs'), "throw Error('Broken fixture startup');");
+        await writeFile(join(request.cwd, 'capture.cjs'), "throw Error('Broken fixture capture');");
+        await appendFile(join(request.cwd, '.gitignore'), '\nreview.png\n');
+      } else if (attempt === 2) {
+        expect(request.context?.repair).toMatchObject({ failure: expect.stringMatching(/Preview|preview/) });
+        await writeFile(join(request.cwd, 'preview.cjs'), `require('node:http').createServer((req, res) => {
+          if (req.url !== '/review?fixture=1') return res.writeHead(404).end();
+          res.end('Fixture ready');
+        }).listen(Number(process.env.PORT), '127.0.0.1');`);
+      } else {
+        expect(request.context?.repair).toMatchObject({
+          automatic: true,
+          failure: expect.stringContaining('Review capture failed'),
+          review: { applicationCommit: this.application },
+        });
+        await writeFile(join(request.cwd, 'capture.cjs'), `fetch(process.env.BOSSBENCH_PREVIEW_URL).then(async response => {
+          require('node:assert/strict').equal(await response.text(), 'Fixture ready');
+          require('node:fs').writeFileSync('review.png', Buffer.from('${pixel}', 'base64'));
+        }).catch(error => { console.error(error); process.exitCode = 1; });`);
+      }
+      this.preview = await commit(request.cwd, 'Prepare fixture evidence');
+      const structured = {
+        applicationCommit: this.application,
+        summary: 'Review the signup',
+        writtenResult: 'Signup with a fixture preview',
+        presentation: {
+          kind: 'visual',
+          instructions: ['Open the fixture.'],
+          artifacts: [{ path: 'review.png', label: 'Signup', caption: 'Fixture state' }],
+          preview: { command: { command: 'node', args: ['preview.cjs'] }, path: '/review?fixture=1#signup' },
+          capture: [{ command: 'node', args: ['capture.cjs'] }],
+        },
+      };
+      return { text: JSON.stringify(structured), structured };
+    }
+  }
+  const adapter = new Presenter();
+  const runtime = new BossbenchRuntime({ dataDirectory: directory, adapters: [adapter] });
+  const send = (command: Input<AppCommand>) => runtime.command({ ...command, commandId: randomUUID() } as AppCommand);
+  try {
+    await runtime.initialize();
+    const project = (await send({ type: 'createSample', provider: 'fake' })).projects[0]!;
+    await send({ type: 'updateRecipe', projectId: project.id, recipe: {
+      check: [{ command: 'node', args: ['-e', `require('node:fs').appendFileSync(${JSON.stringify(checkLog)}, 'check\\n')`] }],
+    } });
+    const created = (await send({ type: 'createTask', projectId: project.id, description: 'Add a newsletter signup', start: true })).projects[0]!.tasks[0]!;
+    const current = async () => (await runtime.snapshot()).projects[0]!.tasks[0]!;
+    await runtime.waitForIdle();
+    if (mode === 'after manual repair') {
+      const blocked = await current();
+      expect(blocked.execution).toBe('blocked');
+      expect(adapter.workerRequests).toHaveLength(1);
+      await send({ type: 'resolveRecovery', projectId: project.id, taskId: created.id, interventionId: blocked.intervention!.id, action: 'repair' });
+      await runtime.waitForIdle();
+    } else {
+      expect(adapter.workerRequests[1]?.context?.repair).toMatchObject({
+        automatic: true,
+        review: { applicationCommit: adapter.application },
+      });
+    }
+    const ready = await current();
+    expect(ready.stage, ready.intervention?.prompt).toBe('results');
+    expect(adapter.workerRequests).toHaveLength(3);
+    expect(ready.result).toMatchObject({ sourceCommit: adapter.application, reviewSourceCommit: adapter.preview });
+    expect(await readFile(checkLog, 'utf8')).toBe('check\n'.repeat(mode === 'automatic' ? 1 : 2));
+    expect((await runtime.readArtifact(project.id, created.id, ready.result!.id, ready.result!.artifacts[0]!.path)).base64).toBe(pixel);
+    const url = await runtime.getPreviewUrl(project.id, created.id, ready.result!.id);
+    expect(url).toMatch(/\/review\?fixture=1#signup$/);
+    expect(await (await fetch(url)).text()).toBe('Fixture ready');
+  } finally {
+    startPreview?.mockRestore();
+    await runtime.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 180_000);
 
 it('keeps review-only additions and edits out of completion, retains previews through retry, archive and import, and rejects results without a verified application boundary', async () => {
   const directory=await mkdtemp('/private/tmp/bossbench-review-isolation-');

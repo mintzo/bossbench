@@ -42,6 +42,7 @@ export function validate(record: ProjectRecord): void {
     if(task.commandTimeoutMs!==undefined && (!Number.isSafeInteger(task.commandTimeoutMs) || task.commandTimeoutMs<=0 || task.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Task command time limits must be positive and no longer than two hours.');
     if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string') || (task.repair.automatic!==undefined && typeof task.repair.automatic!=='boolean'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
     if(task.repair?.setup!==undefined && (!task.repair.setup || typeof task.repair.setup.refreshNpmLockfile!=='boolean'))throw new RepositoryError('INVALID_RECORD','Setup repair must retain its lockfile refresh choice.');
+    if (task.repair?.review !== undefined) oid(task.repair.review?.applicationCommit);
     if(task.automaticRepair) validateAutomaticRepair(task.automaticRepair);
     const history = task.resultHistory ?? [];
     if (new Set(history.map(result => result.id)).size !== history.length) throw new RepositoryError('INVALID_RECORD', 'Historical result IDs must be unique.');

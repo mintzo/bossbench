@@ -89,7 +89,7 @@ export interface Task {
   timing?: TaskTiming;
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
-  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean } };
+  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean }; review?: { applicationCommit: string } };
   automaticRepair?: {
     /** Verification budget; records without kind used the legacy shared budget. */
     phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled';
