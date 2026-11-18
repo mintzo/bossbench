@@ -45,7 +45,6 @@ export function currentAction(task: Task, activity?: TaskActivity, recipe?: Proj
     Plan: 'Planning the task', Build: 'Preparing the task workspace', Test: 'Preparing project checks',
     Verify: 'Verifying the result', Apply: 'Applying accepted changes',
   };
-  const startedAt = task.timing?.transitions.findLast(transition => transition.state === 'working')?.at;
   const completed = new Set<Phase>();
   if (task.plan) completed.add('Plan');
   if (task.runs.some(run => run.role === 'worker' && run.status === 'complete')) completed.add('Build');
@@ -60,7 +59,6 @@ export function currentAction(task: Task, activity?: TaskActivity, recipe?: Proj
     detail: entry?.detail,
     toolRunning: !!entry?.kind,
     icon: actionIcon(phase, entry),
-    startedAt: activity?.entries.find(item => item.label === 'Starting task')?.startedAt ?? startedAt ?? entry?.startedAt,
   };
 }
 

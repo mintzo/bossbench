@@ -20,9 +20,9 @@ function detail(selected: Task, initialResultId?: string, selectedProject = proj
 function buttonLabels(html: string): string[] {
   return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim());
 }
-function card(selected: Task, children?: Task[]): string {
+function card(selected: Task, children: Task[] = [], taskActivity?: ProjectView['taskActivity']): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {
-    task: selected, project: { ...project, tasks: [selected, ...(children ?? [])] }, children: children ?? [], now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+    task: selected, project: { ...project, tasks: [selected, ...children], taskActivity }, children, now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
     onMoveToBacklog: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
   }));
 }
@@ -31,6 +31,60 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
   if (!React.isValidElement<{ children?: React.ReactNode; onClick?: () => void }>(node)) return [];
   return [...(node.type === 'button' ? [node] : []), ...buttons(node.props.children)];
 }
+
+describe('in-progress card time', () => {
+  const ago = (seconds: number) => new Date(Date.parse(at) - seconds * 1000).toISOString();
+  const elapsed = (html: string) => html.match(/class="card-time">(.*?)<\/span>/)?.[1].replace(/<[^>]+>/g, '').trim();
+
+  it('keeps counting from queue entry through planning and verification after the start event is gone', () => {
+    const active = { ...task('active'), result: undefined, evidence: 'preparing' as const };
+    const queued = { at: ago(120), state: 'waiting', stage: 'planning' } as const;
+    const planning = { at: ago(90), state: 'working', stage: 'planning' } as const;
+    const execution = { at: ago(65), state: 'working', stage: 'execution' } as const;
+    const validation = { at: ago(15), state: 'working', stage: 'validation' } as const;
+    const activity: ProjectView['taskActivity'] = { active: { entries: [
+      { id: 'review', label: 'Reviewer is checking the result', role: 'reviewer', source: 'agent', status: 'running', startedAt: ago(10), updatedAt: ago(1) },
+    ] } };
+
+    expect(elapsed(card({ ...active, stage: 'validation', execution: 'running', timing: { commands: [], transitions: [queued, planning, execution, validation] } }, [], activity))).toBe('2m 0s');
+    expect(elapsed(card({ ...active, stage: 'planning', execution: 'running', timing: { commands: [], transitions: [queued, planning] } }))).toBe('2m 0s');
+    expect(elapsed(card({ ...active, stage: 'planning', execution: 'queued', timing: { commands: [], transitions: [queued] } }))).toBe('2m 0s');
+  });
+
+  it('starts at the latest entry into In progress after a pause, review, or recovery', () => {
+    const active = { ...task('active'), stage: 'validation', execution: 'running', result: undefined } as const;
+    const boundaries = [
+      { at: ago(50), state: 'backlog', stage: 'backlog' },
+      { at: ago(50), state: 'review', stage: 'results' },
+      { at: ago(50), state: 'blocked', stage: 'validation' },
+    ] as const;
+    for (const boundary of boundaries) {
+      const timing: Task['timing'] = { commands: [], transitions: [
+        { at: ago(300), state: 'working', stage: 'execution' }, boundary,
+        { at: ago(25), state: 'waiting', stage: 'planning' },
+        { at: ago(10), state: 'working', stage: 'validation' },
+      ] };
+      expect(elapsed(card({ ...active, timing }))).toBe('25s');
+    }
+  });
+
+  it('uses the parent run when a delegated ticket supplies the live action', () => {
+    const waiting: Task = { ...parent, stage: 'ready', execution: 'waiting', result: undefined, timing: { commands: [], transitions: [
+      { at: ago(180), state: 'working', stage: 'planning' }, { at: ago(120), state: 'waiting', stage: 'ready' },
+    ] } };
+    const working: Task = { ...child, stage: 'execution', execution: 'running', result: undefined, timing: { commands: [], transitions: [
+      { at: ago(30), state: 'working', stage: 'execution' },
+    ] } };
+    expect(elapsed(card(waiting, [working]))).toBe('3m 0s');
+  });
+
+  it('uses the runtime start event for an older running task without timing history', () => {
+    const active = { ...task('active'), stage: 'execution', execution: 'running', result: undefined } as const;
+    expect(elapsed(card(active, [], { active: { entries: [
+      { id: 'start', label: 'Starting task', source: 'runtime', status: 'complete', startedAt: ago(75), updatedAt: ago(70) },
+    ] } }))).toBe('1m 15s');
+  });
+});
 
 describe('cancelled task actions', () => {
   it('offers restart and archive on both the card and the current task details', () => {

@@ -1,4 +1,4 @@
-import type { Stage, Task } from '../../contracts/src/index';
+import type { Stage, Task, TaskActivity } from '../../contracts/src/index';
 import { canMoveToBacklog } from '../../domain/src/task-state';
 import { reassessingRepair } from './recovery';
 export { canMoveToBacklog };
@@ -18,10 +18,23 @@ export const columns = [
 export type ColumnId = typeof columns[number]['id'];
 export function columnFor(task: Task, tasks: readonly Task[] = []): ColumnId {
   if (needsAttention(task) || tasks.some(child => task.childTaskIds?.includes(child.id) && needsAttention(child))) return 'attention';
-  if (task.stage === 'complete') return 'complete';
-  if (task.stage === 'backlog' || task.stage === 'cancelled') return 'backlog';
-  if (task.stage === 'results') return 'results';
+  return columnForStage(task.stage);
+}
+function columnForStage(stage: Stage): ColumnId {
+  if (stage === 'complete') return 'complete';
+  if (stage === 'backlog' || stage === 'cancelled') return 'backlog';
+  if (stage === 'results') return 'results';
   return 'progress';
+}
+export function inProgressSince(task: Task, children: readonly Task[], activity?: TaskActivity): string | undefined {
+  if (columnFor(task, children) !== 'progress') return;
+  const transitions = task.timing?.transitions ?? [];
+  const lastExit = transitions.findLastIndex(transition => transition.state === 'blocked' || columnForStage(transition.stage) !== 'progress');
+  const entry = transitions[lastExit + 1];
+  if (entry) return entry.at;
+  if (task.execution === 'running') {
+    return activity?.entries.find(entry => entry.source === 'runtime' && entry.label === 'Starting task')?.startedAt;
+  }
 }
 function hasStableResult(task: Task): boolean {
   return task.stage === 'results' && task.evidence === 'ready' && !!task.result &&

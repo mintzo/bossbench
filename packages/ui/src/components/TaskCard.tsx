@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { ProjectView, ProviderStatus, Task } from '../../../contracts/src/index';
-import { canComplete, canDragTask, canMoveToBacklog, canStartTask, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
+import { canComplete, canDragTask, canMoveToBacklog, canStartTask, inProgressSince, isTicketComplete, isWaiting, latestUpdate, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { recoveryIssue, taskRecovery } from '../recovery';
 import { Icon } from './primitives';
 import { currentAction, heartbeatMissing, isWorking, liveTask, relativeTime, taskConfiguration } from '../operations';
@@ -49,6 +49,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const live = working && connected && !stale;
   const waiting = isWaiting(task, children);
   const action = working ? currentAction(focus, activity, project.recipe) : undefined;
+  const progressSince = inProgressSince(task, children, project.taskActivity?.[task.id]);
   const configuration = taskConfiguration(focus, project);
   const status = stale ? 'Possibly stalled' : working ? connected ? 'Working now' : 'Reconnecting' : taskStatus(task, children);
   const tone = issue || working && !live ? 'amber' : finished ? 'green' : working || ready ? 'blue' : 'slate';
@@ -60,7 +61,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   }} draggable={draggable} onDragStart={event => { if (!draggable) { event.preventDefault(); return; } event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; onDrag(); }} onDragEnd={onDragEnd}>
     <div className="card-topline">
       <span className={`task-stage ${tone}`} data-working={live}>{live ? <span className="working-dot"/> : (issue || working || finished) && <Icon name={finished ? 'check' : 'alert'} size={13}/>} {status}</span>
-      <span className="card-time">{action?.startedAt ? <><Icon name="clock" size={13}/> {elapsedActivity(action.startedAt, now)}</> : timeLabel(task.updatedAt)}</span>{(ready || movable || (!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage))) && <details className="card-menu" ref={menuRef} onClick={event => {
+      <span className="card-time">{progressSince ? <><Icon name="clock" size={13}/> {elapsedActivity(progressSince, now)}</> : timeLabel(task.updatedAt)}</span>{(ready || movable || (!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage))) && <details className="card-menu" ref={menuRef} onClick={event => {
       const button = (event.target as Element).closest('button');
       if (button && !button.disabled) event.currentTarget.open = false;
     }}><summary aria-label={`Actions for ${task.title}`}>•••</summary><div>{movable && <button disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}{ready && <><button disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button disabled={busy} onClick={onRequestChanges}>Request changes</button></>}{!task.parentTaskId && ['complete', 'cancelled'].includes(task.stage) && <button disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>Archive task</button>}</div></details>}</div>
