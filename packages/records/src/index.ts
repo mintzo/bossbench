@@ -12,6 +12,11 @@ import { assertConversationRetained, conversationMarkdown } from './conversation
 type StoredProject = Omit<ProjectRecord,'tasks'|'archives'> & {taskIds:string[];archiveIds?:string[];archives?:ArchivedTask[]};
 const json = (value:unknown) => JSON.stringify(value,null,2)+'\n';
 const stableResult = (value: unknown) => { const copy = JSON.parse(JSON.stringify(value)) as Record<string,unknown>; delete copy.preview; return copy; };
+const archiveTaskData = ({ result, resultHistory, ...task }: Task) => ({
+  ...task,
+  result: result && stableResult(result),
+  resultHistory: resultHistory?.map(stableResult),
+});
 
 /** One authoritative metadata writer; the user checkout/index never participates. */
 export class RecordsStore {
@@ -110,7 +115,7 @@ export class RecordsStore {
     const restored=await this.readAt(oid(archive.restoreCommit));const task=restored.tasks.find(item=>item.id===taskId);
     if(!task)throw new RepositoryError('ARCHIVE_MISSING','The retained task record is missing.');return task;
   }
-  archive(record:ProjectRecord,taskIds:string[]):Promise<ProjectRecord>{
+  archive(record:ProjectRecord,taskIds:string[],options?:{useSavedRestorePoint:true}):Promise<ProjectRecord>{
     const snapshot=portableRecord(record);
     return this.sequence(async()=>{
       const ids=new Set(taskIds.map(safeId));if(!ids.size)throw new RepositoryError('ARCHIVE_REQUIRED','Choose at least one task to archive.');
@@ -123,7 +128,21 @@ export class RecordsStore {
         const revisions=new Set(resultVersions(task).flatMap(result=>[result.sourceCommit,result.reviewSourceCommit,result.baseCommit,result.primaryBaseCommit]).concat([task.operation?.candidateCommit,task.operation?.appliedCommit],...(task.operationHistory??[]).map(operation=>[operation.candidateCommit,operation.appliedCommit])).filter((value):value is string=>!!value));
         for(const revision of revisions){oid(revision);await git(this.repo,['cat-file','-e',`${revision}^{commit}`]);await git(this.repo,['update-ref',`refs/bossbench/archives/${task.id}/${revision}`,revision]);}
       }
-      const restoreCommit=await this.write(snapshot,'Secure task records and evidence before archival');
+      let restoreCommit: string;
+      if (options?.useSavedRestorePoint) {
+        const head = await this.stateHead();
+        const saved = head && await this.readAt(head);
+        if (!saved || snapshot.revision !== saved.revision + 1 ||
+          selected.some(task => {
+            const previous = saved.tasks.find(item => item.id === task.id);
+            return !previous || !isDeepStrictEqual(archiveTaskData(task), archiveTaskData(previous));
+          })) {
+          throw new RepositoryError('RECORD_CONFLICT','The tasks to archive must match their saved records. Refresh and retry.');
+        }
+        restoreCommit = head!;
+      } else {
+        restoreCommit = await this.write(snapshot,'Secure task records and evidence before archival');
+      }
       const next=structuredClone(snapshot);next.revision++;next.tasks=next.tasks.filter(task=>!ids.has(task.id));next.archives??=[];
       for(const task of selected)next.archives.push({id:task.id,title:task.title,archivedAt:new Date().toISOString(),restoreCommit,...(task.parentTaskId?{parentTaskId:task.parentTaskId}:{})});
       await this.write(next,'Archive task records and retain restore references',true);return next;

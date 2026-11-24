@@ -62,7 +62,11 @@ export interface RunRecord { id: string; role: RunRole; status: 'running' | 'com
 export interface BossChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; inReplyTo?: string; taskIds?: string[] }
 export interface BossChatTurn { id: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
 export interface BossConversation { messages: BossChatMessage[]; turns: BossChatTurn[]; runs: RunRecord[] }
-export interface BossChatResponse { reply: string; actions: { type: 'createTask'; title: string; description: string; start: boolean }[] }
+export type BossChatAction =
+  | { type: 'createTask'; title: string; description: string; start: boolean }
+  | { type: 'startTask' | 'moveToBacklog' | 'archiveTask'; taskId: string }
+  | { type: 'updateTask'; taskId: string; title: string | null; description: string | null };
+export interface BossChatResponse { reply: string; actions: BossChatAction[] }
 export interface IntegrationOperation {
   id: string; resultId: string; sourceCommit: string; expectedBase: string; candidateCommit?: string;
   appliedCommit?: string; workerRunId?: string; epoch: number; status: 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
@@ -79,6 +83,7 @@ export interface SchedulingSettings { globalLimit: number; projectLimit: number;
 export interface SchedulingStatus { globalLimit: number; providerLimits: Partial<Record<ProviderId, number>>; activeJobs: number; queuedJobs: number }
 export interface Task {
   id: string; ticketId: string; title: string; description: string; revision: number; createdAt: string; updatedAt: string;
+  titleCustomized?: boolean;
   configuration: AgentConfig; stage: Stage; execution: Execution;
   evidence: 'pending' | 'preparing' | 'ready' | 'failed' | 'superseded';
   decision: 'none' | 'approved' | 'changes-requested' | 'completion-requested';
@@ -153,7 +158,16 @@ export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, requir
   } }] }
 } };
 export const BOSS_CHAT_SCHEMA = { type: 'object', additionalProperties: false, required: ['reply', 'actions'], properties: {
-  reply: { type: 'string' }, actions: { type: 'array', maxItems: 5, items: { type: 'object', additionalProperties: false, required: ['type', 'title', 'description', 'start'], properties: {
-    type: { type: 'string', enum: ['createTask'] }, title: { type: 'string' }, description: { type: 'string' }, start: { type: 'boolean' }
-  } } }
+  reply: { type: 'string' }, actions: { type: 'array', maxItems: 5, items: { anyOf: [
+    { type: 'object', additionalProperties: false, required: ['type', 'title', 'description', 'start'], properties: {
+      type: { type: 'string', enum: ['createTask'] }, title: { type: 'string' }, description: { type: 'string' }, start: { type: 'boolean' }
+    } },
+    { type: 'object', additionalProperties: false, required: ['type', 'taskId'], properties: {
+      type: { type: 'string', enum: ['startTask', 'moveToBacklog', 'archiveTask'] }, taskId: { type: 'string' }
+    } },
+    { type: 'object', additionalProperties: false, required: ['type', 'taskId', 'title', 'description'], properties: {
+      type: { type: 'string', enum: ['updateTask'] }, taskId: { type: 'string' },
+      title: { type: ['string', 'null'] }, description: { type: ['string', 'null'] }
+    } },
+  ] } }
 } };

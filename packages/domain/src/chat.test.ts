@@ -5,7 +5,7 @@ const task = { type: 'createTask', title: 'Fix signup', description: 'Fix the si
 describe('project Boss response validation', () => {
   it('accepts normal conversation with no actions and preserves explicit backlog intent', () => {
     expect(parseBossChatResponse({ reply: 'Hello! What would you like to discuss?', actions: [] }).actions).toEqual([]);
-    expect(parseBossChatResponse({ reply: 'I will save the work for later.', actions: [{ ...task, start: false }] }).actions[0]?.start).toBe(false);
+    expect(parseBossChatResponse({ reply: 'I will save the work for later.', actions: [{ ...task, start: false }] }).actions[0]).toMatchObject({ start: false });
   });
   it('rejects unsupported mutations, extra fields, and non-boolean start values', () => {
     for (const value of [
@@ -28,5 +28,20 @@ describe('project Boss response validation', () => {
   it('rejects repeated task descriptions despite whitespace, case, or trailing punctuation', () => {
     expect(() => parseBossChatResponse({ reply: 'Starting work', actions: [task, { ...task, title: 'Another title', description: '  FIX the signup button\n and verify its behavior!  ' }] })).toThrow('duplicate');
     expect(parseBossChatResponse({ reply: 'Two distinct outcomes', actions: [task, { ...task, description: 'Investigate slow page loading.' }] }).actions).toHaveLength(2);
+  });
+  it('validates existing task actions and rejects conflicting or empty edits', () => {
+    const start = { type: 'startTask', taskId: 'task-1' };
+    const move = { type: 'moveToBacklog', taskId: 'task-2' };
+    const update = { type: 'updateTask', taskId: 'task-3', title: 'Updated title', description: null };
+    const archive = { type: 'archiveTask', taskId: 'task-4' };
+    const actions = [start, move, update, archive];
+    expect(parseBossChatResponse({ reply: 'I’ll make those changes.', actions }).actions).toEqual(actions);
+    for (const bad of [
+      [start, { ...move, taskId: start.taskId }],
+      [{ ...update, title: null }],
+      [{ ...update, description: ' ' }],
+      [{ ...archive, taskId: '../../elsewhere' }],
+      [{ ...archive, projectId: 'another-project' }],
+    ]) expect(() => parseBossChatResponse({ reply: 'I’ll make that change.', actions: bad })).toThrow();
   });
 });

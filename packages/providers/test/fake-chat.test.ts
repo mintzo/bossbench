@@ -23,10 +23,10 @@ describe('sample project conversation', () => {
     expect(remembered.actions).toEqual([]); expect(remembered.reply).toContain('calm blue accent');
   });
   it.each(['Fix the signup button.', 'Please investigate the blank preview.', 'Can you fix the progress indicator?', 'Thanks, now fix the footer.'])('proposes work only for explicit work requests: %s', async message => {
-    const response = await chat(message); expect(response.actions).toHaveLength(1); expect(response.actions[0]?.start).toBe(true);
+    const response = await chat(message); expect(response.actions).toHaveLength(1); expect(response.actions[0]).toMatchObject({ start: true });
   });
   it.each(['Add to backlog: Parallel demo: alpha', 'Create a task to fix signup, but do not start yet.', 'Save Fix the footer for later'])('preserves explicit backlog intent: %s', async message => {
-    const response = await chat(message); expect(response.actions).toHaveLength(1); expect(response.actions[0]?.start).toBe(false);
+    const response = await chat(message); expect(response.actions).toHaveLength(1); expect(response.actions[0]).toMatchObject({ start: false });
   });
   it('uses a clarifying follow-up to finish an explicit request without losing backlog intent', async () => {
     const first = await chat('Create a backlog task'); expect(first.actions).toEqual([]);
@@ -40,5 +40,17 @@ describe('sample project conversation', () => {
     const first = await chat('Fix the signup button.');
     const again = await chat('Fix the signup button.', [], [first.actions[0]]);
     expect(again.actions).toEqual([]); expect(again.reply).toContain('already on the board');
+  });
+  it('uses the existing task ID for explicit requests and asks about ambiguous titles', async () => {
+    const existing = { id: 'task-1', title: 'Signup fix', stage: 'backlog', availableActions: ['startTask', 'updateTask', 'archiveTask'], canEditDescription: true };
+    expect((await chat('Can you start working on Signup fix?', [], [existing])).actions).toEqual([{ type: 'startTask', taskId: existing.id }]);
+    expect((await chat('Move Signup fix to In progress', [], [existing])).actions).toEqual([{ type: 'startTask', taskId: existing.id }]);
+    expect((await chat('Can you start working on Signup fix?', [], [existing, { ...existing, id: 'task-2' }])).actions).toEqual([]);
+    expect((await chat('Should we start working on Signup fix?', [], [existing])).actions).toEqual([]);
+    expect((await chat('Rename Signup fix to Signup feedback', [], [existing])).actions).toEqual([{ type: 'updateTask', taskId: existing.id, title: 'Signup feedback', description: null }]);
+    expect((await chat('Remove Signup fix from the board', [], [existing])).actions).toEqual([{ type: 'archiveTask', taskId: existing.id }]);
+    const running = { ...existing, stage: 'execution', availableActions: ['moveToBacklog'] };
+    const reply = { ...user('I’ll queue Signup fix.'), role: 'assistant' as const, taskIds: [existing.id] };
+    expect((await chat('Move it back to backlog', [reply], [running])).actions).toEqual([{ type: 'moveToBacklog', taskId: existing.id }]);
   });
 });

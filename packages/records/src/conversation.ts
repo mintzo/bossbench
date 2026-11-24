@@ -15,7 +15,7 @@ export function validateConversation(record: ProjectRecord): void {
   for (const message of chat.messages) {
     if (!['user','assistant'].includes(message.role) || typeof message.content !== 'string' || !message.content.trim() || message.content.length > 20000 || typeof message.createdAt !== 'string') invalid('Conversation messages need a role, timestamp, and nonempty bounded content.');
     if (message.role === 'assistant' && (!message.inReplyTo || !users.has(message.inReplyTo))) invalid('A Boss reply must reference its retained user message.');
-    if (message.role === 'user' && (message.inReplyTo || message.taskIds?.length)) invalid('Task creation belongs to a validated Boss reply.');
+    if (message.role === 'user' && (message.inReplyTo || message.taskIds?.length)) invalid('Task links belong to a validated Boss reply.');
     if (message.taskIds && (!Array.isArray(message.taskIds) || new Set(message.taskIds).size !== message.taskIds.length || message.taskIds.some(id => !validId(id) || !taskIds.has(id)))) invalid('Conversation task links must reference retained project tasks.');
   }
   if (new Set(chat.turns.map(turn => turn.userMessageId)).size !== chat.turns.length || chat.turns.length !== users.size) invalid('Each user message must have exactly one conversation turn.');
@@ -42,5 +42,6 @@ export function assertConversationRetained(previous: ProjectRecord, next: Projec
 }
 
 export function conversationMarkdown(record: ProjectRecord): string {
-  return '# Talk to Boss\n\n' + record.conversation!.messages.map(message => `## ${message.role === 'user' ? 'You' : 'Boss'} · ${message.createdAt}\n\n${message.content}\n${message.taskIds?.length ? '\nCreated tasks: ' + message.taskIds.map(id => `[${id}](../tasks/${id}/brief.md)`).join(', ') + '\n' : ''}`).join('\n');
+  const archived = new Set(record.archives?.map(task => task.id));
+  return '# Talk to Boss\n\n' + record.conversation!.messages.map(message => `## ${message.role === 'user' ? 'You' : 'Boss'} · ${message.createdAt}\n\n${message.content}\n${message.taskIds?.length ? '\nLinked tasks: ' + message.taskIds.map(id => `[${id}](${archived.has(id) ? `../archive/${id}.json` : `../tasks/${id}/brief.md`})`).join(', ') + '\n' : ''}`).join('\n');
 }
