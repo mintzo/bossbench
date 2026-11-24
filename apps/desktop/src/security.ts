@@ -1,5 +1,6 @@
-import type { AppCommand, AgentConfig } from '../../../packages/contracts/src/index';
+import type { AppCommand } from '../../../packages/contracts/src/index';
 import { MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../../packages/contracts/src/index';
+import { agentConfigurationSchema, projectAgentOverridesSchema } from '../../../packages/contracts/src/agent-schema';
 
 export function isLoopbackUrl(value: string): boolean {
   try {
@@ -17,12 +18,7 @@ export function isSameOriginNavigation(value: string, expected: string): boolean
 function text(value: unknown, max = 20_000): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
-function config(value: unknown): value is AgentConfig {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  return ['fake', 'codex', 'claude'].includes(String(v.provider)) &&
-    (v.model === undefined || text(v.model, 200)) && (v.effort === undefined || text(v.effort, 100));
-}
+const config = (value: unknown) => agentConfigurationSchema.safeParse(value).success;
 function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 100 && value.every(item => text(item, 200) && item.trim() === item && item.trim().length > 0) && new Set(value).size === value.length;
 }
@@ -83,6 +79,7 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
   if (v.type === 'updateRecipe') { if (!recipe(v.recipe)) throw new Error('Invalid project recipe.'); return; }
   if (v.type === 'updateDefaults') {
     if (!config(v.configuration)) throw new Error('Invalid agent configuration.');
+    if (v.agentOverrides !== undefined && !projectAgentOverridesSchema.safeParse(v.agentOverrides).success) throw new Error('Invalid project agent overrides.');
     return;
   }
   if (v.type === 'updateScheduling') {

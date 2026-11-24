@@ -56,4 +56,63 @@ describe('runtime configuration and partial usage',()=>{
     expect((await current(inherited.id)).intervention!.prompt).toMatch(/provider.*slot/);expect(codex.requests.filter(request=>String(request.context?.description).includes('inherited'))).toHaveLength(0);
     codex.release();await runtime.waitForIdle();expect((await current(held.id)).stage).toBe('results');await send({type:'retryTask',projectId:project.id,taskId:inherited.id});await runtime.waitForIdle();const ready=await current(inherited.id);expect(ready.stage,ready.intervention?.prompt).toBe('results');expect(ready.runs[0]!.configuration.provider).toBe('fake');expect(ready.runs.at(-1)!.requestedConfiguration).toEqual({provider:'codex',model:'new-default'});
   },150000);
+  it('persists role assignments and routes Boss, planning, coding, review, and integration independently', async () => {
+    const boss = { provider: 'codex', model: 'conversation' } as const;
+    const planning = { provider: 'codex', model: 'planner', effort: 'high' } as const;
+    const coding = { provider: 'fake', model: 'worker' } as const;
+    const agentOverrides = { boss, planning, coding };
+    await send({ type: 'updateDefaults', projectId: project.id, configuration: { provider: 'fake' }, agentOverrides });
+    await runtime.shutdown();
+    runtime = new BossbenchRuntime({ dataDirectory: directory, adapters: [fake, codex] });
+    await runtime.initialize();
+    expect((await runtime.snapshot()).projects[0]!.agentOverrides).toEqual(agentOverrides);
+
+    await send({ type: 'sendBossMessage', projectId: project.id, message: 'What is the project status?' });
+    await runtime.waitForIdle();
+    const turn = (await runtime.snapshot()).projects[0]!.conversation!.turns.at(-1)!;
+    expect(turn).toMatchObject({ status: 'complete', configuration: boss });
+    expect(codex.requests.find(request => request.context?.mode === 'project-chat')?.config).toEqual(boss);
+
+    const task = await create('Add a green newsletter signup.');
+    await runtime.waitForIdle();
+    const ready = await current(task.id);
+    expect(ready.stage, ready.intervention?.prompt).toBe('results');
+    expect(ready.runs.map(run => [run.role, run.requestedConfiguration])).toEqual([
+      ['boss', planning], ['worker', coding], ['reviewer', planning],
+    ]);
+    await send({ type: 'complete', projectId: project.id, taskId: task.id, resultId: ready.result!.id });
+    await runtime.waitForIdle();
+    const completed = await current(task.id);
+    expect(completed.stage, completed.intervention?.prompt).toBe('complete');
+    expect(completed.runs.find(run => run.role === 'integrator')?.requestedConfiguration).toEqual(coding);
+
+    const custom = { provider: 'fake', model: 'task-override' } as const;
+    const customTask = await create('Prepare a nonvisual written report with a task override.', custom);
+    await runtime.waitForIdle();
+    expect((await current(customTask.id)).runs.map(run => run.requestedConfiguration)).toEqual([custom, custom, custom]);
+
+    const reset = await send({ type: 'updateDefaults', projectId: project.id, configuration: { provider: 'fake' }, agentOverrides: {} });
+    expect(reset.projects[0]!.agentOverrides).toEqual({});
+    const inherited = await create('Prepare a nonvisual written report using the shared default.');
+    await runtime.waitForIdle();
+    expect((await current(inherited.id)).runs.map(run => run.requestedConfiguration)).toEqual(Array(3).fill({ provider: 'fake' }));
+  }, 150000);
+  it('starts with the planning slot and waits for an occupied coding slot without blocking the task', async () => {
+    await send({ type: 'updateScheduling', projectId: project.id, projectLimit: 2, globalLimit: 4, providerLimits: { codex: 1 } });
+    await send({ type: 'updateDefaults', projectId: project.id, configuration: { provider: 'fake' }, agentOverrides: { coding: { provider: 'codex' } } });
+    codex.hold = 'worker';
+    await create('Prepare a nonvisual written report holding the coding slot.', { provider: 'codex' });
+    await eventually(() => codex.requests.some(request => request.role === 'worker'));
+    const task = await create('Prepare a nonvisual written report with distinct planning and coding agents.');
+    await eventually(async () => (await runtime.snapshot()).projects[0]!.taskActivity?.[task.id]?.entries.some(entry => entry.label === 'Waiting for a codex agent slot') ?? false);
+    expect((await current(task.id)).runs.map(run => run.role)).toEqual(['boss']);
+
+    codex.release();
+    await runtime.waitForIdle();
+    const ready = await current(task.id);
+    expect(ready.stage, ready.intervention?.prompt).toBe('results');
+    expect(ready.runs.map(run => [run.role, run.configuration.provider])).toEqual([
+      ['boss', 'fake'], ['worker', 'codex'], ['reviewer', 'fake'],
+    ]);
+  }, 150000);
 });

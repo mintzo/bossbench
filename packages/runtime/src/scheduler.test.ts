@@ -40,6 +40,43 @@ describe('fair bounded admission', () => {
     expect(queue.take()?.key).toBe('independent'); expect(queue.take()).toBeUndefined();
     queue.finish('unknown'); expect(queue.take()?.key).toBe('waiter');
   });
+  it('hands off provider slots in both directions while keeping shared resources locked', async () => {
+    const queue = new FairScheduler();
+    queue.configure({ globalLimit: 3, providerLimits: { fake: 1, codex: 1 } });
+    queue.setProjectLimit('a', 3);
+    queue.enqueue(job('planning', 'a', { resources: ['database'] }));
+    queue.enqueue(job('coding', 'a', { provider: 'codex' }));
+    expect(queue.take()?.key).toBe('planning');
+    expect(queue.take()?.key).toBe('coding');
+
+    const signal = new AbortController().signal;
+    const waiting = queue.waitForProvider('planning', 'codex', signal);
+    expect(waiting).toBeInstanceOf(Promise);
+    expect(queue.waitForProvider('coding', 'fake', signal)).toBeUndefined();
+    await waiting;
+
+    queue.enqueue(job('other', 'a', { provider: 'claude', resources: ['database'] }));
+    expect(queue.take()).toBeUndefined();
+    queue.finish('planning');
+    expect(queue.take()?.key).toBe('other');
+  });
+  it('cancels a provider wait and keeps the other job’s slot intact', async () => {
+    const queue = new FairScheduler();
+    queue.configure({ globalLimit: 4, providerLimits: { codex: 1 } });
+    queue.enqueue(job('first'));
+    queue.enqueue(job('second', 'b', { provider: 'codex' }));
+    queue.take();
+    queue.take();
+    const controller = new AbortController();
+    const waiting = queue.waitForProvider('first', 'codex', controller.signal);
+    controller.abort(new Error('Stopped'));
+    await expect(waiting).rejects.toThrow('Stopped');
+    queue.finish('first');
+    queue.enqueue(job('third', 'b', { provider: 'codex' }));
+    expect(queue.take()).toBeUndefined();
+    queue.finish('second');
+    expect(queue.take()?.key).toBe('third');
+  });
 });
 describe('dependency graph validation', () => {
   const tasks = [{ id: 'a', dependsOn: [] }, { id: 'b', dependsOn: ['a'] }, { id: 'c', dependsOn: ['b'] }];

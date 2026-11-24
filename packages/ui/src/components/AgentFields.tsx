@@ -2,6 +2,13 @@ import React from 'react';
 import type { AgentConfig, ProviderId, ProviderStatus } from '../../../contracts/src/index';
 import { providerNames } from '../model';
 
+export function configurationDescription(configuration: AgentConfig, providers: ProviderStatus[]) {
+  const provider = providers.find(item => item.id === configuration.provider);
+  const modelId = configuration.model ?? provider?.defaultModel;
+  const model = modelId ? provider?.models?.find(item => item.id === modelId) : provider?.models?.find(item => item.isDefault);
+  return [providerNames[configuration.provider], model?.name ?? modelId ?? 'Provider default model', configuration.effort ?? model?.defaultEffort].filter(Boolean).join(' · ');
+}
+
 export function agentConfigurationIssue(providers: ProviderStatus[], value: AgentConfig): string | undefined {
   const provider = providers.find(item => item.id === value.provider);
   if (!provider?.models?.length) return undefined;

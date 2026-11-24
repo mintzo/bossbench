@@ -13,32 +13,81 @@ export interface ScheduledJob {
 }
 export interface SchedulerLimits { globalLimit: number; providerLimits: Partial<Record<ProviderId, number>> }
 export interface SchedulingWait { kind: 'dependency' | 'capacity' | 'resource' | 'repository' | 'previous'; reason: string }
+type ActiveJob = Omit<ScheduledJob, 'provider'> & { provider?: ProviderId };
 
-/** Deterministic admission control. No promises, timers, or provider side effects. */
+/** Deterministic admission control for jobs and their provider slots. */
 export class FairScheduler {
   private readonly pending = new Map<string, ScheduledJob>();
-  private readonly active = new Map<string, ScheduledJob>();
+  private readonly active = new Map<string, ActiveJob>();
+  private readonly providerWaits = new Map<string, { provider: ProviderId; settle: (granted: boolean) => void }>();
   private readonly projectLimits = new Map<string, number>();
   private lastProject?: string;
   private limits: SchedulerLimits = { globalLimit: 4, providerLimits: {} };
+
+  constructor(private readonly onProviderReleased?: () => void) {}
 
   configure(limits: SchedulerLimits): void {
     assertLimit(limits.globalLimit);
     for (const limit of Object.values(limits.providerLimits)) assertLimit(limit!);
     this.limits = { globalLimit: limits.globalLimit, providerLimits: { ...limits.providerLimits } };
+    this.admitWaitingProviders();
   }
   setProjectLimit(projectId: string, limit: number): void { assertLimit(limit); this.projectLimits.set(projectId, limit); }
   enqueue(job: ScheduledJob): void { this.pending.set(job.key, { ...job, resources: [...new Set(job.resources)].sort() }); }
   /** Unknown previous processes retain capacity and resource ownership until reconciled. */
   hold(job: ScheduledJob): void { this.active.set(job.key, { ...job, resources: [...job.resources] }); }
   changeProvider(key: string, provider: ProviderId): void {
-    const current=this.active.get(key);if(!current || current.provider===provider)return;
-    const limit=this.limits.providerLimits[provider];
-    if(limit!==undefined && [...this.active.values()].filter(job=>job.key!==key && job.provider===provider).length>=limit) throw new Error('The newly selected provider has no available slot. Retry after its current work settles.');
-    this.active.set(key,{...current,provider});
+    const current = this.active.get(key);
+    if (!current || current.provider === provider) return;
+    if (!this.providerAvailable(provider)) throw new Error('The newly selected provider has no available slot. Retry after its current work settles.');
+    this.active.set(key, { ...current, provider });
+    this.admitWaitingProviders();
+    this.onProviderReleased?.();
+  }
+  waitForProvider(key: string, provider: ProviderId, signal: AbortSignal): Promise<void> | undefined {
+    signal.throwIfAborted();
+    const current = this.active.get(key);
+    if (!current || current.provider === provider) return;
+    if (this.providerAvailable(provider)) {
+      this.changeProvider(key, provider);
+      return;
+    }
+
+    // A task keeps its project slot and resource locks while waiting. Release its
+    // previous provider slot so two tasks can switch in opposite directions.
+    this.active.set(key, { ...current, provider: undefined });
+    return new Promise((resolve, reject) => {
+      const abort = () => settle(false);
+      const settle = (granted: boolean) => {
+        this.providerWaits.delete(key);
+        signal.removeEventListener('abort', abort);
+        if (granted) resolve();
+        else reject(signal.reason ?? new Error('Provider slot wait ended.'));
+      };
+      this.providerWaits.set(key, { provider, settle });
+      signal.addEventListener('abort', abort, { once: true });
+      this.admitWaitingProviders();
+      this.onProviderReleased?.();
+    });
+  }
+  private providerAvailable(provider: ProviderId): boolean {
+    const limit = this.limits.providerLimits[provider];
+    return limit === undefined || [...this.active.values()].filter(job => job.provider === provider).length < limit;
+  }
+  private admitWaitingProviders(): void {
+    for (const [key, { provider, settle }] of this.providerWaits) {
+      if (!this.providerAvailable(provider)) continue;
+      const job = this.active.get(key)!;
+      this.active.set(key, { ...job, provider });
+      settle(true);
+    }
   }
   remove(key: string): void { this.pending.delete(key); }
-  finish(key: string): void { this.active.delete(key); }
+  finish(key: string): void {
+    this.providerWaits.get(key)?.settle(false);
+    this.active.delete(key);
+    this.admitWaitingProviders();
+  }
   isActive(key: string): boolean { return this.active.has(key); }
   isQueued(key: string): boolean { return this.pending.has(key); }
   queued(): ScheduledJob[] { return [...this.pending.values()].map(job => ({ ...job, resources: [...job.resources] })); }
@@ -54,8 +103,7 @@ export class FairScheduler {
     if (resource) return { kind: 'resource', reason: `Waiting for shared resource: ${resource}.` };
     if (active.length >= this.limits.globalLimit) return { kind: 'capacity', reason: 'Queued for a global agent slot.' };
     if (active.filter(other => other.projectId === job.projectId).length >= (this.projectLimits.get(job.projectId) ?? 2)) return { kind: 'capacity', reason: 'Queued for a project agent slot.' };
-    const providerLimit = this.limits.providerLimits[job.provider];
-    if (providerLimit !== undefined && active.filter(other => other.provider === job.provider).length >= providerLimit) return { kind: 'capacity', reason: `Queued for a ${job.provider} agent slot.` };
+    if (!this.providerAvailable(job.provider)) return { kind: 'capacity', reason: `Queued for a ${job.provider} agent slot.` };
     return undefined;
   }
 

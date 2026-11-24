@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { BossChatTurn, BossConversation, ProjectView, ProviderStatus } from '../../../contracts/src/index';
+import { projectAgentConfiguration } from '../../../contracts/src/agents';
 import { providerNames, taskStatus, timeLabel } from '../model';
 import { agentConfigurationIssue } from './AgentFields';
 import { Icon, Modal } from './primitives';
@@ -41,8 +42,9 @@ export function BossConversationPanel({ project, providers, busy, onClose, onSet
   const conversation = project.conversation;
   const messages = conversation?.messages || [];
   const { active, retryable } = conversationState(conversation);
-  const provider = providers.find(provider => provider.id === project.defaults.provider);
-  const issue = agentConfigurationIssue(providers, project.defaults);
+  const configuration = projectAgentConfiguration(project, 'boss');
+  const provider = providers.find(provider => provider.id === configuration.provider);
+  const issue = agentConfigurationIssue(providers, configuration);
   const unavailable = !provider?.ready || !!issue;
   const sendDisabled = busy || !!active || unavailable || !message.trim() || message.length > 20_000;
   useEffect(() => { input.current?.focus(); }, []);
@@ -55,7 +57,7 @@ export function BossConversationPanel({ project, providers, busy, onClose, onSet
     if (await onSend(message.trim())) { setMessage(''); input.current?.focus(); }
   };
   return <Modal title="Talk to Boss" onClose={onClose} drawer>
-    <div className="chat-context"><div><span className="eyebrow">{project.name}</span><p>A place to think, ask questions, and decide what to do next.</p></div><button className="chat-agent" onClick={onSettings} aria-label="Change Boss agent in project settings"><span className={`status-dot ${provider?.ready ? 'green' : 'amber'}`}/>{providerNames[project.defaults.provider]}<Icon name="settings" size={14}/></button></div>
+    <div className="chat-context"><div><span className="eyebrow">{project.name}</span><p>A place to think, ask questions, and decide what to do next.</p></div><button className="chat-agent" onClick={onSettings} aria-label="Change Boss agent in project settings"><span className={`status-dot ${provider?.ready ? 'green' : 'amber'}`}/>{providerNames[configuration.provider]}{configuration.model && ` · ${configuration.model}`}<Icon name="settings" size={14}/></button></div>
     <div className="chat-log" role="log" aria-label="Conversation with Boss" aria-live="polite" aria-relevant="additions text" ref={log} onScroll={() => { const element = log.current; if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>
       {!messages.length && <div className="chat-empty"><div className="boss-avatar"><Icon name="spark" size={26}/></div><h3>Let’s talk about your project.</h3><p>Ask about progress, explore an idea, or ask Boss to start, update, or archive a task.</p><div className="chat-suggestions">{['What should we focus on next?', 'Help me think through an idea.', 'Where does the project stand?'].map(suggestion => <button key={suggestion} onClick={() => { setMessage(suggestion); input.current?.focus(); }}>{suggestion}<Icon name="arrow" size={14}/></button>)}</div></div>}
       {messages.map(entry => <React.Fragment key={entry.id}>
@@ -72,7 +74,7 @@ export function BossConversationPanel({ project, providers, busy, onClose, onSet
       </React.Fragment>)}
     </div>
     <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-      {unavailable && <div className="chat-readiness"><Icon name="alert" size={16}/><span>{issue || `${providerNames[project.defaults.provider]} needs setup before Boss can reply.`} <button type="button" className="text-button" onClick={onSettings}>Open settings</button></span></div>}
+      {unavailable && <div className="chat-readiness"><Icon name="alert" size={16}/><span>{issue || `${providerNames[configuration.provider]} needs setup before Boss can reply.`} <button type="button" className="text-button" onClick={onSettings}>Open settings</button></span></div>}
       <label htmlFor="boss-message">Message Boss</label>
       <textarea id="boss-message" ref={input} rows={3} value={message} maxLength={20_000} onChange={event => setMessage(event.target.value)} placeholder="Ask a question, share an idea, or ask Boss to organize work…" onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>
       <div className="chat-composer-footer"><span>{active ? 'You can draft your next message while Boss replies.' : 'Enter to send · Shift + Enter for a new line'}<small>Conversation saved with this project.</small></span><button className="primary-button" type="submit" disabled={sendDisabled}>Send <Icon name="arrow" size={16}/></button></div>

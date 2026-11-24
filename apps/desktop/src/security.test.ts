@@ -48,6 +48,14 @@ describe('desktop security boundaries', () => {
     expect(() => validateCommand({ type: 'shell', commandId: 'c', projectId: 'p', taskId: 't' })).toThrow();
     expect(() => validateCommand({ type: 'updateDefaults', commandId: 'c', projectId: 'p', configuration: { provider: 'unknown' } })).toThrow();
   });
+  it('validates project agent overrides at the command boundary', () => {
+    const command = { type: 'updateDefaults', commandId: 'c', projectId: 'p', configuration: { provider: 'codex' } };
+    expect(() => validateCommand({ ...command, agentOverrides: { boss: { provider: 'codex' }, planning: { provider: 'claude', model: 'planner', effort: 'high' } } })).not.toThrow();
+    expect(() => validateCommand({ ...command, agentOverrides: {} })).not.toThrow();
+    for (const agentOverrides of [null, [], { worker: { provider: 'codex' } }, { coding: null }, { planning: { provider: 'unknown' } }, { boss: { provider: 'codex', model: '' } }]) {
+      expect(() => validateCommand({ ...command, agentOverrides })).toThrow(/agent overrides/);
+    }
+  });
   it('accepts each recovery action and rejects malformed or expanded requests', () => {
     const command = { type: 'resolveRecovery', commandId: 'c', projectId: 'p', taskId: 't', interventionId: 'issue', action: 'repair', instructions: 'Investigate the failing test.' };
     for (const action of ['repair', 'extend-timeout', 'resume']) {

@@ -4,6 +4,7 @@ import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/in
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
 import { presentationSchema } from '../../contracts/src/presentation.js';
+import { projectAgentOverridesSchema } from '../../contracts/src/agent-schema.js';
 import { validateConversation } from './conversation.js';
 
 export const STATE_REF = 'refs/heads/bossbench/state';
@@ -33,6 +34,7 @@ export function migrateRecord(input: ProjectRecord): ProjectRecord {
 export function validate(record: ProjectRecord): void {
   if (![1, 2].includes(record.schemaVersion) || !Number.isSafeInteger(record.revision) || record.revision < 0 || !Array.isArray(record.tasks)) throw new RepositoryError('INVALID_RECORD', 'Unsupported or invalid project record.');
   safeId(record.id);
+  if (record.agentOverrides !== undefined && !projectAgentOverridesSchema.safeParse(record.agentOverrides).success) throw new RepositoryError('INVALID_RECORD', 'Invalid project agent overrides.');
   if(record.recipe.commandTimeoutMs!==undefined && (!Number.isSafeInteger(record.recipe.commandTimeoutMs) || record.recipe.commandTimeoutMs<60_000 || record.recipe.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Project command time limits must be between one minute and two hours.');
   if (new Set(record.tasks.map(task => task.id)).size !== record.tasks.length) throw new RepositoryError('INVALID_RECORD', 'Task IDs must be unique.');
   for (const archived of record.archives ?? []) { safeId(archived.id); oid(archived.restoreCommit); if (record.tasks.some(task => task.id === archived.id)) throw new RepositoryError('INVALID_RECORD', 'A task cannot be active and archived.'); }

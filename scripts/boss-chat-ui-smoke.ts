@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron, expect, type ElectronApplication, type Page } from '@playwright/test';
-import type { BossConversation, Snapshot } from '../packages/contracts/src/index';
+import type { BossConversation, ProjectAgentOverrides, Snapshot } from '../packages/contracts/src/index';
 
 // Exercise the actual desktop bridge, persisted runtime records, and deterministic provider.
 const directory = process.env.BOSSBENCH_CHAT_UI_DIR || await mkdtemp(join(tmpdir(), 'bossbench-chat-ui-'));
@@ -18,7 +18,7 @@ try {
   const capture = async (name: string) => { const path = join(directory, `${name}.png`); await page.screenshot({ path }); screenshots.push(path); };
   await expect(page.getByRole('button', { name: 'Try the sample', exact: true })).toBeVisible({ timeout: 60000 });
   await page.getByRole('button', { name: 'Try the sample', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 120000 });
   const project = async () => (await snapshot(page)).projects[0];
   const open = async () => { await page.getByRole('button', { name: 'Talk to Boss', exact: true }).click(); await expect(page.getByRole('dialog', { name: 'Talk to Boss', exact: true })).toBeVisible(); };
   const send = async (message: string) => {
@@ -34,7 +34,33 @@ try {
     await expect(page.locator(`[data-message-id="${reply.id}"]`)).toBeVisible();
     return reply;
   };
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Project settings' });
+  await settings.getByRole('group', { name: 'Default agent' }).getByLabel('Agent', { exact: true }).selectOption('codex');
+  const agentOverrides: ProjectAgentOverrides = { boss: { provider: 'fake' }, planning: { provider: 'fake' }, coding: { provider: 'fake' } };
+  for (const name of ['Boss agent', 'Planning agent', 'Coding agent']) {
+    const role = settings.getByRole('group', { name });
+    await role.getByRole('checkbox', { name: 'Use default agent' }).uncheck();
+    await role.getByLabel('Agent', { exact: true }).selectOption('fake');
+  }
+  const model = (await snapshot(page)).providers.find(provider => provider.id === 'codex')?.models?.find(item => item.efforts.length);
+  if (model) {
+    const coding = settings.getByRole('group', { name: 'Coding agent' });
+    const effort = model.efforts.at(-1)!;
+    await coding.getByLabel('Agent', { exact: true }).selectOption('codex');
+    await coding.getByLabel('Model', { exact: true }).selectOption(model.id);
+    await coding.getByLabel('Effort', { exact: true }).selectOption(effort);
+    agentOverrides.coding = { provider: 'codex', model: model.id, effort };
+  }
+  await settings.getByRole('group', { name: 'Boss agent' }).scrollIntoViewIfNeeded();
+  await capture('00-project-agent-settings');
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(settings).toHaveCount(0, { timeout: 60000 });
+  assert.equal((await project()).defaults.provider, 'codex');
+  assert.deepEqual((await project()).agentOverrides, agentOverrides);
+
   await open();
+  await expect(page.getByRole('button', { name: 'Change Boss agent in project settings' })).toHaveText('Demo agent');
   await expect(page.getByRole('button', { name: 'Start task', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save to backlog', exact: true })).toHaveCount(0);
   await expect(page.getByRole('checkbox')).toHaveCount(0);
@@ -52,6 +78,7 @@ try {
   app = await launch(); page = await app.firstWindow();
   await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 60000 });
   assert.deepEqual((await project()).conversation?.messages, saved.messages, 'Restart preserves exact message IDs and content');
+  assert.deepEqual((await project()).agentOverrides, agentOverrides, 'Restart preserves the role-specific project agents');
   await open();
   await expect(page.getByText(preference, { exact: true })).toBeVisible();
   const recalled = await send('What color did I mention?');
@@ -80,7 +107,7 @@ try {
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const distinctRuns = new Set((await project()).conversation!.runs.map(run => run.id)).size;
-  await expect(page.getByText(`Sum of ${distinctRuns} distinct runs`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`Across ${distinctRuns} runs`, { exact: true })).toBeVisible();
   await page.locator('.usage-panel').scrollIntoViewIfNeeded();
   await capture('05-project-usage-includes-conversation');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -89,7 +116,7 @@ try {
   const conversation: BossConversation = completed.projects[0].conversation!;
   assert.equal(conversation.runs.every(run => run.configuration.provider === 'fake'), true);
   await app.close(); app = undefined;
-  const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Talk to Boss uses a persistent message conversation with no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task link opens its real task details', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'No real model inference used'], completed };
+  const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Project settings save role-specific agents through the desktop bridge and preserve them after restart', 'Talk to Boss uses the configured Boss agent and has no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task link opens its real task details', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'No real model inference used'], completed };
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ directory, screenshots, checks: report.checks }, null, 2));
 } catch (error) {

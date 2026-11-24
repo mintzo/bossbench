@@ -1,5 +1,7 @@
 export type ProviderId = 'fake' | 'codex' | 'claude';
 export interface AgentConfig { provider: ProviderId; model?: string; effort?: string }
+export type ProjectAgentRole = 'boss' | 'planning' | 'coding';
+export type ProjectAgentOverrides = Partial<Record<ProjectAgentRole, AgentConfig>>;
 export interface CommandSpec { command: string; args: string[] }
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 2 * 60 * 60_000;
@@ -110,7 +112,7 @@ export interface Task {
 }
 export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
 export const MAX_PROJECT_NAME_LENGTH = 200;
-export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
+export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; agentOverrides?: ProjectAgentOverrides; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
 export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string; taskActivity?: Record<string, TaskActivity> }
 export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
 export interface ArtifactContent { filename: string; mediaType: string; base64: string }
@@ -128,7 +130,7 @@ export type AppCommand =
   | { type: 'answer'; commandId: string; projectId: string; taskId: string; interventionId: string; answer: string }
   | { type: 'complete' | 'approve'; commandId: string; projectId: string; taskId: string; resultId: string }
   | { type: 'requestChanges'; commandId: string; projectId: string; taskId: string; feedback: string; resultId?: string }
-  | { type: 'updateDefaults'; commandId: string; projectId: string; configuration: AgentConfig }
+  | { type: 'updateDefaults'; commandId: string; projectId: string; configuration: AgentConfig; agentOverrides?: ProjectAgentOverrides }
   | { type: 'updateTaskConfiguration'; commandId: string; projectId: string; taskId: string; configuration?: AgentConfig }
   | { type: 'updateRecipe'; commandId: string; projectId: string; recipe: ProjectRecipe }
   | { type: 'prepareCombinedResult' | 'archiveTask' | 'restoreTask'; commandId: string; projectId: string; taskId: string }

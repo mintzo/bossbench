@@ -1,4 +1,5 @@
 import type { ActivityEntry, ProjectRecipe, ProjectView, Task, TaskActivity } from '../../contracts/src/index';
+import { nextTaskAgentRole, taskAgentConfiguration } from '../../contracts/src/agents';
 import { hasRunningTickets, needsAttention } from './model';
 
 export const phases = ['Plan', 'Build', 'Test', 'Verify', 'Apply'] as const;
@@ -10,7 +11,7 @@ export function isWorking(task: Task): boolean {
 
 export function taskConfiguration(task: Task, project: ProjectView) {
   const run = task.runs.findLast(run => run.status === 'running');
-  return run?.actualConfiguration ?? run?.configuration ?? (task.configurationMode === 'inherit' ? project.defaults : task.configuration);
+  return run?.actualConfiguration ?? run?.configuration ?? taskAgentConfiguration(project, task, nextTaskAgentRole(task));
 }
 
 export function liveTask(task: Task, project: ProjectView): Task {
