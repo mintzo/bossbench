@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { _electron, expect, type ElectronApplication } from '@playwright/test';
 import type { AppCommand } from '../packages/contracts/src/index';
@@ -65,10 +65,25 @@ try {
   await page.locator('.drawer-overlay').click({ position: { x: 5, y: 200 } });
   await noDialog();
 
-  // Clicking a nested icon must only start work, without opening the card.
+  const draftPath = join(project.repositoryPath, 'local-draft.txt');
+  await writeFile(draftPath, 'Uncommitted user work\n');
+  // Starting work and answering the checkout question both stay on the board.
   await card.getByRole('button', { name: 'Start task', exact: true }).locator('svg').first().click();
   await noDialog();
+  const startFromCommit = 'Start from the last commit';
+  const answerChoice = card.getByRole('button', { name: startFromCommit, exact: true });
+  await expect(answerChoice).toBeEnabled();
+  await card.getByRole('button', { name: /Your checkout has uncommitted changes/ }).click();
+  await expect(drawer.getByRole('button', { name: startFromCommit, exact: true })).toBeEnabled();
+  await closeDrawer();
+  await answerChoice.click();
+  await noDialog();
   await expect(card.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(answerChoice).toHaveCount(0);
+  const answeredTask = (await snapshot()).projects[0].tasks.find(task => task.id === first.id);
+  assert.deepEqual(answeredTask?.answers.map(answer => answer.answer), [startFromCommit]);
+  assert.equal(await readFile(draftPath, 'utf8'), 'Uncommitted user work\n');
+  await rm(draftPath);
   await card.getByRole('button', { name: 'View result', exact: true }).click();
   const resultTab = drawer.getByRole('tab', { name: 'Review', exact: true });
   const briefTab = drawer.getByRole('tab', { name: 'Brief', exact: true });
@@ -247,7 +262,7 @@ try {
   await reopenedCard.click();
   await expect(reopenedDrawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
 
-  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Answer the dirty checkout question from the card while preserving local work', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {

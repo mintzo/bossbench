@@ -11,10 +11,11 @@ import { LiveTaskProgress } from './LiveTaskProgress';
 interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
   onOpen: () => void; onOpenOverview?: () => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
+  onAnswer: (answer: string) => Promise<boolean>;
   onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void;
 }
 
-export function TaskCard({ task, project, children, providers, busy, now, connected = true, onOpen, onOpenOverview = onOpen, onComplete, onStart, onMoveToBacklog, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
+export function TaskCard({ task, project, children, providers, busy, now, connected = true, onOpen, onOpenOverview = onOpen, onComplete, onStart, onMoveToBacklog, onAnswer, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -39,6 +40,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     };
   }, []);
   const ready = canComplete(task), movable = canMoveToBacklog(task), issue = needsAttention(task);
+  const answerChoices = task.intervention?.kind === 'question' ? task.intervention.choices : [];
   const ticketComplete = isTicketComplete(task), finished = ticketComplete || task.stage === 'complete';
   const draggable = !busy && canDragTask(task);
   const childrenNeedingAttention = children.filter(needsAttention).length;
@@ -68,6 +70,9 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     <button className="card-title" onClick={onOpen}>{task.title}</button>
     {task.stage === 'backlog' && task.title !== task.description && <p className="card-summary">{task.description}</p>}
     {issue && <button className="card-question" onClick={onOpen}><Icon name="chat" size={15}/><span>{needsRecovery(task) ? recoveryIssue(taskRecovery(task)) : task.intervention?.prompt || latestUpdate(task)}</span><Icon name="chevron" size={12}/></button>}
+    {answerChoices.length > 0 && <div className="card-answer-choices" role="group" aria-label="Answer choices">
+      {answerChoices.map(choice => <button type="button" className="secondary-button" key={choice} disabled={busy} onClick={() => void onAnswer(choice)}>{choice}</button>)}
+    </div>}
     {childrenNeedingAttention > 0 && <button className="card-question" onClick={onOpenOverview}><Icon name="alert" size={15}/><span>{childrenNeedingAttention} {childrenNeedingAttention === 1 ? 'ticket needs' : 'tickets need'} your input</span><Icon name="chevron" size={12}/></button>}
     {waiting && !issue && <div className="card-waiting"><Icon name="clock" size={14}/><span>{task.waitingReason || (task.execution === 'queued' ? 'Queued for an available slot' : 'Waiting for prerequisite work')}</span></div>}
     {!finished && <div className="card-meta">

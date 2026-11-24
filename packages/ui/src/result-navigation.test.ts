@@ -23,7 +23,7 @@ function buttonLabels(html: string): string[] {
 function card(selected: Task, children: Task[] = [], taskActivity?: ProjectView['taskActivity']): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {
     task: selected, project: { ...project, tasks: [selected, ...children], taskActivity }, children, now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
-    onMoveToBacklog: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+    onMoveToBacklog: noop, onAnswer: async () => true, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
   }));
 }
 function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
@@ -145,12 +145,9 @@ describe('combined-result revision navigation', () => {
     expect(html).toContain('<span class="detail-status">Working</span>');
     expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Activity<\/button>/);
     expect(html).not.toContain('Waiting for delegated ticket');
-    const card = renderToStaticMarkup(React.createElement(TaskCard, {
-      task: waiting, project: { ...project, tasks }, children: [working], now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
-      onMoveToBacklog: noop, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
-    }));
-    expect(card).toContain('Working now');
-    expect(card).not.toContain('card-waiting');
+    const cardHtml = card(waiting, [working]);
+    expect(cardHtml).toContain('Working now');
+    expect(cardHtml).not.toContain('card-waiting');
   });
   it('opens the brief for unresolved questions even when a result exists', () => {
     const task = { ...parent, execution: 'waiting' as const, intervention: { id: 'question', kind: 'question' as const, prompt: 'Choose a color', choices: ['Blue'], createdAt: at } };
