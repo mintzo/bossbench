@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { AgentConfig, ProjectRecipe, ProjectView, ProviderAllowance, ProviderStatus, SchedulingSettings, SchedulingStatus } from '../../../contracts/src/index';
+import { MAX_PROJECT_NAME_LENGTH } from '../../../contracts/src/index';
 import { ConcurrencyFields, validScheduling } from '../scheduling';
 import { AgentFields, agentConfigurationIssue } from './AgentFields';
 import { ProviderConnections } from './ProviderConnections';
@@ -11,17 +12,29 @@ import { projectRuns } from '../usage';
 interface Props {
   project: ProjectView; scheduling?: SchedulingStatus; providers: ProviderStatus[]; allowances?: ProviderAllowance[];
   busy: boolean; onClose: () => void; onRefresh: () => void;
+  onRename: (name: string) => Promise<boolean>;
   onSave: (configuration: AgentConfig, scheduling: SchedulingSettings, recipe: ProjectRecipe) => Promise<void>;
   onExport?: () => void; onImport?: () => void;
 }
-export function ProjectSettings({ project, scheduling, providers, allowances, busy, onClose, onSave, onRefresh, onExport, onImport }: Props) {
+export function ProjectSettings({ project, scheduling, providers, allowances, busy, onClose, onRename, onSave, onRefresh, onExport, onImport }: Props) {
+  const [nameDraft, setNameDraft] = useState<string>();
   const [configuration, setConfiguration] = useState(project.defaults);
   const [recipe, setRecipe] = useState(project.recipe);
   const [limits, setLimits] = useState<SchedulingSettings>({ projectLimit: project.scheduling?.concurrency ?? 2, globalLimit: scheduling?.globalLimit ?? 4, providerLimits: scheduling?.providerLimits ?? {} });
+  const name = (nameDraft ?? project.name).trim();
+  const canRename = !busy && name.length > 0 && name.length <= MAX_PROJECT_NAME_LENGTH && name !== project.name;
   const valid = validScheduling(limits) && validRecipe(recipe) && !agentConfigurationIssue(providers, configuration);
   return <Modal title="Project settings" onClose={onClose}>
     <div className="modal-body">
-      <span className="eyebrow">{project.name}</span>
+      <form className="project-name-form" onSubmit={async event => {
+        event.preventDefault();
+        if (canRename && await onRename(name)) setNameDraft(undefined);
+      }}>
+        <label><span className="field-label">Project name</span>
+          <input value={nameDraft ?? project.name} maxLength={MAX_PROJECT_NAME_LENGTH} disabled={busy} onChange={event => setNameDraft(event.target.value)}/>
+        </label>
+        <button type="submit" className="secondary-button" disabled={!canRename}>Rename project</button>
+      </form>
       <h3>Default agent</h3>
       <p className="intro-copy">Boss conversations use these choices. Tasks inherit them unless you override them. Active runs keep the configuration they started with.</p>
       <AgentFields providers={providers} value={configuration} onChange={setConfiguration}/>

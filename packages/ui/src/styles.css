@@ -21,3 +21,6 @@
 .recovery-details{margin:14px 0;color:#86734f;font-size:11px}.recovery-details summary{cursor:pointer}.recovery-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;padding:12px;margin-top:10px;border-radius:6px;background:#fff;font-family:var(--mono);font-size:10px;line-height:1.6}.recovery-guidance{display:block;font-size:11px;color:#86734f;margin-top:16px}.recovery-guidance textarea{display:block;margin-top:8px;width:100%}.recovery-manual{border-top:1px solid #ecdfc7;padding-top:13px;font-size:11px;line-height:1.7;color:#86734f}.recovery-manual .answer-choices{margin-bottom:0}
 
 .recovery-explanation{margin:16px 0}.recovery-explanation h3{margin:0 0 6px;font-weight:600}.recovery-explanation p{font-size:12px;line-height:1.8;color:#715d38;white-space:pre-wrap;overflow-wrap:anywhere}.card-question>span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;flex:1;min-width:0}.card-question>svg{flex-shrink:0}
+
+.project-name-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-bottom: 24px; }
+.project-name-form input { font-size: 12px; min-height: 39px; }

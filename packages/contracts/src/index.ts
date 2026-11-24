@@ -104,6 +104,7 @@ export interface Task {
   resultHistory?: ResultManifest[]; feedbackHistory?: {resultId:string;text:string;at:string}[]; acceptanceHistory?: {resultId:string;action:'approve'|'complete';at:string}[]; operationHistory?: IntegrationOperation[];
 }
 export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
+export const MAX_PROJECT_NAME_LENGTH = 200;
 export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
 export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string; taskActivity?: Record<string, TaskActivity> }
 export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
@@ -112,6 +113,7 @@ export type AppCommand =
   | { type: 'connectProject'; commandId: string; path: string; provider: ProviderId; name?: string; recipe?: ProjectRecipe }
   | { type: 'refreshProviders'; commandId: string }
   | { type: 'reorderProject'; commandId: string; projectId: string; beforeProjectId: string | null }
+  | { type: 'renameProject'; commandId: string; projectId: string; name: string }
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
   | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }

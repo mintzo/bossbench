@@ -1,5 +1,5 @@
 import type { AppCommand, AgentConfig } from '../../../packages/contracts/src/index';
-import { MAX_COMMAND_TIMEOUT_MS } from '../../../packages/contracts/src/index';
+import { MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../../packages/contracts/src/index';
 
 export function isLoopbackUrl(value: string): boolean {
   try {
@@ -64,6 +64,12 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
   if (v.type === 'reorderProject') {
     if ((v.beforeProjectId !== null && !text(v.beforeProjectId, 200)) || v.beforeProjectId === v.projectId)
       throw new Error('Choose another project or the end of the list.');
+    return;
+  }
+  if (v.type === 'renameProject') {
+    const name = typeof v.name === 'string' ? v.name.trim() : '';
+    if (!text(name, MAX_PROJECT_NAME_LENGTH) || /[\r\n\0]/.test(name))
+      throw new Error(`Enter a project name on one line, up to ${MAX_PROJECT_NAME_LENGTH} characters.`);
     return;
   }
   if (v.type === 'sendBossMessage') {

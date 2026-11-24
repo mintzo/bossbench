@@ -4,7 +4,7 @@ import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentSession, AppCommand, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
-import { PLAN_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
+import { PLAN_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../contracts/src/index.js';
 import { assertTask, canMoveToBacklog, parsePlan, structuredOutput } from '../../domain/src/index.js';
 import { BOSS_CHAT_PROMPT, parseBossChatResponse } from '../../domain/src/chat.js';
 import { RepositoryError, RepositoryService, git as repositoryCommand } from '../../git/src/index.js';
@@ -39,6 +39,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('connectProject'), ...common, path: z.string().min(1), provider: configSchema.shape.provider, name: z.string().optional(), recipe: recipeSchema.optional() }).strict(),
   z.object({ type: z.literal('refreshProviders'), ...common }).strict(),
   z.object({ type: z.literal('reorderProject'), ...common, projectId: z.string().min(1).max(200), beforeProjectId: z.string().min(1).max(200).nullable() }).strict(),
+  z.object({ type: z.literal('renameProject'), ...common, projectId: z.string().min(1).max(200), name: z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH).regex(/^[^\r\n\0]+$/) }).strict(),
   z.object({ type: z.literal('createSample'), ...common, provider: configSchema.shape.provider }).strict(),
   z.object({ type: z.literal('sendBossMessage'), ...common, projectId:z.string(), message:z.string().trim().min(1).max(20000) }).strict(),
   ...(['retryBossMessage','cancelBossMessage'] as const).map(type=>z.object({type:z.literal(type),...common,projectId:z.string(),turnId:z.string()}).strict()),
@@ -86,6 +87,7 @@ export class BossbenchRuntime {
   private allowances: ProviderAllowance[] = [];
   private gitReadiness: {ready:boolean;version?:string;message?:string} = {ready:false};
   private db!: DatabaseSync;
+  private initialized = false;
   private closed = false;
   private globalQueue: Promise<unknown> = Promise.resolve();
   constructor(private readonly options: RuntimeOptions) {
@@ -127,6 +129,8 @@ export class BossbenchRuntime {
       }
     }
     await this.pump();
+    this.initialized = true;
+    this.emit();
   }
   private async reconcileTask(ctx:ProjectContext,task:Task,resumeQueued:boolean):Promise<boolean> {
     let changed=false;
@@ -186,7 +190,11 @@ export class BossbenchRuntime {
   }
   private configuration(ctx: ProjectContext, task: Task): AgentConfig { return structuredClone(task.configurationMode === 'inherit' ? ctx.record.defaults : task.configuration); }
   subscribe(listener: (snapshot: Snapshot) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-  private emit(): void { void this.snapshot().then(snapshot => { for (const listener of this.listeners) listener(snapshot); }); }
+  private emit(): void {
+    // Provider discovery and project reconciliation can emit while the project list is still incomplete.
+    if (!this.initialized) return;
+    void this.snapshot().then(snapshot => { for (const listener of this.listeners) listener(snapshot); });
+  }
   private activityChanged = (): void => {
     // Text/token bursts must not cause a snapshot (and archive reads) for every delta.
     if (this.closed || this.activityTimer) return;
@@ -301,6 +309,21 @@ export class BossbenchRuntime {
     }
     const ctx = this.context(command.projectId);
     if(ctx.record.commandIds.includes(command.commandId)) return this.snapshot();
+    if (command.type === 'renameProject') {
+      await this.mutate(ctx, async () => {
+        if (ctx.record.commandIds.includes(command.commandId)) return;
+        const renamed = {
+          ...ctx.record,
+          name: command.name,
+          revision: ctx.record.revision + 1,
+          commandIds: [...ctx.record.commandIds, command.commandId],
+        };
+        await ctx.store.save(renamed, 'Rename project');
+        ctx.record = renamed;
+        this.emit();
+      });
+      return this.snapshot();
+    }
     if(command.type==='sendBossMessage' || command.type==='retryBossMessage' || command.type==='cancelBossMessage') {await this.chatCommand(ctx,command);await this.pump();return this.snapshot();}
     if (command.type === 'archiveTask' || command.type === 'restoreTask') { await this.archiveCommand(ctx,command); return this.snapshot(); }
     let dispatch: { taskId: string; integration: boolean } | undefined;

@@ -24,6 +24,14 @@ describe('desktop security boundaries', () => {
     }
     expect(() => validateCommand({ ...command, projectId: undefined })).toThrow();
   });
+  it('requires a nonblank project name for a rename', () => {
+    const command = { type: 'renameProject', commandId: 'c', projectId: 'p', name: '  Field notes  ' };
+    expect(() => validateCommand(command)).not.toThrow();
+    for (const name of [undefined, '', ' \t ', 3, 'Two\nlines', 'x'.repeat(201)]) {
+      expect(() => validateCommand({ ...command, name })).toThrow();
+    }
+    expect(() => validateCommand({ ...command, projectId: undefined })).toThrow();
+  });
   it('accepts project conversation commands without a task and rejects malformed messages or reply IDs', () => {
     const send = { type: 'sendBossMessage', commandId: 'c', projectId: 'p', message: 'What should we focus on?' };
     expect(() => validateCommand(send)).not.toThrow();
@@ -61,6 +69,7 @@ describe('desktop security boundaries', () => {
       connectProject: { type:'connectProject',commandId:'c',path:'/project',provider:'fake' },
       refreshProviders: { type:'refreshProviders',commandId:'c' },
       reorderProject: { type:'reorderProject',commandId:'c',projectId:'p',beforeProjectId:null },
+      renameProject: { type:'renameProject',commandId:'c',projectId:'p',name:'Field notes' },
       createSample: { type:'createSample',commandId:'c',provider:'fake' },
       createTask: { type:'createTask',commandId:'c',projectId:'p',description:'Do the work',start:true },
       sendBossMessage: { type:'sendBossMessage',commandId:'c',projectId:'p',message:'Hello' },
