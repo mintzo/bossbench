@@ -65,7 +65,12 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const checks = task.operation?.checks.length ? task.operation.checks : task.result?.checks;
   const passed = checks?.filter(check => check.status === 'passed').length ?? 0;
   const archivable = !task.parentTaskId && ['complete', 'cancelled'].includes(task.stage);
-  const menu = (ready || movable || archivable) && <details className="card-menu" ref={menuRef} onClick={event => {
+  const archiving = task.archiveState === 'archiving';
+  const archiveButton = archivable && <button type="button" className="secondary-button small" disabled={busy || archiving} onClick={onArchive}>
+    <Icon name="folder" size={14}/>{archiving ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task'}
+  </button>;
+  const cancelledArchive = archivable && task.stage === 'cancelled';
+  const menu = (ready || movable || cancelledArchive) && <details className="card-menu" ref={menuRef} onClick={event => {
     const button = (event.target as Element).closest('button');
     if (button && !button.disabled) event.currentTarget.open = false;
   }}>
@@ -73,7 +78,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     <div>
       {movable && <button disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
       {ready && <><button disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button disabled={busy} onClick={onRequestChanges}>Request changes</button></>}
-      {archivable && <button disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>Archive task</button>}
+      {cancelledArchive && <button disabled={busy || archiving} onClick={onArchive}>Archive task</button>}
     </div>
   </details>;
   return <AnimatedTaskCard data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {
@@ -103,11 +108,14 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     {(ready || ticketComplete && task.stage !== 'complete') && <div className="card-actions"><button className="secondary-button small" onClick={onOpen}>View result</button>{ready && <button className="complete-button" disabled={busy} onClick={onComplete}><Icon name="check" size={15}/> Complete</button>}</div>}
     {ticketComplete && task.stage !== 'complete' && <div className="complete-note"><Icon name="check" size={14}/> Verified · no review needed</div>}
     {task.stage === 'backlog' && <button className="card-start" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/> Start task<Icon name="arrow" size={14}/></button>}
-    {task.stage === 'cancelled' && <div className="card-actions">{!task.parentTaskId && <button className="secondary-button small" disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>{task.archiveState === 'archiving' ? 'Archiving…' : 'Archive task'}</button>}<button className="primary-button small" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/>{task.execution === 'running' ? 'Stopping…' : 'Restart task'}</button></div>}
-    {task.stage === 'complete' && <div className="completion-outcome">
-      <div className="complete-note"><Icon name="check" size={15}/> {commit ? 'Applied and verified' : 'Result accepted'}</div>
-      {commit && <span title={commit}><Icon name="branch" size={14}/>{project.primaryBranch} · <code>{commit.slice(0, 8)}</code></span>}
-      {passed > 0 && <span><Icon name="flask" size={14}/>{passed} {passed === 1 ? 'check' : 'checks'} passed</span>}
-    </div>}
+    {task.stage === 'cancelled' && <div className="card-actions">{archiveButton}<button className="primary-button small" disabled={busy || !canStartTask(task)} onClick={onStart}><Icon name="play" size={14}/>{task.execution === 'running' ? 'Stopping…' : 'Restart task'}</button></div>}
+    {task.stage === 'complete' && <>
+      <div className="completion-outcome">
+        <div className="complete-note"><Icon name="check" size={15}/> {commit ? 'Applied and verified' : 'Result accepted'}</div>
+        {commit && <span title={commit}><Icon name="branch" size={14}/>{project.primaryBranch} · <code>{commit.slice(0, 8)}</code></span>}
+        {passed > 0 && <span><Icon name="flask" size={14}/>{passed} {passed === 1 ? 'check' : 'checks'} passed</span>}
+      </div>
+      {archiveButton && <div className="card-actions completed-card-actions">{archiveButton}</div>}
+    </>}
   </AnimatedTaskCard>;
 }

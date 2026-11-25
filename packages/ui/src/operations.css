@@ -197,6 +197,7 @@
 .card-start, .card-actions { border-radius: 0 0 10px 10px; margin: 11px calc(-1 * var(--card-padding)) calc(-1 * var(--card-padding)); padding: 9px var(--card-padding); }
 .card-start { width: calc(100% + 2 * var(--card-padding)); color: #3958a8; font-size: 11px; }
 .card-actions .secondary-button, .card-actions .complete-button { font-size: 10px; }
+.completed-card-actions .secondary-button { min-height: 44px; font-size: 12px; }
 .completion-outcome { display: grid; gap: 5px; padding-top: 8px; }
 .completion-outcome .complete-note { border: 0; padding: 0; color: #17704b; font-size: 11px; font-weight: 650; }
 .completion-outcome > span { display: flex; align-items: center; gap: 5px; color: #4f607f; font-size: 11px; }

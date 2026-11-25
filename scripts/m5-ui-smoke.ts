@@ -58,8 +58,8 @@ try {
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await card().getByRole('button', { name: 'Complete', exact: true }).click();
   await expect.poll(async () => (await snapshot(page)).projects[0].tasks[0].stage, { timeout: 60000 }).toBe('complete');
-  await card().locator('.card-menu > summary').click();
-  await card().getByRole('button', { name: 'Archive task', exact: true }).click();
+  await page.locator('[data-column="complete"]').getByRole('button', { name: 'Archive task', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
   await expect.poll(async () => (await snapshot(page)).projects[0].tasks.length, { timeout: 60000 }).toBe(0);
   await page.getByRole('button', { name: /^Archived/ }).click();
   await expect(page.getByRole('button', { name: 'Restore', exact: true })).toBeVisible();
