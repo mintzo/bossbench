@@ -5,6 +5,7 @@ import { currentAction, heartbeatMissing, relativeTime, taskConfiguration } from
 import { summarizeRuns } from '../usage';
 import { AgentBadge } from './AgentBadge';
 import { LiveTaskProgress } from './LiveTaskProgress';
+import { AnimatedTaskCard } from './AnimatedTaskCard';
 import { elapsedActivity } from './TaskActivity';
 import { Icon } from './primitives';
 import './active-operation.css';
@@ -78,7 +79,7 @@ export function ActiveOperation({ task, project, providers, now, connected, onOp
   const since = inProgressSince(task, project.tasks, activity) ?? task.runs.findLast(run => run.status === 'running')?.startedAt;
   const configuration = taskConfiguration(task, project);
   const action = currentAction(task, activity, project.recipe);
-  return <article className="active-operation" data-live={live} aria-labelledby={titleId}>
+  return <AnimatedTaskCard className="active-operation" data-live={live} aria-labelledby={titleId}>
     <div className="active-operation-status">
       <span className={`task-stage ${live ? 'blue' : 'amber'}`} data-working={live}>
         {live ? <span className="working-dot"/> : <Icon name="alert" size={13}/>}{stalled ? 'Possibly stalled' : live ? 'Working now' : 'Reconnecting'}
@@ -91,5 +92,5 @@ export function ActiveOperation({ task, project, providers, now, connected, onOp
       <span className="active-operation-project" title={project.name}><Icon name="folder" size={13}/>{project.name}</span>
     </div>
     <LiveOperationDetails task={task} activity={activity} action={action} now={now} live={live} connected={connected} onOpenActivity={onOpenActivity}/>
-  </article>;
+  </AnimatedTaskCard>;
 }

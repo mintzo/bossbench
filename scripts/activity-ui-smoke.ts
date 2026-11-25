@@ -85,7 +85,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect(feed.getByRole('button', { name: /Running project checks/ })).toBeVisible();
   await expect(card.locator('.tool-ring')).toHaveCSS('animation-duration', '2.4s');
   await expect(page.locator('.provider-status .working-dot')).toHaveCount(1);
-  for (const name of ['action-enter', 'action-exit', 'phase-highlight', 'feed-row-update', 'feed-row-shift']) {
+  for (const name of ['action-enter', 'action-exit', 'phase-highlight', 'feed-row-enter', 'feed-row-update', 'feed-row-shift']) {
     await expect(page.locator('body')).toHaveAttribute('data-observed-motion', new RegExp(`\\b${name}\\b`));
   }
   await page.screenshot({ path: join(screenshots, 'bossbench-board.png'), animations: 'disabled' });

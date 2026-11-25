@@ -14,7 +14,7 @@ function subscribeToPreference(onChange: () => void) {
   return () => preference.removeEventListener('change', onChange);
 }
 
-export function motionTiming(element: HTMLElement, kind: 'feed' | 'phase'): KeyframeAnimationOptions {
+export function motionTiming(element: HTMLElement, kind: 'card' | 'feed' | 'phase'): KeyframeAnimationOptions {
   const styles = getComputedStyle(element);
   return {
     duration: Number.parseFloat(styles.getPropertyValue(`--motion-${kind}`)),

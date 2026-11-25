@@ -7,6 +7,7 @@ import { elapsedActivity } from './TaskActivity';
 import { AgentBadge } from './AgentBadge';
 import { LiveOperationDetails, OperationIdentity } from './ActiveOperation';
 import { AttentionDecision } from './AttentionDecision';
+import { AnimatedTaskCard } from './AnimatedTaskCard';
 
 interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
@@ -75,7 +76,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
       {archivable && <button disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>Archive task</button>}
     </div>
   </details>;
-  return <article data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {
+  return <AnimatedTaskCard data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {
     if (!(event.target as Element).closest('button, a, input, select, textarea, summary, .card-menu, .attention-reply')) onOpen();
   }} draggable={draggable} onDragStart={event => { if (!draggable) { event.preventDefault(); return; } event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; onDrag(); }} onDragEnd={onDragEnd}>
     {issue ? <AttentionDecision task={task} providerId={configuration.provider} now={now} busy={busy} menu={menu} onOpen={onOpen} onAnswer={onAnswer} onRecover={onRecover}/> : <>
@@ -108,5 +109,5 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
       {commit && <span title={commit}><Icon name="branch" size={14}/>{project.primaryBranch} · <code>{commit.slice(0, 8)}</code></span>}
       {passed > 0 && <span><Icon name="flask" size={14}/>{passed} {passed === 1 ? 'check' : 'checks'} passed</span>}
     </div>}
-  </article>;
+  </AnimatedTaskCard>;
 }

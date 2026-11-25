@@ -16,7 +16,7 @@ interface Props {
   onOpen: OpenProjectTask;
 }
 
-type RowPositions = Map<string, number>;
+type RowPositions = Map<string, { top: number; opacity: number }>;
 
 export class LiveFeedList extends React.Component<Props, Record<string, never>, RowPositions | null> {
   private list = React.createRef<HTMLOListElement>();
@@ -45,7 +45,10 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
     const next = this.props.events;
     if (old.length === next.length && old.every((event, index) => eventVersion(event) === eventVersion(next[index]!))) return null;
     // Measure the displayed positions, including any transition already in progress.
-    return new Map([...list.children].map(row => [(row as HTMLElement).dataset.eventKey!, row.getBoundingClientRect().top]));
+    return new Map([...list.children].map(row => [(row as HTMLElement).dataset.eventKey!, {
+      top: row.getBoundingClientRect().top,
+      opacity: Number(getComputedStyle(row).opacity),
+    }]));
   }
 
   componentDidUpdate(previous: Props, _state: unknown, positions: RowPositions | null) {
@@ -55,27 +58,44 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
       this.cancelMotion();
       list.scrollTop = 0;
     }
+    if (previous.connected && !this.props.connected) this.cancelMotion();
     if (!positions) return;
     this.cancelMotion();
     const old = new Map(previous.events.map(event => [eventKey(event), eventVersion(event)]));
-    const timing = motionTiming(list, 'feed');
+    const timing = { ...motionTiming(list, 'feed'), fill: 'backwards' } as const;
     const rows = [...list.children].map((row, index) => {
       const top = row.getBoundingClientRect().top;
       const event = this.props.events[index]!;
+      const position = positions.get(eventKey(event));
       return {
         row,
-        added: !old.has(eventKey(event)),
+        position,
         changed: old.get(eventKey(event)) !== eventVersion(event),
-        shift: (positions.get(eventKey(event)) ?? top - 8) - top,
+        shift: position ? position.top - top : 0,
       };
     });
-    for (const { row, added, changed, shift } of rows) {
-      if (!changed && Math.abs(shift) < 1) continue;
-      const animation = row.animate([
-        { transform: `translateY(${shift}px)`, opacity: added ? 0.55 : 1, backgroundColor: changed ? '#e7efff' : 'transparent' },
-        { transform: 'translateY(0)', opacity: 1, backgroundColor: 'transparent' },
-      ], timing);
-      animation.id = changed ? 'feed-row-update' : 'feed-row-shift';
+    for (const { row, position, changed, shift } of rows) {
+      if (!position) {
+        // Let the existing rows make room before the new event becomes visible.
+        row.animate([
+          { transform: 'translateY(-10px)', opacity: 0 },
+          { transform: 'translateY(-8px)', opacity: 0, offset: .22 },
+          { transform: 'translateY(0)', opacity: 1 },
+        ], timing).id = 'feed-row-enter';
+        continue;
+      }
+      if (Math.abs(shift) >= 1 || position.opacity < 1) {
+        row.animate([
+          { transform: `translateY(${shift}px)`, opacity: position.opacity },
+          { transform: 'translateY(0)', opacity: 1 },
+        ], timing).id = 'feed-row-shift';
+      }
+      if (changed) {
+        row.querySelector('.feed-copy')!.animate([
+          { transform: 'translateY(4px)', opacity: .5 },
+          { transform: 'translateY(0)', opacity: 1 },
+        ], timing).id = 'feed-row-update';
+      }
     }
   }
 

@@ -15,7 +15,7 @@ function ActionLine({ icon, label, detail, motion, onAnimationEnd }: ActionLine 
 }) {
   return <div className="action-line" data-motion={motion} aria-hidden={motion === 'exit' || undefined} onAnimationEnd={onAnimationEnd}>
     <Icon name={icon} size={17}/>
-    <span><strong>{label}</strong>{detail && <small title={detail}>{detail}</small>}</span>
+    <span><strong title={label}>{label}</strong>{detail && <small title={detail}>{detail}</small>}</span>
   </div>;
 }
 

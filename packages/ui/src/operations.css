@@ -6,7 +6,8 @@
   --blue: #3156e8;
   --border: #dfe5f0;
   --motion-action: 225ms;
-  --motion-feed: 250ms;
+  --motion-card: 260ms;
+  --motion-feed: 300ms;
   --motion-phase: 400ms;
   --motion-heartbeat: 2400ms;
   --motion-ease: cubic-bezier(.22, .65, .25, 1);
@@ -116,6 +117,7 @@
   border-radius: 11px;
   box-shadow: 0 2px 5px #21365c0a;
 }
+.task-card-content { display: flow-root; }
 .task-card.working-card { --card-padding: 14px; border-color: #8ca6ff; box-shadow: 0 0 0 1px #b5c6ff, 0 7px 18px #294bc31a; }
 .task-card.needs-attention { border-color: #dce2eb; }
 .card-topline { gap: 4px; margin-bottom: 10px; }
