@@ -36,7 +36,7 @@
 .attention-meta .card-menu { margin-left: auto; }
 .attention-badge, .attention-agent { display: inline-flex; align-items: center; gap: 6px; }
 .attention-badge { padding: 5px 8px; border-radius: 6px; background: #fff1d8; color: #815015; font-weight: 670; }
-.attention-decision[data-tone='recovery'] .attention-badge { background: #ffedce; color: #7e4711; }
+.attention-decision[data-tone='recovery'] .attention-badge { background: #fae7e3; color: #933d37; }
 .attention-decision[data-tone='permission'] .attention-badge { background: #f0edfe; color: #564193; }
 .attention-agent { color: #354359; font-weight: 650; }
 .attention-agent svg { width: 14px; height: 14px; }
@@ -58,8 +58,8 @@
 }
 .attention-prompt svg { margin-top: 2px; color: #536887; }
 .attention-prompt strong { display: block; color: #34445e; margin-bottom: 3px; }
-.attention-decision[data-tone='recovery'] .attention-prompt { background: #fbf6ed; }
-.attention-decision[data-tone='recovery'] .attention-prompt svg { color: #965d22; }
+.attention-decision[data-tone='recovery'] .attention-prompt { background: #fdf3ef; }
+.attention-decision[data-tone='recovery'] .attention-prompt svg { color: #ad4c3d; }
 .attention-decision .details-link { margin-bottom: -8px; }
 
 .question-actions { min-width: 0; }

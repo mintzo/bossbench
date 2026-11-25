@@ -27,7 +27,7 @@ try {
   await expect(page.getByRole('button', { name: 'Try the sample', exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(topbar).toHaveCSS('app-region', 'drag');
   const project = (await send({ type: 'createSample', commandId: randomUUID(), provider: 'fake' })).projects[0];
-  for (let i = 1; i <= 12; i++) {
+  for (let i = 1; i <= 18; i++) {
     await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: `Backlog item ${i}: polish the workspace experience.`, start: false });
   }
   await expect(navigation).toBeVisible();

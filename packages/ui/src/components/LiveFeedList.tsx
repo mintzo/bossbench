@@ -5,10 +5,11 @@ import { Icon } from './primitives';
 import type { OpenProjectTask } from './Operations';
 
 const eventKey = (event: FeedEvent) => `${event.project.id}/${event.task.id}/${event.id}`;
-const eventVersion = (event: FeedEvent) => JSON.stringify([eventKey(event), event.label, event.tone, event.detail]);
+const eventVersion = (event: FeedEvent) => JSON.stringify([eventKey(event), event.label, event.tone, event.category, event.detail]);
 
 interface Props {
   events: FeedEvent[];
+  filter?: string;
   workspace: boolean;
   connected: boolean;
   now: number;
@@ -39,7 +40,7 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
 
   getSnapshotBeforeUpdate(previous: Props): RowPositions | null {
     const list = this.list.current;
-    if (!list || list.scrollTop > 0 || this.preference?.matches || !previous.connected || !this.props.connected) return null;
+    if (!list || list.scrollTop > 0 || this.preference?.matches || !previous.connected || !this.props.connected || previous.filter !== this.props.filter) return null;
     const old = previous.events;
     const next = this.props.events;
     if (old.length === next.length && old.every((event, index) => eventVersion(event) === eventVersion(next[index]!))) return null;
@@ -49,7 +50,12 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
 
   componentDidUpdate(previous: Props, _state: unknown, positions: RowPositions | null) {
     const list = this.list.current;
-    if (!list || !positions) return;
+    if (!list) return;
+    if (previous.filter !== this.props.filter) {
+      this.cancelMotion();
+      list.scrollTop = 0;
+    }
+    if (!positions) return;
     this.cancelMotion();
     const old = new Map(previous.events.map(event => [eventKey(event), eventVersion(event)]));
     const timing = motionTiming(list, 'feed');
@@ -75,14 +81,24 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
 
   render() {
     const { events, now, onOpen, workspace } = this.props;
-    return <ol ref={this.list} className="feed-list" hidden={!events.length}>{events.map(event => <li key={eventKey(event)} data-event-key={eventKey(event)}>
-      <button className="feed-event" onClick={() => onOpen(event.project.id, event.task.id, true)}>
-        <span className={`signal-icon ${event.tone}`}><Icon name={event.icon} size={15}/></span>
-        <span className="feed-copy"><strong>{event.label}</strong><span title={event.task.title}>{workspace ? `${event.project.name} · ` : ''}{event.task.title}</span>
-          {event.detail && <code title={event.detail}>{event.detail}</code>}
-        </span>
-        <time dateTime={event.at} title={new Date(event.at).toLocaleString()}>{relativeTime(event.at, now)}</time>
-      </button>
-    </li>)}</ol>;
+    return <ol ref={this.list} className="feed-list" aria-label="Events, newest first" hidden={!events.length}>
+      {events.map((event, index) => {
+        const previous = events[index - 1];
+        const groupStart = previous?.project.id !== event.project.id || previous.task.id !== event.task.id;
+        const context = workspace ? `${event.project.name} · ${event.task.title}` : event.task.title;
+        const recent = index === 0 && now - Date.parse(event.at) < 15_000;
+        return <li key={eventKey(event)} data-event-key={eventKey(event)} data-group-start={groupStart}>
+          {groupStart && <span className="feed-group-title" title={context}>{context}</span>}
+          <button type="button" className="feed-event" data-recent={recent} onClick={() => onOpen(event.project.id, event.task.id, true)}>
+            <span className="feed-event-mark" data-tone={event.tone}><Icon name={event.icon} size={15}/></span>
+            <span className="feed-copy">
+              <strong>{event.label}</strong><span className="sr-only">{context}</span>
+              {event.detail && <code title={event.detail}>{event.detail}</code>}
+            </span>
+            <time dateTime={event.at} title={new Date(event.at).toLocaleString()}>{relativeTime(event.at, now)}</time>
+          </button>
+        </li>;
+      })}
+    </ol>;
   }
 }

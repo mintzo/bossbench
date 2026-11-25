@@ -31,13 +31,18 @@ function CurrentAction({ action, detail, live, animate }: { action: ReturnType<t
   }
   const outgoing = display.outgoing;
   return <div className="current-action" data-live={live}>
-    <div className="action-stack" aria-live="polite" aria-atomic="true">
-      {outgoing && <ActionLine {...outgoing} motion="exit" onAnimationEnd={() => {
-        setDisplay(previous => previous.outgoing === outgoing ? { ...previous, outgoing: undefined } : previous);
-      }}/>}
-      <ActionLine key={signature} {...line} motion={outgoing ? 'enter' : undefined}/>
+    <div className="operation-action-heading">
+      <span>{live ? 'Current action' : 'Last known action'}</span><span className="operation-phase" aria-label={`Current phase ${action.phase}`}>{action.phase}</span>
     </div>
-    {live && action.toolRunning && <span className="tool-ring" role="img" aria-label="Tool running"/>}
+    <div className="operation-action-body">
+      <div className="action-stack" aria-live="polite" aria-atomic="true">
+        {outgoing && <ActionLine {...outgoing} motion="exit" onAnimationEnd={() => {
+          setDisplay(previous => previous.outgoing === outgoing ? { ...previous, outgoing: undefined } : previous);
+        }}/>}
+        <ActionLine key={signature} {...line} motion={outgoing ? 'enter' : undefined}/>
+      </div>
+      {live && action.toolRunning && <span className="tool-ring" role="img" aria-label="Tool running"/>}
+    </div>
   </div>;
 }
 

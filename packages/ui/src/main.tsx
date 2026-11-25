@@ -14,12 +14,15 @@ import { TaskDetail, type TaskDetailTab } from './components/TaskDetail';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { UsagePanel } from './components/UsagePanel';
-import { ActivityToggle, LiveFeed, NowView, OperationsBar } from './components/Operations';
+import { ActivityToggle, OperationsBar } from './components/Operations';
+import { LiveFeed } from './components/EventStream';
+import { MissionControl } from './components/MissionControl';
 import { heartbeatMissing, isWorking, projectFeed, taskConfiguration } from './operations';
 import './styles.css';
 import './features.css';
 import './chat.css';
 import './operations.css';
+import './operations-console.css';
 import './attention.css';
 import './components/task-detail.css';
 
@@ -196,15 +199,15 @@ function App() {
   const populated = lanes.filter(lane => lane.tasks.length);
   const empty = lanes.filter(lane => !lane.tasks.length);
   const attentionInbox = populated.length === 1 && populated[0].id === 'attention';
-  const laneWidths = populated.length === 1 ? 'minmax(254px, 430px)' : populated.map(lane => {
+  const laneWidths = populated.map(lane => {
     if (lane.id === 'attention') return 'minmax(310px, 1.5fr)';
-    if (lane.id === 'progress') return 'minmax(254px, 1.25fr)';
-    return 'minmax(180px, 1fr)';
+    if (lane.id === 'progress') return 'minmax(275px, 1.25fr)';
+    return 'minmax(195px, 1fr)';
   }).join(' ');
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
     children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
-    onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
+    onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onOpenActivity={taskId => openTask(taskId, undefined, 'activity')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onAnswer={answer => answerTask(task, answer)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onRecover={action => recoverTask(task, action)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
@@ -241,22 +244,22 @@ function App() {
       })}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : project?.name || 'Getting started'}</strong></div><span className="local-badge"><span className="status-dot green"/> Local workspace</span></header>
+      <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : view === 'now' ? 'Mission Control' : project?.name || 'Getting started'}</strong></div>{!project && <span className="local-badge"><span className="status-dot green"/> Local workspace</span>}</header>
       {project && <nav className="project-tabs" aria-label="Project navigation"><div className="tabs"><button className={`tab ${view === 'board' ? 'active' : ''}`} aria-current={view === 'board' ? 'page' : undefined} onClick={() => setView('board')}><Icon name="grid" size={16}/> Board</button><button className={`tab ${view === 'now' ? 'active' : ''}`} aria-current={view === 'now' ? 'page' : undefined} onClick={() => setView('now')}><Icon name="activity" size={16}/> Now</button><button className="tab" onClick={() => setPanel('boss')}><Icon name="chat" size={16}/> Talk to Boss</button><button className="tab" onClick={() => setPanel('status')}><Icon name="activity" size={16}/> Project status</button><button className="tab" onClick={() => setPanel('archive')}><Icon name="folder" size={16}/> Archived{project.archives?.length ? ` (${project.archives.length})` : ''}</button></div><div className="project-actions"><button className="tab settings-tab" onClick={() => setPanel('settings')}><Icon name="settings" size={16}/> Settings</button><button className="primary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add task</button></div></nav>}
       <div className="workspace-content" key={view === 'now' ? 'now' : project?.id || 'welcome'}>
       {error && <div className="error-banner" role="alert"><Icon name="alert"/><span>{error}</span><button className="text-button" onClick={() => void refresh()}>Reconnect</button><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={16}/></button></div>}
       {loading && !snapshot ? <div className="center-state"><div className="spinner"/><h2>Opening your workspace</h2><p>Connecting to your local team…</p></div> : !snapshot ? <div className="center-state"><div className="empty-symbol"><Icon name="folder" size={30}/></div><h1>Your workspace is offline</h1><p>Launch the desktop app to work with your local agents and repositories.</p><button className="primary-button" onClick={() => void refresh()}><Icon name="retry"/> Try again</button></div> : !project ? <div className="welcome"><span className="eyebrow">A LITTLE DIRECTION. A LOT OF PROGRESS.</span><h1>Make room for<br/>your next big idea.</h1><p>Bring a project. Tell Boss what you want to achieve.<br/>Your team will take it from there.</p><div className="welcome-readiness">{snapshot.readiness?.git.ready === false && <div className="detail-error"><Icon name="alert"/><div><strong>Git needs setup</strong><p>{snapshot.readiness.git.message || "Install Git or the macOS command line tools, then refresh connections."}</p><button className="text-button" disabled={busy} onClick={refreshProviders}>Refresh connections</button></div></div>}</div><div className="welcome-actions"><button className="primary-button" onClick={() => setPanel('connect')}><Icon name="folder"/> Connect a project</button><button className="secondary-button" disabled={busy || snapshot.readiness?.git.ready === false} onClick={() => void send({ type: 'createSample', commandId: id(), provider: 'fake' })}>Try the sample <Icon name="arrow"/></button></div><div className="welcome-steps"><div><span>01</span><h3>Describe the outcome</h3><p>Boss turns your idea into a clear plan.</p></div><div><span>02</span><h3>Let your team work</h3><p>Follow the progress, answer what matters.</p></div><div><span>03</span><h3>Make it complete</h3><p>Review if you like. Apply when you’re ready.</p></div></div><div className="welcome-footnote"><Icon name="spark" size={16}/> The sample uses a demo agent. No account required.</div></div> : <>
         <div className={`operations-layout${activityOpen ? '' : ' activity-collapsed'}`}>
+          <OperationsBar projects={viewProjects} providers={snapshot.providers} workerHealth={workerHealth} events={viewEvents} connected={connected} workspace={view === 'now'} now={now} onOpen={openProjectTask}/>
           <div className="operations-main">
-            <OperationsBar projects={viewProjects} events={viewEvents} connected={connected} now={now} onOpen={openProjectTask}/>
-            {view === 'now' ? <NowView projects={projects} providers={snapshot.providers} now={now} onOpen={openProjectTask}/> : <>
+            {view === 'now' ? <MissionControl projects={projects} providers={snapshot.providers} connected={connected} now={now} onOpen={openProjectTask}/> : <>
               {ticketQuestions.length > 0 && <section className="attention-strip" aria-label="Needs your answer"><span><span className="status-dot amber"/> Needs your answer</span>{ticketQuestions.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
               {ticketRecoveries.length > 0 && <section className="attention-strip recovery-strip" aria-label="Recovery needed"><span><Icon name="alert" size={14}/> Needs attention</span>{ticketRecoveries.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
               <div className="board-toolbar"><div><h1>{attentionInbox ? 'Attention inbox' : 'Task board'}</h1><span className={attentionInbox ? 'inbox-count' : undefined}>{rootTasks.length} {attentionInbox ? 'to review' : rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount > 0 && ` · ${ticketCount} tickets`}</span></div>
                 <div className="board-tools"><span className="updated" title="Primary branch"><Icon name="branch" size={14}/>{project.primaryBranch}</span><ActivityToggle open={activityOpen} onToggle={toggleBoardActivity}/></div>
               </div>
-              <section className={`board${attentionInbox ? ' attention-inbox' : ''}`} aria-label="Task board">
-                {populated.length > 0 && <div className="populated-lanes" style={attentionInbox ? undefined : { gridTemplateColumns: laneWidths }}>{populated.map(renderLane)}</div>}
+              <section className={`board${populated.length === 1 ? ' single-lane' : ''}${attentionInbox ? ' attention-inbox' : ''}`} aria-label="Task board">
+                {populated.length > 0 && <div className="populated-lanes" style={populated.length === 1 ? undefined : { gridTemplateColumns: laneWidths }}>{populated.map(renderLane)}</div>}
                 {empty.length > 0 && <div className="collapsed-lanes" aria-label="Empty columns">{empty.map(renderLane)}</div>}
                 {!populated.length && <div className="empty-board"><p>There are no tasks on this board yet.</p><button className="secondary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={15}/> Add a task</button></div>}
               </section>

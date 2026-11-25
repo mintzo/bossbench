@@ -12,7 +12,7 @@ export const columns = [
   { id: 'backlog', label: 'Backlog', description: 'Ideas for when you’re ready', dot: 'slate' },
   { id: 'progress', label: 'In progress', description: 'Your team is on it', dot: 'blue' },
   { id: 'attention', label: 'Needs attention', description: 'See what is needed from you', dot: 'amber' },
-  { id: 'results', label: 'Ready for review', description: 'Inspect or complete directly', dot: 'amber' },
+  { id: 'results', label: 'Ready for review', description: 'Inspect or complete directly', dot: 'violet' },
   { id: 'complete', label: 'Complete', description: 'Applied and verified', dot: 'green' },
 ] as const;
 export type ColumnId = typeof columns[number]['id'];

@@ -1,6 +1,6 @@
 import type { ActivityEntry, ProjectRecipe, ProjectView, Task, TaskActivity } from '../../contracts/src/index';
 import { nextTaskAgentRole, taskAgentConfiguration } from '../../contracts/src/agents';
-import { hasRunningTickets, needsAttention } from './model';
+import { hasRunningTickets, needsAnswer, needsAttention } from './model';
 
 export const phases = ['Plan', 'Build', 'Test', 'Verify', 'Apply'] as const;
 type Phase = (typeof phases)[number];
@@ -99,30 +99,57 @@ export interface FeedEvent {
   at: string;
   label: string;
   detail?: string;
-  tone: 'blue' | 'green' | 'amber' | 'slate';
-  icon: 'activity' | 'check' | 'alert' | 'clock' | 'code' | 'branch' | 'flask';
+  category: 'activity' | 'active' | 'errors' | 'decisions' | 'completions';
+  tone: 'blue' | 'green' | 'amber' | 'red' | 'slate' | 'violet';
+  icon: 'activity' | 'check' | 'alert' | 'clock' | 'code' | 'branch' | 'flask' | 'chat' | 'retry' | 'spark';
 }
 
 export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
   const events: FeedEvent[] = [];
   for (const project of projects) for (const task of project.tasks) {
     const activity = project.taskActivity?.[task.id];
-    const current = isWorking(task) ? activity?.entries.findLast(entry => entry.status === 'running') : undefined;
+    const working = isWorking(task);
+    const current = working ? activity?.entries.findLast(entry => entry.status === 'running') : undefined;
     for (const entry of activity?.entries ?? []) {
       if (entry.status === 'running' && entry !== current) continue;
       if (entry.status === 'interrupted' && entry.parentId) continue;
+      const failed = entry.status === 'failed';
+      const running = entry.status === 'running';
+      const milestone = entry.status === 'complete' && (entry.kind === 'check' || entry.kind === 'capture' || !!entry.role && !entry.kind && !entry.parentId);
       events.push({
         id: entry.id, project, task, at: entry.updatedAt, label: activityLabel(entry),
-        detail: /^(Editing|Writing) file/.test(entry.label) ? entry.detail : undefined,
-        tone: entry.status === 'failed' ? 'amber' : entry.status === 'running' ? 'blue' : entry.status === 'interrupted' ? 'slate' : 'green',
-        icon: entry.status === 'failed' ? 'alert' : entry.kind === 'check' ? 'flask' : entry.detail ? 'code' : entry.status === 'complete' ? 'check' : 'activity',
+        detail: entry.kind === 'check' || /^(Editing|Writing) file/.test(entry.label) ? entry.detail : undefined,
+        category: failed ? 'errors' : running ? 'active' : milestone ? 'completions' : 'activity',
+        tone: failed ? 'red' : running ? 'blue' : milestone ? 'green' : 'slate',
+        icon: failed ? 'alert' : entry.kind === 'check' ? 'flask' : entry.detail ? 'code' : milestone ? 'check' : 'activity',
       });
+    }
+    if (working && !activity?.entries.length) {
+      const transition = task.timing?.transitions.at(-1);
+      const run = task.runs.findLast(candidate => candidate.status === 'running');
+      const at = activity?.lastEventAt ?? run?.startedAt ?? (transition?.state === 'working' ? transition.at : undefined);
+      if (at) {
+        events.push({ id: `${task.id}-working`, project, task, at, label: currentAction(task, activity, project.recipe).label, category: 'active', tone: 'blue', icon: 'activity' });
+      }
+    }
+    let awaitingResume = false;
+    for (const [index, transition] of (task.timing?.transitions ?? []).entries()) {
+      if (transition.state === 'working' && awaitingResume) {
+        events.push({ id: `${task.id}-resumed-${index}`, project, task, at: transition.at, label: 'Work resumed', category: 'activity', tone: 'blue', icon: 'retry' });
+      }
+      if (transition.state !== 'waiting') awaitingResume = transition.state === 'blocked';
+    }
+    for (const entry of task.history) {
+      // The runtime records submitted answers in history even after the intervention closes.
+      if (entry.message.startsWith('You: ')) {
+        events.push({ id: entry.id, project, task, at: entry.at, label: 'Answer received', category: 'decisions', tone: 'amber', icon: 'chat' });
+      }
     }
     if (task.result && task.evidence === 'ready') {
       events.push({
         id: task.result.id, project, task, at: task.result.createdAt,
         label: task.parentTaskId ? 'Ticket verified' : 'Result ready for review',
-        tone: 'green', icon: 'check',
+        category: 'completions', tone: task.parentTaskId ? 'green' : 'violet', icon: task.parentTaskId ? 'check' : 'spark',
       });
     }
     if (task.stage === 'complete' && !task.parentTaskId) {
@@ -130,14 +157,15 @@ export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
       events.push({
         id: `${task.id}-complete`, project, task, at: task.timing?.transitions.findLast(event => event.stage === 'complete')?.at ?? task.updatedAt,
         label: commit ? `Changes applied to ${project.primaryBranch}` : 'Result accepted',
-        detail: commit?.slice(0, 8), tone: 'green', icon: commit ? 'branch' : 'check',
+        detail: commit?.slice(0, 8), category: 'completions', tone: 'green', icon: commit ? 'branch' : 'check',
       });
     }
     if (needsAttention(task)) {
+      const decision = needsAnswer(task);
       events.push({
         id: task.intervention?.id ?? `${task.id}-attention`, project, task, at: task.intervention?.createdAt ?? task.updatedAt,
         label: task.intervention?.kind === 'permission' ? 'Permission needed' : task.intervention?.kind === 'question' ? 'Needs your input' : 'Recovery needed',
-        tone: 'amber', icon: 'alert',
+        category: decision ? 'decisions' : 'errors', tone: decision ? 'amber' : 'red', icon: decision ? 'chat' : 'alert',
       });
     }
   }
