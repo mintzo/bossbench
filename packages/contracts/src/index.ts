@@ -38,9 +38,11 @@ export interface RepairReassessment {
   summary?: string; instructions?: string; question?: string;
 }
 export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance }
-export interface Intervention { id: string; kind: 'question' | 'recovery' | 'permission'; prompt: string; choices: string[]; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
+export interface AnswerChoiceDetail { answer: string; description: string; mode: 'direct' | 'details' | 'confirm' }
+export interface TaskQuestion { prompt: string; choices: string[]; choiceDetails?: AnswerChoiceDetail[] }
+export interface Intervention extends TaskQuestion { id: string; kind: 'question' | 'recovery' | 'permission'; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
-export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: { prompt: string; choices: string[] }; tickets?: PlannedTicket[]; delegationReason?: string }
+export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: TaskQuestion; tickets?: PlannedTicket[]; delegationReason?: string }
 export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number }
 export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
 /** A user-facing handoff, separate from implementation and verification notes. */
@@ -149,10 +151,16 @@ export interface BossbenchAPI {
   readArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<ArtifactContent>;
   saveArtifact?(projectId: string, taskId: string, resultId: string, artifactPath: string): Promise<void>;
 }
+export const QUESTION_SCHEMA = { type: 'object', additionalProperties: false, required: ['prompt', 'choices', 'choiceDetails'], properties: {
+  prompt: { type: 'string' }, choices: { type: 'array', items: { type: 'string' } },
+  choiceDetails: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['answer', 'description', 'mode'], properties: {
+    answer: { type: 'string' }, description: { type: 'string' }, mode: { type: 'string', enum: ['direct', 'details', 'confirm'] },
+  } } },
+} };
 export const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['title', 'summary', 'acceptanceCriteria', 'steps', 'question', 'tickets', 'delegationReason'], properties: {
   delegationReason: { type: ['string', 'null'] },
   title: { type: 'string' }, summary: { type: 'string' }, acceptanceCriteria: { type: 'array', items: { type: 'string' } }, steps: { type: 'array', items: { type: 'string' } },
-  question: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: ['prompt', 'choices'], properties: { prompt: { type: 'string' }, choices: { type: 'array', items: { type: 'string' } } } }] },
+  question: { anyOf: [{ type: 'null' }, QUESTION_SCHEMA] },
   tickets: { anyOf: [{ type:'null' }, { type:'array', maxItems:12, items: {
     type:'object', additionalProperties:false, required:['key','title','description','acceptanceCriteria','steps','dependsOn','resources'], properties: {
       key:{type:'string'}, title:{type:'string'}, description:{type:'string'}, acceptanceCriteria:{type:'array',items:{type:'string'}}, steps:{type:'array',items:{type:'string'}}, dependsOn:{type:'array',items:{type:'string'}}, resources:{type:'array',items:{type:'string'}}

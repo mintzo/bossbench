@@ -73,7 +73,9 @@ try {
   const startFromCommit = 'Start from the last commit';
   const answerChoice = card.getByRole('button', { name: startFromCommit, exact: true });
   await expect(answerChoice).toBeEnabled();
-  await card.getByRole('button', { name: /Your checkout has uncommitted changes/ }).click();
+  await expect(card.getByText('Recovery required', { exact: true })).toBeVisible();
+  await expect(answerChoice).toHaveAccessibleDescription('Your uncommitted edits stay in the original checkout.');
+  await card.getByRole('button', { name: 'View task details' }).click();
   await expect(drawer.getByRole('button', { name: startFromCommit, exact: true })).toBeEnabled();
   await closeDrawer();
   await answerChoice.click();

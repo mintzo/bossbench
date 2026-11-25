@@ -16,6 +16,8 @@ interface OperationProps {
   onOpen: OpenProjectTask;
 }
 
+const activityPanelId = 'live-activity-panel';
+
 function projectWork(projects: ProjectView[]) {
   return projects.flatMap(project => project.tasks.map(task => ({ project, task, activity: project.taskActivity?.[task.id] })));
 }
@@ -45,14 +47,35 @@ export function OperationsBar({ projects, events, connected, now, onOpen }: Oper
   </section>;
 }
 
-export function LiveFeed({ events, connected, now, onOpen, workspace = false }: Omit<OperationProps, 'projects'> & { workspace?: boolean }) {
-  return <aside className="live-feed" aria-labelledby="feed-title">
+export function ActivityToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return <button type="button" className="activity-toggle" aria-expanded={open} aria-controls={activityPanelId} onClick={onToggle}>
+    <Icon name="activity" size={16}/>{open ? 'Hide activity' : 'Show activity'}
+  </button>;
+}
+
+export function LiveFeed({ projects, events, connected, now, onOpen, workspace = false, hidden = false }: OperationProps & { workspace?: boolean; hidden?: boolean }) {
+  const work = projectWork(projects);
+  const running = work.filter(({ task }) => isWorking(task));
+  const active = connected && running.some(({ activity }) => !heartbeatMissing(activity, now));
+  const stalled = connected && !active && running.length > 0;
+  const lastEvent = work.reduce((latest, { activity }) => {
+    const at = activity?.lastEventAt;
+    return at && (!latest || Date.parse(at) > Date.parse(latest)) ? at : latest;
+  }, events[0]?.at);
+
+  return <aside id={activityPanelId} className="live-feed" aria-labelledby="feed-title" hidden={hidden}>
     <header className="feed-header">
       <div><Icon name="activity" size={19}/><h2 id="feed-title">Live activity</h2></div>
-      <span className={`connection-pill ${connected ? 'green' : 'amber'}`}><span className={`status-dot ${connected ? 'green' : 'amber'}`}/>{connected ? 'Live' : 'Offline'}</span>
+      <span className={`connection-pill ${connected ? 'green' : 'amber'}`}><span className={`status-dot ${connected ? 'green' : 'amber'}`}/>{connected ? 'Connected' : 'Reconnecting'}</span>
     </header>
-    <p className="feed-scope">{workspace ? 'Across your workspace' : 'This project'}</p>
-    <LiveFeedList events={events.slice(0, 12)} connected={connected} workspace={workspace} now={now} onOpen={onOpen}/>
+    <div className="feed-summary">
+      <span className="feed-worker" data-active={active}>
+        <span className={active ? 'working-dot' : `status-dot ${stalled ? 'amber' : 'slate'}`}/>
+        {active ? 'Worker active' : stalled ? 'Heartbeat missing' : connected ? 'No active workers' : 'Worker status unavailable'}
+      </span>
+      {lastEvent && <span className="feed-last">Last event <time dateTime={lastEvent} title={new Date(lastEvent).toLocaleString()}>{relativeTime(lastEvent, now)}</time></span>}
+    </div>
+    <LiveFeedList events={events.slice(0, 12)} connected={connected && !hidden} workspace={workspace} now={now} onOpen={onOpen}/>
     {!events.length && <p className="feed-empty">Activity will appear here as tasks run, finish, or need your input.</p>}
   </aside>;
 }

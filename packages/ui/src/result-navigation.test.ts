@@ -18,7 +18,8 @@ function detail(selected: Task, initialResultId?: string, selectedProject = proj
   return renderToStaticMarkup(React.createElement(TaskDetail, { ...props, project: selectedProject }));
 }
 function buttonLabels(html: string): string[] {
-  return [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)].map(match => match[1].replace(/<[^>]*>/g, '').trim());
+  return [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map(([, attributes, content]) =>
+    attributes.match(/\baria-label="([^"]+)"/)?.[1] ?? content.replace(/<[^>]*>/g, '').trim());
 }
 function card(selected: Task, children: Task[] = [], taskActivity?: ProjectView['taskActivity']): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {

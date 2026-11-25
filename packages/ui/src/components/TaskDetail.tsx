@@ -11,6 +11,8 @@ import { TaskActivityPanel } from './TaskActivity';
 import { reassessingRepair, repairProgress } from '../recovery';
 import { TaskBrief } from './TaskBrief';
 import { TaskDetailHeader } from './TaskDetailHeader';
+import { QuestionActions } from './QuestionActions';
+import { taskConfiguration } from '../operations';
 
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
@@ -104,9 +106,9 @@ export function TaskDetail(props: Props) {
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
         <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>
         <h3>{task.intervention.prompt}</h3>
-        {task.intervention.kind === 'permission' && <p className="field-note">Permission to continue work is separate from accepting its result.</p>}
-        <div className="answer-choices">{task.intervention.choices.map(choice => <button className="secondary-button" key={choice} disabled={busy} onClick={() => void onAnswer(choice)}>{choice}</button>)}</div>
-        {task.intervention.kind === 'question' && <><label className="sr-only" htmlFor="custom-answer">Your answer</label><textarea id="custom-answer" rows={3} value={answer} onChange={event => setAnswer(event.target.value)} placeholder="Or share your answer…"/><button className="primary-button small" disabled={busy || !answer.trim()} onClick={async () => { if (await onAnswer(answer.trim())) setAnswer(''); }}>Send answer <Icon name="arrow" size={15}/></button></>}
+        {task.intervention.kind === 'permission'
+          ? <><p className="field-note">Permission to continue work is separate from accepting its result.</p><div className="answer-choices">{task.intervention.choices.map(choice => <button className="secondary-button" key={choice} disabled={busy} onClick={() => void onAnswer(choice)}>{choice}</button>)}</div></>
+          : <QuestionActions key={task.intervention.id} intervention={task.intervention} provider={providerNames[taskConfiguration(task, project).provider]} busy={busy} onAnswer={onAnswer}/>}
       </section>}
       {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes applied. Recovery needed.' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {childNeedingAttention && !attention && <div className="question-panel task-ticket-attention">

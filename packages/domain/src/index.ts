@@ -2,7 +2,12 @@ import { z } from 'zod';
 import type { BossPlan, Task } from '../../contracts/src/index.js';
 export { canMoveToBacklog } from './task-state.js';
 const ticketSchema = z.object({ key: z.string().min(1).max(100), title: z.string().min(1).max(200), description: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), dependsOn: z.array(z.string().min(1)).max(12), resources: z.array(z.string().trim().min(1).max(200)).max(100).optional() });
-const planSchema = z.object({ title: z.string().min(1).max(200), summary: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), question: z.object({ prompt: z.string().min(1), choices: z.array(z.string()) }).nullable().optional(), tickets: z.array(ticketSchema).min(1).max(12).nullable().optional(), delegationReason: z.string().trim().nullable().optional() });
+export const taskQuestionSchema = z.object({
+  prompt: z.string().min(1),
+  choices: z.array(z.string()),
+  choiceDetails: z.array(z.object({ answer: z.string(), description: z.string().trim().min(1), mode: z.enum(['direct', 'details', 'confirm']) })).optional(),
+});
+const planSchema = z.object({ title: z.string().min(1).max(200), summary: z.string().min(1), acceptanceCriteria: z.array(z.string().min(1)).min(1), steps: z.array(z.string().min(1)).min(1), question: taskQuestionSchema.nullable().optional(), tickets: z.array(ticketSchema).min(1).max(12).nullable().optional(), delegationReason: z.string().trim().nullable().optional() });
 export function parsePlan(value: unknown): BossPlan {
   const plan = planSchema.parse(value); const tickets = plan.tickets ?? undefined;
   if (tickets) {

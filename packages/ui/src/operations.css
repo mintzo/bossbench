@@ -1,5 +1,5 @@
 :root {
-  --canvas: #f5f7fc;
+  --canvas: #f7f8fa;
   --sidebar: #151c30;
   --ink: #17243d;
   --muted: #576680;
@@ -43,8 +43,9 @@
   align-items: start;
   min-height: 100%;
   padding: 22px var(--workspace-gutter) 32px;
-  background: radial-gradient(ellipse at 42% 0%, #edf1ff 0%, transparent 62%), var(--canvas);
+  background: var(--canvas);
 }
+.operations-layout.activity-collapsed { grid-template-columns: minmax(0, 1fr); }
 .operations-main { min-width: 0; }
 .operations-bar {
   background: #fff;
@@ -152,7 +153,7 @@
   box-shadow: 0 2px 5px #21365c0a;
 }
 .task-card.working-card { --card-padding: 14px; border-color: #8ca6ff; box-shadow: 0 0 0 1px #b5c6ff, 0 7px 18px #294bc31a; }
-.task-card.needs-attention { border-color: #ebd2a3; }
+.task-card.needs-attention { border-color: #dce2eb; }
 .card-topline { gap: 4px; margin-bottom: 10px; }
 .task-stage {
   display: inline-flex; align-items: center; gap: 4px;
@@ -244,11 +245,23 @@
   box-shadow: 0 4px 18px #3148710c;
   overflow: hidden;
 }
+.live-feed[hidden] { display: none; }
+.activity-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; padding: 0 12px; white-space: nowrap;
+  border: 1px solid #dce3ef; border-radius: 8px; background: #fff;
+  color: #344665; font-size: 12px; font-weight: 650;
+}
+.activity-toggle[aria-expanded='false'], .activity-toggle:hover { color: #284fd1; }
+.activity-toggle:hover { border-color: #9eb4fb; background: #f5f7ff; }
 .feed-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 17px 16px 0; }
 .feed-header > div { display: flex; align-items: center; gap: 8px; }
 .feed-header svg { color: #3156e8; }
 .feed-header h2 { font-size: 17px; color: #17243d; letter-spacing: -.3px; }
-.feed-scope { padding: 5px 17px 13px; color: #52617e; font-size: 12px; }
+.feed-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 11px 16px 13px; color: #52617e; font-size: 11px; }
+.feed-worker, .feed-last { display: inline-flex; align-items: center; gap: 6px; }
+.feed-worker[data-active='true'] { color: #264ac9; font-weight: 650; }
+.feed-last time { color: #344665; font-weight: 650; font-variant-numeric: tabular-nums; }
 .feed-list { margin: 0; padding: 0 13px 10px; list-style: none; border-top: 1px solid #e5eaf3; max-height: min(67vh, 645px); overflow: auto; }
 .feed-list > li { position: relative; border-radius: 6px; }
 .feed-list > li + li::before {

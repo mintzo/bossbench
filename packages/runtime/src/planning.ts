@@ -1,5 +1,7 @@
 import type { BossPlan, ProjectRecipe } from '../../contracts/src/index.js';
 
+export const QUESTION_POLICY = 'For each question choice, return a short answer label in choices and a matching choiceDetails entry with the exact same answer string. Describe the consequence in one concise sentence. Use direct for a reversible choice that can proceed as written, details when the user must supply information (describe what to provide), and confirm when proceeding has an irreversible consequence (describe exactly what changes). Use empty arrays when an open-ended answer is needed.';
+
 export const PLANNING_POLICY = `Default to one task (tickets=null, delegationReason=null): one worker owns implementation and focused regression tests, followed by project checks and one independent review. A change spanning state, UI, and tests is usually one task. Do not split implementation, wiring, and verification into separate tickets. Delegate only independent work that can actually run in parallel, or substantial self-contained deliverables whose isolation justifies repeated setup, assembly, and review. When delegating, explain that concrete benefit in delegationReason; file count or separable concerns alone is not a reason. Keep each ticket's tests with its implementation. Preserve the requested scope; do not add speculative hardening or unrelated test suites.`;
 
 export function verificationPolicy(recipe: ProjectRecipe): string {

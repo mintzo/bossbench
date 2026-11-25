@@ -14,17 +14,20 @@ import { TaskDetail, type TaskDetailTab } from './components/TaskDetail';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { UsagePanel } from './components/UsagePanel';
-import { LiveFeed, NowView, OperationsBar } from './components/Operations';
+import { ActivityToggle, LiveFeed, NowView, OperationsBar } from './components/Operations';
 import { heartbeatMissing, isWorking, projectFeed, taskConfiguration } from './operations';
 import './styles.css';
 import './features.css';
 import './chat.css';
 import './operations.css';
+import './attention.css';
 import './components/task-detail.css';
 
 declare global { interface Window { bossbench?: BossbenchAPI } }
 const id = () => crypto.randomUUID();
 const taskViewPreference = 'bossbench.task-view';
+const activityPreference = 'bossbench.board-activity';
+type AttentionUpdate = { projectId: string; taskId: string; kind: 'answer' | 'recovery'; acceptedAt?: number };
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
@@ -40,7 +43,19 @@ function App() {
     catch { return true; }
   });
   const [view, setView] = useState<'board' | 'now'>('board');
+  const [boardActivityOpen, setBoardActivityOpen] = useState(() => {
+    try { return window.localStorage.getItem(activityPreference) !== 'hidden'; }
+    catch { return true; }
+  });
+  const [attentionUpdate, setAttentionUpdate] = useState<AttentionUpdate>();
   const [now, setNow] = useState(Date.now);
+  const activityOpen = view === 'now' || boardActivityOpen;
+  const toggleBoardActivity = () => {
+    const open = !boardActivityOpen;
+    setBoardActivityOpen(open);
+    try { window.localStorage.setItem(activityPreference, open ? 'shown' : 'hidden'); }
+    catch { /* The toggle still works when local storage is unavailable. */ }
+  };
   const changeTaskView = (expanded: boolean) => {
     setTaskExpanded(expanded);
     try { window.localStorage.setItem(taskViewPreference, expanded ? 'expanded' : 'quick'); }
@@ -58,6 +73,11 @@ function App() {
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   }, []);
+  useEffect(() => {
+    if (!attentionUpdate?.acceptedAt) return;
+    const timeout = setTimeout(() => setAttentionUpdate(undefined), 6500);
+    return () => clearTimeout(timeout);
+  }, [attentionUpdate]);
   const api = window.bossbench;
   const acceptSnapshot = useCallback((next: Snapshot) => setSnapshot(current => !current || next.updatedAt >= current.updatedAt ? next : current), []);
   const refresh = useCallback(async () => {
@@ -97,14 +117,21 @@ function App() {
     finally { setBusy(false); }
   }
   const taskCommand = (type: 'startTask' | 'retryTask' | 'cancelTask' | 'moveToBacklog', task: Task) => send({ type, commandId: id(), projectId: project!.id, taskId: task.id });
+  async function sendAttention(command: Extract<AppCommand, { type: 'answer' | 'resolveRecovery' }>, kind: AttentionUpdate['kind']) {
+    const update = { projectId: command.projectId, taskId: command.taskId, kind };
+    setAttentionUpdate(update);
+    const accepted = await send(command);
+    setAttentionUpdate(accepted ? { ...update, acceptedAt: Date.now() } : undefined);
+    return accepted;
+  }
   async function answerTask(task: Task, answer: string): Promise<boolean> {
     if (!project || !task.intervention) return false;
-    return send({ type: 'answer', commandId: id(), projectId: project.id, taskId: task.id, interventionId: task.intervention.id, answer });
+    return sendAttention({ type: 'answer', commandId: id(), projectId: project.id, taskId: task.id, interventionId: task.intervention.id, answer }, 'answer');
   }
   function recoverTask(task: Task, action: RecoveryAction, instructions?: string): Promise<boolean> {
     const intervention = task.intervention;
     if (intervention?.kind !== 'recovery') return taskCommand('retryTask', task);
-    return send({ type: 'resolveRecovery', commandId: id(), projectId: project!.id, taskId: task.id, interventionId: intervention.id, action, instructions });
+    return sendAttention({ type: 'resolveRecovery', commandId: id(), projectId: project!.id, taskId: task.id, interventionId: intervention.id, action, instructions }, 'recovery');
   }
   const complete = (task: Task) => {
     if (canComplete(task)) void send({ type: 'complete', commandId: id(), projectId: project!.id, taskId: task.id, resultId: task.result!.id });
@@ -147,6 +174,13 @@ function App() {
   const viewProjects = view === 'now' ? projects : project ? [project] : [];
   const viewEvents = view === 'now' ? events : events.filter(event => event.project.id === project?.id);
   const connected = !!snapshot && now - Date.parse(snapshot.updatedAt) < 45_000;
+  const updatedProject = projects.find(project => project.id === attentionUpdate?.projectId);
+  const updatedTask = updatedProject?.tasks.find(task => task.id === attentionUpdate?.taskId);
+  const resumed = !!(attentionUpdate?.acceptedAt && now - attentionUpdate.acceptedAt >= 700 && connected && updatedTask &&
+    isWorking(updatedTask) && !heartbeatMissing(updatedProject?.taskActivity?.[updatedTask.id], now));
+  const attentionStatus = attentionUpdate && (resumed ? 'Resuming task' : attentionUpdate.acceptedAt
+    ? attentionUpdate.kind === 'answer' ? 'Answer received' : 'Recovery requested'
+    : attentionUpdate.kind === 'answer' ? 'Sending answer…' : 'Sending recovery request…');
   const workerHealth = new Map<ProviderId, boolean>();
   for (const project of projects) for (const task of project.tasks.filter(isWorking)) {
     const provider = taskConfiguration(task, project).provider;
@@ -161,6 +195,12 @@ function App() {
   }));
   const populated = lanes.filter(lane => lane.tasks.length);
   const empty = lanes.filter(lane => !lane.tasks.length);
+  const attentionInbox = populated.length === 1 && populated[0].id === 'attention';
+  const laneWidths = populated.length === 1 ? 'minmax(254px, 430px)' : populated.map(lane => {
+    if (lane.id === 'attention') return 'minmax(310px, 1.5fr)';
+    if (lane.id === 'progress') return 'minmax(254px, 1.25fr)';
+    return 'minmax(180px, 1fr)';
+  }).join(' ');
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
     children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
@@ -173,10 +213,10 @@ function App() {
     className={`board-column ${lane.tasks.length ? 'populated-lane' : 'collapsed-lane'} ${lane.action ? 'drop-target' : ''}`}
     onDragOver={event => { event.dataTransfer.dropEffect = lane.action ? 'move' : 'none'; if (lane.action) event.preventDefault(); }}
     onDrop={event => { event.preventDefault(); dropTask(lane.id); }}>
-    <div className="column-heading">
+    {!(attentionInbox && lane.id === 'attention') && <div className="column-heading">
       <span className={`status-dot ${lane.dot}`}/><h2>{lane.label}</h2><span className="column-count">{lane.tasks.length}</span>
       {lane.id === 'backlog' && <button className="icon-button" aria-label="Add task to backlog" onClick={() => setPanel('task')}><Icon name="plus" size={16}/></button>}
-    </div>
+    </div>}
     {lane.action && <p className="column-description">{columnDropLabels[lane.action]}</p>}
     {!!lane.tasks.length && <div className="column-cards">{lane.tasks.map(renderCard)}</div>}
   </div>;
@@ -206,23 +246,23 @@ function App() {
       <div className="workspace-content" key={view === 'now' ? 'now' : project?.id || 'welcome'}>
       {error && <div className="error-banner" role="alert"><Icon name="alert"/><span>{error}</span><button className="text-button" onClick={() => void refresh()}>Reconnect</button><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={16}/></button></div>}
       {loading && !snapshot ? <div className="center-state"><div className="spinner"/><h2>Opening your workspace</h2><p>Connecting to your local team…</p></div> : !snapshot ? <div className="center-state"><div className="empty-symbol"><Icon name="folder" size={30}/></div><h1>Your workspace is offline</h1><p>Launch the desktop app to work with your local agents and repositories.</p><button className="primary-button" onClick={() => void refresh()}><Icon name="retry"/> Try again</button></div> : !project ? <div className="welcome"><span className="eyebrow">A LITTLE DIRECTION. A LOT OF PROGRESS.</span><h1>Make room for<br/>your next big idea.</h1><p>Bring a project. Tell Boss what you want to achieve.<br/>Your team will take it from there.</p><div className="welcome-readiness">{snapshot.readiness?.git.ready === false && <div className="detail-error"><Icon name="alert"/><div><strong>Git needs setup</strong><p>{snapshot.readiness.git.message || "Install Git or the macOS command line tools, then refresh connections."}</p><button className="text-button" disabled={busy} onClick={refreshProviders}>Refresh connections</button></div></div>}</div><div className="welcome-actions"><button className="primary-button" onClick={() => setPanel('connect')}><Icon name="folder"/> Connect a project</button><button className="secondary-button" disabled={busy || snapshot.readiness?.git.ready === false} onClick={() => void send({ type: 'createSample', commandId: id(), provider: 'fake' })}>Try the sample <Icon name="arrow"/></button></div><div className="welcome-steps"><div><span>01</span><h3>Describe the outcome</h3><p>Boss turns your idea into a clear plan.</p></div><div><span>02</span><h3>Let your team work</h3><p>Follow the progress, answer what matters.</p></div><div><span>03</span><h3>Make it complete</h3><p>Review if you like. Apply when you’re ready.</p></div></div><div className="welcome-footnote"><Icon name="spark" size={16}/> The sample uses a demo agent. No account required.</div></div> : <>
-        <div className="operations-layout">
+        <div className={`operations-layout${activityOpen ? '' : ' activity-collapsed'}`}>
           <div className="operations-main">
             <OperationsBar projects={viewProjects} events={viewEvents} connected={connected} now={now} onOpen={openProjectTask}/>
             {view === 'now' ? <NowView projects={projects} providers={snapshot.providers} now={now} onOpen={openProjectTask}/> : <>
               {ticketQuestions.length > 0 && <section className="attention-strip" aria-label="Needs your answer"><span><span className="status-dot amber"/> Needs your answer</span>{ticketQuestions.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
               {ticketRecoveries.length > 0 && <section className="attention-strip recovery-strip" aria-label="Recovery needed"><span><Icon name="alert" size={14}/> Needs attention</span>{ticketRecoveries.map(task => <button key={task.id} onClick={() => openTask(task.id)}>{task.title}<Icon name="arrow" size={14}/></button>)}</section>}
-              <div className="board-toolbar"><div><h1>Task board</h1><span>{rootTasks.length} {rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount > 0 && ` · ${ticketCount} tickets`}</span></div>
-                <span className="updated"><Icon name="branch" size={14}/>{project.primaryBranch}</span>
+              <div className="board-toolbar"><div><h1>{attentionInbox ? 'Attention inbox' : 'Task board'}</h1><span className={attentionInbox ? 'inbox-count' : undefined}>{rootTasks.length} {attentionInbox ? 'to review' : rootTasks.length === 1 ? 'task' : 'tasks'}{ticketCount > 0 && ` · ${ticketCount} tickets`}</span></div>
+                <div className="board-tools"><span className="updated" title="Primary branch"><Icon name="branch" size={14}/>{project.primaryBranch}</span><ActivityToggle open={activityOpen} onToggle={toggleBoardActivity}/></div>
               </div>
-              <section className="board" aria-label="Task board">
-                {populated.length > 0 && <div className="populated-lanes" style={{ gridTemplateColumns: populated.length === 1 ? 'minmax(254px, 430px)' : populated.map(lane => lane.id === 'progress' ? 'minmax(254px, 1.45fr)' : 'minmax(180px, 1fr)').join(' ') }}>{populated.map(renderLane)}</div>}
+              <section className={`board${attentionInbox ? ' attention-inbox' : ''}`} aria-label="Task board">
+                {populated.length > 0 && <div className="populated-lanes" style={attentionInbox ? undefined : { gridTemplateColumns: laneWidths }}>{populated.map(renderLane)}</div>}
                 {empty.length > 0 && <div className="collapsed-lanes" aria-label="Empty columns">{empty.map(renderLane)}</div>}
                 {!populated.length && <div className="empty-board"><p>There are no tasks on this board yet.</p><button className="secondary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={15}/> Add a task</button></div>}
               </section>
             </>}
           </div>
-          <LiveFeed events={viewEvents} connected={connected} now={now} onOpen={openProjectTask} workspace={view === 'now'}/>
+          <LiveFeed projects={viewProjects} events={viewEvents} connected={connected} now={now} onOpen={openProjectTask} workspace={view === 'now'} hidden={!activityOpen}/>
         </div>
       </>}
       </div>
@@ -238,7 +278,10 @@ function App() {
     {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={busy} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
     {selectedTask && project && <TaskDetail key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
     {error && (panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
-    {busy && <div className="saving-indicator" role="status"><span className="small-spinner"/> Saving your request…</div>}
+    <div className={attentionStatus ? 'saving-indicator attention-update' : 'sr-only'} role="status" aria-atomic="true">
+      {attentionStatus && <>{resumed ? <span className="working-dot"/> : attentionUpdate?.acceptedAt ? <Icon name="check" size={17}/> : <span className="small-spinner"/>}{attentionStatus}</>}
+    </div>
+    {busy && !attentionStatus && <div className="saving-indicator" role="status"><span className="small-spinner"/> Saving your request…</div>}
   </div>;
 }
 
