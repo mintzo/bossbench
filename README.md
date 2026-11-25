@@ -31,6 +31,28 @@ Workers return a structured `presentation` alongside their result. It identifies
 
 Review-only code is retained separately from the application changes. Workers commit the application and genuine regression tests first and return that SHA as `applicationCommit`, then commit any preview pages, fixture wiring, capture scripts, and review-media ignore rules as a descendant review snapshot. The runtime records `sourceCommit` for application integration and `reviewSourceCommit` for previews. Checks and independent review run against the clean application checkout; captures and historical previews use the review snapshot. Completion and delegated assembly apply only the application delta. Both snapshots survive archive/export/import, while media stays on `bossbench/state`. Preview material is retained for later review, not merged and then deleted. Publication validates the recorded application boundary. Historical previews remain readable without a separate migration workflow.
 
+## Appearance and JSON themes
+
+Open **Appearance** in the sidebar. **System** follows the computer’s light or dark appearance and switches live. **Light** and **Dark** keep the selected mode until you change it. Each mode remembers its own theme across projects and restarts.
+
+Light themes include Classic, [Evergreen](packages/ui/src/themes/evergreen.json), and [Sandstone](packages/ui/src/themes/sandstone.json). Dark mode starts with [Midnight](packages/ui/src/themes/midnight.json).
+
+Choose **Save theme JSON** for an editable copy of the current palette. Edit the file and choose **Import theme JSON** to apply it. Importing selects the theme’s mode so you can see the result immediately. Select **System** again to resume automatic switching. Reuse a theme’s ID to update it in place, or choose a new ID to add another theme.
+
+A theme can override individual colors. Omitted colors come from Classic or Midnight according to the scheme. Use six-digit hex values and a lowercase ID containing letters, digits, or hyphens. The exported file lists all supported color keys.
+
+```json
+{
+  "id": "my-ocean",
+  "name": "Ocean",
+  "scheme": "dark",
+  "colors": {
+    "accent": "#87dbed",
+    "sidebar": "#10282e"
+  }
+}
+```
+
 ## Build and verify
 
 ```sh
@@ -65,6 +87,7 @@ npm run smoke:m3-ui
 npm run smoke:m5-ui
 npm run smoke:boss-chat-ui
 npm run smoke:activity-ui
+npm run smoke:appearance-ui
 npm run smoke:task-interactions-ui
 npm run smoke:project-order-ui
 ```

@@ -28,6 +28,7 @@
     "smoke:m5-ui": "node --import tsx scripts/m5-ui-smoke.ts",
     "smoke:boss-chat-ui": "node --import tsx scripts/boss-chat-ui-smoke.ts",
     "smoke:activity-ui": "node --import tsx scripts/activity-ui-smoke.ts",
+    "smoke:appearance-ui": "node --import tsx scripts/appearance-ui-smoke.ts",
     "smoke:header-ui": "node --import tsx scripts/header-ui-smoke.ts",
     "smoke:task-interactions-ui": "node --import tsx scripts/task-interactions-ui-smoke.ts",
     "smoke:result-review-ui": "node --import tsx scripts/result-review-ui-smoke.ts",

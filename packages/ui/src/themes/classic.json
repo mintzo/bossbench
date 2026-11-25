@@ -1,0 +1,21 @@
+{
+  "id": "classic",
+  "name": "Classic",
+  "scheme": "light",
+  "colors": {
+    "canvas": "#f4f6fa",
+    "surface": "#ffffff",
+    "ink": "#17243d",
+    "muted": "#53627a",
+    "border": "#dfe5f0",
+    "accent": "#3156dc",
+    "on-accent": "#ffffff",
+    "sidebar": "#151c30",
+    "sidebar-text": "#f1f4fc",
+    "sidebar-muted": "#b3bfd5",
+    "success": "#19704d",
+    "warning": "#855414",
+    "danger": "#a34436",
+    "violet": "#6946aa"
+  }
+}

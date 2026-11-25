@@ -5,7 +5,7 @@
 
 .detail-section.result-panel h2,
 .detail-section.result-panel h3 {
-  color: #34435a;
+  color: var(--ink);
   font-size: 14px;
   font-weight: 650;
 }
@@ -29,7 +29,7 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
-  color: #53627a;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -44,17 +44,17 @@
 }
 
 .review-revision .result-state {
-  color: #2e674f;
+  color: var(--success);
   font-size: 11px;
   font-weight: 600;
 }
 
 .review-revision .result-state.amber {
-  color: #805315;
+  color: var(--warning);
 }
 
 .result-panel .revision-notice {
-  color: #7a511d;
+  color: var(--warning);
   font-size: 13px;
 }
 
@@ -68,7 +68,7 @@
 
 .result-panel .result-summary > p,
 .detail-section.result-panel .written-result {
-  color: #42536b;
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -83,7 +83,7 @@
 }
 
 .result-panel .result-preview small {
-  color: #52617a;
+  color: var(--muted);
 }
 
 .result-panel .result-review-gap > p,
@@ -120,25 +120,25 @@
 .review-history > summary span {
   padding: 2px 6px;
   border-radius: 6px;
-  background: #edf2f9;
-  color: #53627a;
+  background: var(--surface-muted);
+  color: var(--muted);
   font-size: 11px;
   font-weight: 550;
 }
 
 .result-panel .result-visual {
   margin: 0;
-  border-color: #dbe4f1;
+  border-color: var(--border);
 }
 
 .result-panel .result-visual-media {
   min-height: 160px;
   padding: 12px;
-  background-color: #eff3f8;
+  background-color: var(--surface-muted);
 }
 
 .result-panel .result-visual-media > p {
-  color: #52617a;
+  color: var(--muted);
   text-align: center;
 }
 
@@ -163,15 +163,15 @@
   margin: 3px 0;
   padding: 2px 6px;
   border-radius: 5px;
-  background: #ecf5ef;
-  color: #30634d;
+  background: var(--success-soft);
+  color: var(--success);
   font-size: 11px;
   font-weight: 550;
 }
 
 .review-provenance.fixture {
-  background: #f0eafa;
-  color: #644085;
+  background: var(--violet-soft);
+  color: var(--violet);
 }
 
 .review-thumbnails {
@@ -190,23 +190,23 @@
   gap: 4px;
   min-width: 0;
   padding: 4px;
-  border: 1px solid #dbe4f1;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fff;
-  color: #42536b;
+  background: var(--surface);
+  color: var(--muted);
   text-align: left;
   font-size: 11px;
   line-height: 1.3;
 }
 
 .review-thumbnails > button[aria-pressed='true'] {
-  border-color: #5b78db;
-  background: #eef3ff;
-  color: #2946a0;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
 }
 
 .review-thumbnails > button:hover {
-  background: #f3f6ff;
+  background: var(--accent-soft);
 }
 
 .review-thumbnails > button > span:last-child {
@@ -222,7 +222,7 @@
   place-items: center;
   overflow: hidden;
   border-radius: 4px;
-  background: #edf2f8;
+  background: var(--surface-muted);
 }
 
 .review-thumbnail img {
@@ -235,9 +235,9 @@
 .review-verification {
   min-width: 0;
   padding: 13px 14px;
-  border: 1px solid #dce5f1;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fcfdff;
+  background: var(--surface);
 }
 
 .result-panel .inspection-guidance {
@@ -251,7 +251,7 @@
 .result-panel .inspection-guidance ol {
   margin: 0;
   padding-left: 21px;
-  color: #42536b;
+  color: var(--muted);
   line-height: 1.5;
 }
 
@@ -261,7 +261,7 @@
 }
 
 .inspection-guidance li::marker {
-  color: #52617a;
+  color: var(--muted);
   font-weight: 650;
 }
 
@@ -283,17 +283,17 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  color: #42536b;
+  color: var(--muted);
   font-size: 13px;
 }
 
 .review-check-count.passed {
-  color: #275f45;
+  color: var(--success);
 }
 
 .review-manual {
   margin-top: 7px;
-  color: #805315;
+  color: var(--warning);
 }
 
 .review-checks {
@@ -301,7 +301,7 @@
 }
 
 .review-checks details {
-  border-top: 1px solid #e6edf7;
+  border-top: 1px solid var(--border);
 }
 
 .review-checks summary {
@@ -309,7 +309,7 @@
   align-items: center;
   gap: 7px;
   padding-block: 8px;
-  color: #42536b;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -329,15 +329,15 @@
 
 .review-checks summary > span {
   flex-shrink: 0;
-  color: #6b531c;
+  color: var(--warning);
 }
 
 .review-checks summary > .passed {
-  color: #28634a;
+  color: var(--success);
 }
 
 .review-checks summary > .failed {
-  color: #a42d27;
+  color: var(--danger);
 }
 
 .review-checks pre,
@@ -347,8 +347,8 @@
   padding: 8px;
   overflow: auto;
   border-radius: 5px;
-  background: #eef3fb;
-  color: #42536b;
+  background: var(--surface-muted);
+  color: var(--muted);
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -358,15 +358,15 @@
 .review-history {
   margin-top: 16px;
   overflow: hidden;
-  border: 1px solid #dce5f1;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fcfdff;
+  background: var(--surface);
 }
 
 .review-comparison > summary,
 .review-history > summary {
   padding: 11px 14px;
-  color: #34435a;
+  color: var(--ink);
   font-size: 13px;
   font-weight: 600;
 }
@@ -377,7 +377,7 @@
 }
 
 .review-comparison > summary > span {
-  color: #53627a;
+  color: var(--muted);
   font-size: 12px;
   font-weight: 450;
 }
@@ -395,10 +395,10 @@
   gap: 6px;
   min-width: 0;
   padding: 12px;
-  border: 1px solid #e2e9f3;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fff;
-  color: #42536b;
+  background: var(--surface);
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -409,7 +409,7 @@
 
 .review-comparison-grid > article > time,
 .review-comparison-stat {
-  color: #53627a;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -430,7 +430,7 @@
 
 .review-history li {
   padding-block: 10px;
-  border-top: 1px solid #e7eef7;
+  border-top: 1px solid var(--border);
 }
 
 .review-history li strong,
@@ -438,13 +438,13 @@
 .review-feedback-excerpt {
   display: block;
   margin-bottom: 3px;
-  color: #42536b;
+  color: var(--muted);
   font-size: 13px;
 }
 
 .review-history li small {
   font-size: 12px;
-  color: #53627a;
+  color: var(--muted);
 }
 
 .review-feedback-excerpt {
@@ -459,7 +459,7 @@
 
 .review-history details p {
   padding-top: 4px;
-  color: #42536b;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -471,7 +471,7 @@
 }
 
 .result-panel .result-technical > summary {
-  color: #42536b;
+  color: var(--muted);
   font-size: 13px;
 }
 
@@ -485,7 +485,7 @@
 }
 
 .result-panel .approved-note {
-  color: #275f45 !important;
+  color: var(--success) !important;
   font-size: 13px !important;
 }
 
@@ -495,7 +495,7 @@
   }
 
   .review-workspace.with-evidence .review-sidebar {
-    border-left: 1px solid #edf1f7;
+    border-left: 1px solid var(--border);
     padding-left: 16px;
   }
 }

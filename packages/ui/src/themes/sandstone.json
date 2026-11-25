@@ -1,0 +1,15 @@
+{
+  "id": "sandstone",
+  "name": "Sandstone",
+  "scheme": "light",
+  "colors": {
+    "canvas": "#f6efe5",
+    "surface": "#fffaf2",
+    "ink": "#3b2d26",
+    "muted": "#705b4e",
+    "border": "#dfd0bd",
+    "accent": "#964326",
+    "sidebar": "#402e27",
+    "sidebar-muted": "#dac6b4"
+  }
+}

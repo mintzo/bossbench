@@ -1,0 +1,15 @@
+{
+  "id": "evergreen",
+  "name": "Evergreen",
+  "scheme": "light",
+  "colors": {
+    "canvas": "#edf3ef",
+    "surface": "#fbfdf9",
+    "ink": "#19382f",
+    "muted": "#50685d",
+    "border": "#cedcd2",
+    "accent": "#206955",
+    "sidebar": "#143a31",
+    "sidebar-muted": "#b6d3c4"
+  }
+}

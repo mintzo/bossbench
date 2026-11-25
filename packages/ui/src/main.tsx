@@ -8,6 +8,7 @@ import { TaskComposer } from './components/TaskComposer';
 import { BossConversationPanel } from './components/BossConversationPanel';
 import { projectRuns } from './usage';
 import { ConnectProject } from './components/ConnectProject';
+import { AppearancePanel, useAppearance } from './components/Appearance';
 import { ProjectSettings } from './components/ProjectSettings';
 import { ProjectList } from './components/ProjectList';
 import { TaskDetail, type TaskDetailTab } from './components/TaskDetail';
@@ -32,12 +33,13 @@ const taskViewPreference = 'bossbench.task-view';
 const activityPreference = 'bossbench.board-activity';
 type AttentionUpdate = { projectId: string; taskId: string; kind: 'answer' | 'recovery'; acceptedAt?: number };
 function App() {
+  const appearance = useAppearance();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [projectId, setProjectId] = useState('');
-  const [panel, setPanel] = useState<'task' | 'boss' | 'settings' | 'connect' | 'status' | 'archive' | null>(null);
+  const [panel, setPanel] = useState<'task' | 'boss' | 'settings' | 'connect' | 'status' | 'appearance' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [taskResultId, setTaskResultId] = useState<string | null>(null);
   const [taskTab, setTaskTab] = useState<TaskDetailTab>();
@@ -241,7 +243,7 @@ function App() {
         return <div className="provider-status" key={provider.id}><span className={`status-dot ${tone}${working ? ' working-dot' : ''}`}/>
           <span>{providerNames[provider.id]}</span><small className={working ? 'provider-working' : ''}>{status}</small>
         </div>;
-      })}<div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
+      })}<button className="sidebar-add appearance-button" onClick={() => setPanel('appearance')}><Icon name="settings" size={16}/> Appearance</button><div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>
     <main className="main">
       <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : view === 'now' ? 'Mission Control' : project?.name || 'Getting started'}</strong></div>{!project && <span className="local-badge"><span className="status-dot green"/> Local workspace</span>}</header>
@@ -272,6 +274,7 @@ function App() {
     </main>
     {panel === 'task' && project && <TaskComposer title="Add a task" project={project} providers={snapshot!.providers} busy={busy} onClose={() => setPanel(null)} onSubmit={async (description, start, configuration, dependsOn, resources) => { if (await send({ type: 'createTask', commandId: id(), projectId: project.id, description, start, configuration, dependsOn, resources })) setPanel(null); }}/>}
     {panel === 'boss' && project && <BossConversationPanel key={project.id} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setPanel(null)} onSettings={() => setPanel('settings')} onOpenTask={taskId => { setPanel(null); openTask(taskId); }} onSend={message => send({ type: 'sendBossMessage', commandId: id(), projectId: project.id, message })} onRetry={turnId => void send({ type: 'retryBossMessage', commandId: id(), projectId: project.id, turnId })} onCancel={turnId => void send({ type: 'cancelBossMessage', commandId: id(), projectId: project.id, turnId })}/>}
+    {panel === 'appearance' && <AppearancePanel settings={appearance} onClose={() => setPanel(null)}/>}
     {panel === 'connect' && snapshot && <ConnectProject providers={snapshot.providers} readiness={snapshot.readiness} onRefresh={refreshProviders} onImport={api?.importProject ? importProject : undefined} busy={busy} chooseDirectory={() => api!.chooseDirectory()} onClose={() => setPanel(null)} onConnect={async (path, provider, recipe) => { if (await send({ type: 'connectProject', commandId: id(), path, provider, recipe })) setPanel(null); }} onSample={async provider => { if (await send({ type: 'createSample', commandId: id(), provider })) setPanel(null); }}/>}
     {panel === 'settings' && project && <ProjectSettings key={project.id} project={project} scheduling={snapshot!.scheduling} providers={snapshot!.providers} allowances={snapshot!.allowances} onRefresh={refreshProviders} onExport={api?.exportProject ? exportProject : undefined} onImport={api?.importProject ? importProject : undefined} busy={busy} onClose={() => setPanel(null)}
       onRename={name => send({ type: 'renameProject', commandId: id(), projectId: project.id, name })}

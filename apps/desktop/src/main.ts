@@ -63,7 +63,8 @@ function startRuntime() {
 }
 
 async function createWindow() {
-  window = new BrowserWindow({ width: 1440, height: 940, minWidth: 1040, minHeight: 700, title: 'Bossbench', backgroundColor: '#f7f8fa', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 }, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
+  window = new BrowserWindow({ width: 1440, height: 940, minWidth: 1040, minHeight: 700, title: 'Bossbench', show: false, titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 }, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
+  window.once('ready-to-show', () => window?.show());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));

@@ -1,0 +1,21 @@
+{
+  "id": "midnight",
+  "name": "Midnight",
+  "scheme": "dark",
+  "colors": {
+    "canvas": "#131921",
+    "surface": "#1d2530",
+    "ink": "#e8edf5",
+    "muted": "#aab8ca",
+    "border": "#384554",
+    "accent": "#9bbaff",
+    "on-accent": "#101c32",
+    "sidebar": "#0e131b",
+    "sidebar-text": "#edf2fa",
+    "sidebar-muted": "#a4b4ca",
+    "success": "#7ed8a8",
+    "warning": "#f0c27b",
+    "danger": "#ffa397",
+    "violet": "#c9aeff"
+  }
+}
