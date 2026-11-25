@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { ProjectView, ResultManifest, Task } from '../../contracts/src/index';
+import type { Intervention, ProjectView, ResultManifest, Task, TaskRecovery } from '../../contracts/src/index';
 import { ResultPanel } from './components/ResultPanel';
 import { TaskDetail } from './components/TaskDetail';
 import { TaskCard } from './components/TaskCard';
@@ -14,7 +14,7 @@ const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result
 const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
 const noop = () => {};
 function detail(selected: Task, initialResultId?: string, selectedProject = project): string {
-  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, expanded: true, onExpandedChange: noop, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRetry: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, expanded: true, onExpandedChange: noop, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
   return renderToStaticMarkup(React.createElement(TaskDetail, { ...props, project: selectedProject }));
 }
 function buttonLabels(html: string): string[] {
@@ -23,7 +23,7 @@ function buttonLabels(html: string): string[] {
 function card(selected: Task, children: Task[] = [], taskActivity?: ProjectView['taskActivity']): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {
     task: selected, project: { ...project, tasks: [selected, ...children], taskActivity }, children, now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
-    onMoveToBacklog: noop, onAnswer: async () => true, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
+    onMoveToBacklog: noop, onAnswer: async () => true, onRecover: async () => true, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
   }));
 }
 function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.ReactNode; onClick?: () => void }>[] {
@@ -31,6 +31,26 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
   if (!React.isValidElement<{ children?: React.ReactNode; onClick?: () => void }>(node)) return [];
   return [...(node.type === 'button' ? [node] : []), ...buttons(node.props.children)];
 }
+
+describe('board recovery actions', () => {
+  it('offers the available repair and resume actions for an interrupted task', () => {
+    const recovery: TaskRecovery = {
+      kind: 'agent', summary: 'Work stopped', details: 'Work stopped', actions: ['repair', 'resume'],
+    };
+    const intervention: Intervention = { id: 'recovery', kind: 'recovery', prompt: recovery.details, recovery, choices: [], createdAt: at };
+    const interrupted: Task = {
+      ...task('interrupted'), stage: 'execution', execution: 'interrupted', attention: 'recovery', result: undefined,
+      intervention,
+    };
+    expect(buttonLabels(card(interrupted))).toEqual(expect.arrayContaining(['Continue with agent', 'Recheck after my fix']));
+
+    const resumeOnly: Task = { ...interrupted, intervention: { ...intervention, recovery: { ...recovery, actions: ['resume'] } } };
+    const resumeLabels = buttonLabels(card(resumeOnly));
+    expect(resumeLabels).toContain('Recheck after my fix');
+    expect(resumeLabels).not.toContain('Continue with agent');
+    expect(buttonLabels(card({ ...interrupted, execution: 'running' }))).not.toContain('Recheck after my fix');
+  });
+});
 
 describe('in-progress card time', () => {
   const ago = (seconds: number) => new Date(Date.parse(at) - seconds * 1000).toISOString();

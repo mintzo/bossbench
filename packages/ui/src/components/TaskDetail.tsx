@@ -16,7 +16,7 @@ interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
   expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
-  onRetry: () => void; onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
+  onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
   onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
   onAnswer: (answer: string) => Promise<boolean>; onFeedback: (feedback: string, resultId: string) => Promise<boolean>;
   onScheduling: (dependsOn: string[], resources: string[]) => Promise<boolean>;
@@ -34,7 +34,7 @@ export type TaskDetailTab = typeof taskTabs[number][0];
 
 const configLabel = (config: AgentConfig) => [providerNames[config.provider], config.model || 'Provider default model', config.effort].filter(Boolean).join(' · ');
 export function TaskDetail(props: Props) {
-  const { task, project, providers, busy, expanded, onExpandedChange, onClose, onComplete, onPreview, onRetry, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
+  const { task, project, providers, busy, expanded, onExpandedChange, onClose, onComplete, onPreview, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
   const attention = needsAttention(task);
   const recoveryNeeded = needsRecovery(task);
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
@@ -100,7 +100,7 @@ export function TaskDetail(props: Props) {
   const panels: Record<TaskDetailTab, React.ReactNode> = {
     overview: <>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
-      {recoveryNeeded && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={(action,instructions)=>{if(task.intervention?.kind==='recovery')void props.onRecover(action,instructions);else onRetry();}} onSettings={props.onProjectSettings}/>}
+      {recoveryNeeded && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={props.onRecover} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
         <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>
         <h3>{task.intervention.prompt}</h3>

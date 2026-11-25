@@ -1,6 +1,11 @@
 import type { Task, TaskRecovery } from '../../contracts/src/index';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index';
 
+export const recoveryActionLabels = {
+  repair: 'Continue with agent',
+  resume: 'Recheck after my fix',
+};
+
 export function reassessingRepair(task:Task):boolean {
   return !!task.repair?.automatic && ['pending','running'].includes(task.automaticRepair?.reassessment?.status ?? '');
 }
