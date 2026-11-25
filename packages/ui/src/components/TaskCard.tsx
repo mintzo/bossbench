@@ -53,7 +53,11 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const action = working ? currentAction(focus, activity, project.recipe) : undefined;
   const progressSince = inProgressSince(task, children, project.taskActivity?.[task.id]);
   const configuration = taskConfiguration(focus, project);
-  const status = stale ? 'Possibly stalled' : working ? connected ? 'Working now' : 'Reconnecting' : taskStatus(task, children);
+  const reviewIssue = working && focus.repair?.reviewIssue;
+  const reviewCount = focus.repair?.automatic && focus.automaticRepair?.review?.findings.length;
+  const reviewLabel = focus.stage === 'validation' ? 'Checking review repair' : 'Review repair';
+  const workingLabel = reviewIssue ? `${reviewLabel}${reviewCount ? ` ${reviewCount}` : ''}` : 'Working now';
+  const status = stale ? 'Possibly stalled' : working ? connected ? workingLabel : 'Reconnecting' : taskStatus(task, children);
   const tone = issue || working && !live ? 'amber' : finished ? 'green' : working || ready ? 'blue' : 'slate';
   const commit = task.operation?.appliedCommit;
   const checks = task.operation?.checks.length ? task.operation.checks : task.result?.checks;
@@ -80,6 +84,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
         {menu}
       </div>
       <button className="card-title" onClick={onOpen}>{task.title}</button>
+      {reviewIssue && <p className="card-summary" title={reviewIssue}>{reviewIssue}</p>}
       {task.stage === 'backlog' && task.title !== task.description && <p className="card-summary">{task.description}</p>}
     </>}
     {childrenNeedingAttention > 0 && <button className="card-question" onClick={onOpenOverview}><Icon name="alert" size={15}/><span>{childrenNeedingAttention} {childrenNeedingAttention === 1 ? 'ticket needs' : 'tickets need'} your input</span><Icon name="chevron" size={12}/></button>}

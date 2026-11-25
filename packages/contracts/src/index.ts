@@ -33,11 +33,15 @@ export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
 export const AUTOMATIC_REPAIR_LIMIT = 2;
 export const REASSESSED_REPAIR_LIMIT = 4;
 export interface RecoveryGuidance { issue: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
+export interface ReviewRevision { baseCommit: string; sourceCommit: string; reviewSourceCommit: string }
+export interface ReviewFinding extends ReviewRevision {
+  issue: string; instructions: string; snapshot: string;
+}
 export interface RepairReassessment {
   status: 'pending' | 'running' | 'repair' | 'needs-input' | 'stop';
   summary?: string; instructions?: string; question?: string;
 }
-export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance }
+export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance; reviewFinding?: ReviewFinding }
 export interface AnswerChoiceDetail { answer: string; description: string; mode: 'direct' | 'details' | 'confirm' }
 export interface TaskQuestion { prompt: string; choices: string[]; choiceDetails?: AnswerChoiceDetail[] }
 export interface Intervention extends TaskQuestion { id: string; kind: 'question' | 'recovery' | 'permission'; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
@@ -98,12 +102,13 @@ export interface Task {
   timing?: TaskTiming;
   feedback?: string; acceptedResultId?: string;
   commandTimeoutMs?: number;
-  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean }; review?: { applicationCommit: string } };
+  repair?: { id: string; phase: 'execution' | 'integration'; failure: string; instructions?: string; reviewIssue?: string; automatic?: boolean; setup?: { refreshNpmLockfile: boolean }; review?: { applicationCommit: string } };
   automaticRepair?: {
     /** Verification budget; records without kind used the legacy shared budget. */
     phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled';
     /** Selects the current progress display, without resetting either budget. */
-    kind?: 'setup' | 'verification';
+    kind?: 'setup' | 'verification' | 'review';
+    review?: { findings: ReviewFinding[]; stalled?: boolean };
     setup?: { attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
     reassessment?: RepairReassessment;
   };

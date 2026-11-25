@@ -34,6 +34,16 @@ function buttons(node: React.ReactNode): React.ReactElement<{ children?: React.R
 }
 
 describe('board recovery actions', () => {
+  it('shows the reviewer finding and repair number while a worker tool is active',()=>{
+    const issue='Posting titles lose accented characters.';
+    const finding={issue,instructions:'Decode the declared charset.',baseCommit:'a'.repeat(40),sourceCommit:'b'.repeat(40),reviewSourceCommit:'b'.repeat(40),snapshot:'c'.repeat(64)};
+    const repairing:Task={...task('Import posting'),stage:'execution',execution:'running',attention:'none',evidence:'preparing',
+      repair:{id:'repair',phase:'execution',automatic:true,failure:'Review needs changes',reviewIssue:issue},
+      automaticRepair:{kind:'review',phase:'execution',attempts:0,lastFailure:'c'.repeat(64),review:{findings:[finding]}}};
+    const html=card(repairing,[],{[repairing.id]:{heartbeatAt:at,entries:[{id:'tool',label:'Editing file',source:'agent',kind:'tool',status:'running',role:'worker',startedAt:at,updatedAt:at}]}});
+    expect(html).toContain('Review repair 1');expect(html).toContain(issue);expect(html).toContain('Editing file');
+    expect(html).not.toContain('Fixing checks');
+  });
   it('offers the available repair and resume actions for an interrupted task', () => {
     const recovery: TaskRecovery = {
       kind: 'agent', summary: 'Work stopped', details: 'Work stopped', actions: ['repair', 'resume'],

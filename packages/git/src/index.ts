@@ -31,11 +31,12 @@ export async function workspaceGitWriteRoots(workspace: string): Promise<string[
 }
 
 /** All Git arguments are passed directly, without a shell. */
-export async function git(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}): Promise<string> {
+export async function git(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: string | Buffer; maxBuffer?: number } = {}): Promise<string> {
+  const maxBuffer = options.maxBuffer ?? 32 * 1024 * 1024;
   if (options.input !== undefined) {
     return new Promise((resolve, reject) => {
       const child = execFile('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
-        cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env }, maxBuffer: 32 * 1024 * 1024,
+        cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env }, maxBuffer,
       }, (error, stdout, stderr) => {
         if (error) reject(Object.assign(error, { stderr })); else resolve(stdout.toString().trimEnd());
       });
@@ -44,7 +45,7 @@ export async function git(cwd: string, args: string[], options: { env?: NodeJS.P
     });
   }
   const { stdout } = await execFileAsync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env }, maxBuffer: 32 * 1024 * 1024,
+    cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env }, maxBuffer,
   });
   return stdout.trimEnd();
 }

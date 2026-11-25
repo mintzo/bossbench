@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentSession, AppCommand, BossChatAction, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
+import type { AgentAdapter, AgentConfig, AgentRunRequest, AgentSession, AppCommand, BossChatAction, BossChatResponse, BossChatTurn, BossConversation, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, ReviewRevision, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
 import { PLAN_SCHEMA, QUESTION_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../contracts/src/index.js';
 import { agentConfigurationSchema as configSchema, projectAgentOverridesSchema } from '../../contracts/src/agent-schema.js';
 import { nextTaskAgentRole, projectAgentConfiguration, taskAgentConfiguration } from '../../contracts/src/agents.js';
@@ -23,7 +23,7 @@ import { PLANNING_POLICY, QUESTION_POLICY, verificationPolicy, streamlinePlan } 
 import { PRESENTATION_POLICY, RESULT_SCHEMA, resultOutput, type ResultOutput } from './presentation.js';
 import { assertApplicationBoundary, resultCommits } from './result-isolation.js';
 import { ActivityLog } from './activity.js';
-import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview } from './review.js';
+import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview, reviewScope, reviewStalled } from './review.js';
 import { USER_GUIDANCE_PROMPT, userGuidance } from './guidance.js';
 import { REASSESSMENT_SCHEMA, REASSESSMENT_PROMPT, parseReassessment, reassessmentDecision } from './reassessment.js';
 
@@ -458,7 +458,7 @@ export class BossbenchRuntime {
             const guidance=intervention.recovery?.guidance;
             const instructions=[guidance?.repairInstructions ?? task.automaticRepair?.reassessment?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
             const review = isEvidenceFailure(failure) ? task.repair?.review : undefined;
-            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(review ? {review} : {}),...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
+            task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(guidance && intervention.recovery?.kind==='review'?{reviewIssue:guidance.issue}:{}),...(review ? {review} : {}),...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
             if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
@@ -467,6 +467,18 @@ export class BossbenchRuntime {
             task.commandTimeoutMs=recovery.nextTimeoutMs;
             this.history(task,`Allowed ${task.commandTimeoutMs/60000} minutes per command for this task and resumed the saved stage.`);
           } else this.history(task,'You resolved the issue and continued from the saved stage.');
+          // Resume review from the exact revision that prompted the owner's intervention.
+          const priorFinding = intervention.recovery?.reviewFinding;
+          if (priorFinding) {
+            const phase = integration ? 'integration' : 'execution';
+            const state = task.automaticRepair?.phase === phase ? task.automaticRepair :
+              (task.automaticRepair = { phase, attempts: 0, lastFailure: priorFinding.snapshot });
+            const review = state.review ??= { findings: [] };
+            state.kind = 'review';
+            delete review.stalled;
+            const last = review.findings.at(-1);
+            if (last?.sourceCommit !== priorFinding.sourceCommit || last.snapshot !== priorFinding.snapshot || last.issue !== priorFinding.issue) review.findings.push(priorFinding);
+          }
           delete task.intervention;task.attention='none';task.execution='queued';task.stage=integration?'applying':'planning';
           if(integration && task.operation)task.operation.status='queued';
           dispatch={taskId:task.id,integration};
@@ -1048,14 +1060,30 @@ export class BossbenchRuntime {
     });
     this.jobs.set(key, { promise: observed, abort });
   }
+  private previousFindings(task: Task, revision: ReviewRevision) {
+    const state = task.automaticRepair;
+    if (state?.phase !== (task.operation ? 'integration' : 'execution')) return [];
+    return state.review?.findings.filter(finding => finding.baseCommit === revision.baseCommit) ?? [];
+  }
+  private async reviewFailure(ctx: ProjectContext, task: Task, revision: ReviewRevision, result: ReturnType<typeof parseReview>, prefix: string, output?: ResultOutput) {
+    const { baseCommit, sourceCommit, reviewSourceCommit } = revision;
+    const tree = await repositoryCommand(ctx.path, ['rev-parse', `${sourceCommit}^{tree}`]);
+    const reviewTree = reviewSourceCommit === sourceCommit ? tree : await repositoryCommand(ctx.path, ['rev-parse', `${reviewSourceCommit}^{tree}`]);
+    // Integration candidates can be amended on the next repair. Keep the exact diff base.
+    if (!output) await this.git.retainCommit(ctx.path, reviewSourceCommit, `refs/bossbench/reviews/${task.id}/${reviewSourceCommit}`);
+    const snapshot = fingerprint({ tree, reviewTree, answers: task.answers, presentation: output?.presentation, written: baseCommit === sourceCommit ? output?.writtenResult : undefined });
+    return new ReviewFailure(`${prefix}: ${result.summary}`, tree, output?.writtenResult, result.guidance ?? undefined, { ...revision, snapshot }, result.repairProgress);
+  }
   private async repairFailure(ctx:ProjectContext,task:Task,integration:boolean,error:unknown,signal:AbortSignal):Promise<boolean> {
     this.checkActive(task,signal);
     // Only known setup/verification failures may re-enter implementation.
     // Provider, access, ownership, and publication errors require recovery.
     const evidence = error instanceof EvidenceFailure ? error : undefined;
-    if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit || (task.repair && !task.repair.automatic && !evidence)) return false;
+    if (!(error instanceof PreparationFailure || error instanceof CheckFailure || error instanceof ReviewFailure) || !error.sourceTree || task.operation?.appliedCommit) return false;
     if (!recoveryFor(task,error.message,error).actions.includes('repair')) return false;
     if (error instanceof ReviewFailure && error.guidance?.resolution==='user') return false;
+    const finding = error instanceof ReviewFailure && error.guidance?.resolution === 'agent' ? error.finding : undefined;
+    if (task.repair && !task.repair.automatic && !evidence && !finding) return false;
     const phase = integration ? 'integration' : 'execution';
     const setup=error instanceof PreparationFailure;
     const failures = setup ? error.command : error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message;
@@ -1069,6 +1097,26 @@ export class BossbenchRuntime {
       if(!state.kind && task.repair?.setup && state.attempts) {
         state.setup={attempts:state.attempts,lastFailure:state.lastFailure,...(state.stopped?{stopped:state.stopped}:{})};
         state.attempts=0;delete state.stopped;
+      }
+      if (finding && error instanceof ReviewFailure) {
+        const previous = this.previousFindings(task, finding);
+        const review = state.review ??= { findings: [] };
+        state.kind = 'review';
+        task.automaticRepair = state;
+        if (reviewStalled(previous, finding, error.progress)) {
+          review.stalled = true;
+          this.history(task, 'Review repair paused because further progress could not be verified.');
+        } else {
+          delete review.stalled;
+          review.findings.push(finding);
+          task.repair = { id: id('repair'), phase, failure: failureDetails(error.message), automatic: true, reviewIssue: finding.issue, instructions: finding.instructions };
+          task.execution = 'running'; task.attention = 'none'; delete task.intervention;
+          if (!integration) { task.stage = 'execution'; task.evidence = 'preparing'; }
+          this.history(task, `Review requested changes · repair ${review.findings.length}. ${finding.issue}`);
+          retry = true;
+        }
+        await this.persist(ctx, 'Record review repair progress');
+        return;
       }
       state.kind=setup?'setup':'verification';
       const budget=setup ? (state.setup ??= {attempts:0,lastFailure}) : state;
@@ -1085,13 +1133,17 @@ export class BossbenchRuntime {
         if(assess) state.reassessment={status:'pending'};
         else budget.attempts++;
         const instructions=error instanceof ReviewFailure ? error.guidance?.repairInstructions : undefined;
+        const previousReview=error instanceof ReviewFailure ? error.finding : undefined;
+        const reviewIssue=previousReview?.issue;
+        if(previousReview)(state.review ??= {findings:[]}).findings.push(previousReview);
         task.repair = {id:id('repair'),phase,failure:failureDetails(error.message),automatic:true,
           instructions:[state.reassessment?.instructions,instructions].filter(Boolean).join('\n\n') || undefined,
+          ...(reviewIssue ? {reviewIssue} : {}),
           ...(evidence && !integration ? {review:{applicationCommit:evidence.applicationCommit}} : {}),
           ...(setup?{setup:{refreshNpmLockfile:error.refreshNpmLockfile}}:{})};
         task.execution='running';task.attention='none';delete task.intervention;
         if (!integration) { task.stage='execution';task.evidence='preparing'; }
-        this.history(task,assess?'Two verification repairs failed. Boss will reassess the approach before further work.':`${setup?'Fixing project setup':evidence?'Worker is fixing the review preview or capture':'Verification failed. Worker is fixing failing checks'} (attempt ${budget.attempts} of ${limit}).`);
+        this.history(task,assess?'Two verification repairs failed. Boss will reassess the approach before further work.':`${setup?'Fixing project setup':evidence?'Worker is fixing the review preview or capture':reviewIssue?`Review requested changes · ${reviewIssue}`:'Verification failed. Worker is fixing failing checks'} (attempt ${budget.attempts} of ${limit}).`);
         retry = true;
       }
       budget.lastFailure=lastFailure;
@@ -1101,7 +1153,7 @@ export class BossbenchRuntime {
   }
   private async reassessRepair(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,signal:AbortSignal):Promise<void> {
     const state=task.automaticRepair,assessment=state?.reassessment;
-    if(!task.repair?.automatic || !assessment || assessment.status==='repair')return;
+    if(!task.repair?.automatic || state?.kind==='review' || !assessment || assessment.status==='repair')return;
     // A started assessment consumes the one permitted call even across a crash.
     // Manual recovery remains available, but resume cannot create an AI loop.
     if(assessment.status!=='pending')throw reassessmentDecision(task);
@@ -1136,8 +1188,18 @@ export class BossbenchRuntime {
     const activity = this.activity.get(this.key(ctx.record.id, taskId));
     const labels = { boss: 'Boss is planning', worker: 'Worker is implementing', reviewer: 'Reviewer is checking the result', integrator: 'Agent is applying accepted changes' };
     const task=this.task(ctx,taskId),repair=task.repair,state=task.automaticRepair;
-    const label = request.context?.mode==='repair-reassessment'?'Boss is reassessing the repair approach':repair?.automatic && ['worker','integrator'].includes(request.role) ? `${repair.setup?'Fixing project setup':repair.review?'Worker is fixing review evidence':'Worker is fixing failing checks'} (attempt ${repair.setup?state?.setup?.attempts ?? state?.attempts:state?.attempts} of ${!repair.setup && state?.reassessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT})` : labels[request.role];
-    const entry = activity?.start(label, undefined, request.role);
+    const isRepairWorker = request.role === 'worker' || request.role === 'integrator';
+    const reviewIssue = isRepairWorker ? repair?.reviewIssue : undefined;
+    let label = labels[request.role];
+    if (request.context?.mode === 'repair-reassessment') label = 'Boss is reassessing the repair approach';
+    else if (reviewIssue) label = 'Repairing review finding';
+    else if (isRepairWorker && repair?.automatic) {
+      const attempt = repair.setup ? state?.setup?.attempts ?? state?.attempts : state?.attempts;
+      const limit = !repair.setup && state?.reassessment?.status === 'repair' ? REASSESSED_REPAIR_LIMIT : AUTOMATIC_REPAIR_LIMIT;
+      const action = repair.setup ? 'Fixing project setup' : repair.review ? 'Worker is fixing review evidence' : 'Worker is fixing failing checks';
+      label = `${action} (attempt ${attempt} of ${limit})`;
+    }
+    const entry = activity?.start(label, reviewIssue, request.role);
     try {
       const response = await this.runAgent(ctx, taskId, { ...request, onEvent: event => {
         if (entry && !request.signal?.aborted) activity?.event(entry, request.role, event);
@@ -1460,13 +1522,16 @@ export class BossbenchRuntime {
     if (checks.some(check => check.status !== 'passed')) throw new CheckFailure(`Required checks failed. ${checks.filter(check => check.status !== 'passed').map(check => `${check.command}\n${check.output}`).join('\n')}`,checks,await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]));
     const reviewKey = fingerprint({reviewSource,output});
     if (verification.review?.status !== 'passed' || verification.reviewKey !== reviewKey) {
-      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: validationWorkspace, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, reviewSourceCommit: reviewSource, includedResults: included, presentation:output.presentation, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. ${REVIEW_GUIDANCE_PROMPT} Fail for material gaps. The application delta must contain only requested product changes and genuine regression tests; fail if task-only demo pages, synthetic-data wiring, capture scripts, preview servers, or review-output ignore rules are included. Review-only scaffolding lives separately at reviewSourceCommit=${reviewSource}. Inspect it read-only using git diff ${source}..${reviewSource} and git show ${reviewSource}:path. It must use the actual application components and must not change product behavior to fake a passing demonstration. Those extra files are deliberately absent from this application checkout and are never integrated. Inspect the proposed user handoff as well: visual tasks need real media, capture commands that produce it, or a runnable focused preview. Check that preview/capture commands and instructions correspond to the actual changed view and source. Missing feasible review deliverables should be repaired within scope. When access/tooling makes capture unavailable, require an honest explanation and useful manual steps; do not invent a passing visual check. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nUser review handoff: ${JSON.stringify(output.presentation ?? null)}\nChecks: ${JSON.stringify(checks)}` });
+      const revision = { baseCommit: base, sourceCommit: source, reviewSourceCommit: reviewSource };
+      const previousFindings = this.previousFindings(task, revision);
+      const scope = await reviewScope(validationWorkspace, previousFindings, revision, `Fail for material gaps. The application delta must contain only requested product changes and genuine regression tests; fail if task-only demo pages, synthetic-data wiring, capture scripts, preview servers, or review-output ignore rules are included. Review-only scaffolding lives separately at reviewSourceCommit=${reviewSource}. Inspect it read-only using git diff ${source}..${reviewSource} and git show ${reviewSource}:path. It must use the actual application components and must not change product behavior to fake a passing demonstration. Those extra files are deliberately absent from this application checkout and are never integrated. Inspect the proposed user handoff as well: visual tasks need real media, capture commands that produce it, or a runnable focused preview. Check that preview/capture commands and instructions correspond to the actual changed view and source. Missing feasible review deliverables should be repaired within scope. When access/tooling makes capture unavailable, require an honest explanation and useful manual steps; do not invent a passing visual check. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.`);
+      const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: validationWorkspace, signal, outputSchema: REVIEW_SCHEMA, context: { previousFindings, description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, reviewSourceCommit: reviewSource, includedResults: included, presentation:output.presentation, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. ${REVIEW_GUIDANCE_PROMPT}\nprimaryBaseCommit=${primaryBase}.\n${scope}\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nUser review handoff: ${JSON.stringify(output.presentation ?? null)}\nChecks: ${JSON.stringify(checks)}` });
       const reviewResult = parseReview(structuredOutput(review));
       if (await this.git.changed(validationWorkspace) || await this.git.head(validationWorkspace) !== source) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
       verification.review = { command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary };
       verification.reviewKey = reviewKey;
       await managed.save();
-      if (!reviewResult.passed) throw new ReviewFailure(`Review needs changes: ${reviewResult.summary}`,await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]),output.writtenResult,reviewResult.guidance ?? undefined);
+      if (!reviewResult.passed) throw await this.reviewFailure(ctx, task, revision, reviewResult, 'Review needs changes', output);
     }
     checks.push(verification.review!);
     if (!await this.unchangedSource(validationWorkspace,source)) throw new Error('Verification changed the application revision.');
@@ -1592,12 +1657,15 @@ export class BossbenchRuntime {
     if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Integration checks modified the candidate. The primary branch was not updated.');
     if (info.head !== result.baseCommit || candidateCommit === info.head) {
       if (verification.review?.status !== 'passed') {
-        const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. ${REVIEW_GUIDANCE_PROMPT}\nCandidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
+        const revision = { baseCommit: info.head, sourceCommit: candidateCommit, reviewSourceCommit: candidateCommit };
+        const previousFindings = this.previousFindings(task, revision);
+        const scope = await reviewScope(candidate, previousFindings, revision, `Candidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.`);
+        const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { previousFindings, description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. ${REVIEW_GUIDANCE_PROMPT}\nAccepted change: ${result.baseCommit}..${result.sourceCommit}, now based on primaryBaseCommit=${info.head}.\n${scope}\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
         const reviewed = parseReview(structuredOutput(review));
         if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Verification changed the integration candidate. Prepare new evidence before publication.');
         verification.review = { command: 'Independent integrated-result review', status: reviewed.passed ? 'passed' : 'failed', output: reviewed.summary };
         await managed.save();
-        if (!reviewed.passed) throw new ReviewFailure(`Integrated result needs changes: ${reviewed.summary}`,await repositoryCommand(candidate,['rev-parse',`${candidateCommit}^{tree}`]),undefined,reviewed.guidance ?? undefined);
+        if (!reviewed.passed) throw await this.reviewFailure(ctx, task, revision, reviewed, 'Integrated result needs changes');
       }
       checks.push(verification.review!);
     }

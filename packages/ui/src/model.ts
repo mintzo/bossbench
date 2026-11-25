@@ -92,6 +92,7 @@ export function taskStatus(task: Task, tasks: readonly Task[] = []): string {
   if (task.execution === 'queued') return 'Queued';
   if (task.execution === 'running' && reassessingRepair(task)) return 'Reassessing repair';
   if (task.repair?.automatic && task.execution === 'running' && task.repair.setup) return 'Fixing project setup';
+  if (task.repair?.reviewIssue && task.execution === 'running' && task.stage !== 'validation') return 'Repairing review finding';
   if (task.repair?.automatic && task.execution === 'running' && task.stage !== 'validation') return 'Fixing checks';
   return stageNames[task.stage];
 }

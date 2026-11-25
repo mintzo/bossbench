@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
+import type { ReviewFinding, ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
 import { presentationSchema } from '../../contracts/src/presentation.js';
@@ -45,6 +45,8 @@ export function validate(record: ProjectRecord): void {
     if(task.repair) {safeId(task.repair.id);if(!['execution','integration'].includes(task.repair.phase) || typeof task.repair.failure!=='string' || (task.repair.instructions!==undefined && typeof task.repair.instructions!=='string') || (task.repair.automatic!==undefined && typeof task.repair.automatic!=='boolean'))throw new RepositoryError('INVALID_RECORD','Task repair requests must retain their phase and failure details.');}
     if(task.repair?.setup!==undefined && (!task.repair.setup || typeof task.repair.setup.refreshNpmLockfile!=='boolean'))throw new RepositoryError('INVALID_RECORD','Setup repair must retain its lockfile refresh choice.');
     if (task.repair?.review !== undefined) oid(task.repair.review?.applicationCommit);
+    if(task.repair?.reviewIssue!==undefined && (typeof task.repair.reviewIssue!=='string' || !task.repair.reviewIssue.trim()))throw new RepositoryError('INVALID_RECORD','Review repairs need a finding.');
+    if(task.intervention?.recovery?.reviewFinding) validateReviewFinding(task.intervention.recovery.reviewFinding);
     if(task.automaticRepair) validateAutomaticRepair(task.automaticRepair);
     const history = task.resultHistory ?? [];
     if (new Set(history.map(result => result.id)).size !== history.length) throw new RepositoryError('INVALID_RECORD', 'Historical result IDs must be unique.');
@@ -76,14 +78,24 @@ export function validate(record: ProjectRecord): void {
   };
   visit(record);
 }
+function validateReviewFinding(finding: ReviewFinding): void {
+  if(!finding || typeof finding.issue!=='string' || !finding.issue.trim() || typeof finding.instructions!=='string' || !finding.instructions.trim() || !/^[a-f0-9]{64}$/.test(finding.snapshot))throw new RepositoryError('INVALID_RECORD','Review findings need a diagnosis, guidance and a revision fingerprint.');
+  oid(finding.baseCommit);oid(finding.sourceCommit);oid(finding.reviewSourceCommit);
+}
 function validateAutomaticRepair(state:NonNullable<Task['automaticRepair']>):void {
   const invalid=()=>{throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded budgets and reassessment.');};
   const budget=(value:{attempts:number;lastFailure:string;stopped?:string},min:number,max:number)=>Number.isSafeInteger(value.attempts) && value.attempts>=min && value.attempts<=max && /^[a-f0-9]{64}$/.test(value.lastFailure) && (value.stopped===undefined || ['limit','stalled'].includes(value.stopped));
   const assessment=state.reassessment;
-  if(!['execution','integration'].includes(state.phase) || (state.kind!==undefined && !['setup','verification'].includes(state.kind)) ||
+  if(!['execution','integration'].includes(state.phase) || (state.kind!==undefined && !['setup','verification','review'].includes(state.kind)) ||
     !budget(state,state.kind?0:1,assessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT))invalid();
   if(state.setup && (!state.kind || !budget(state.setup,1,AUTOMATIC_REPAIR_LIMIT)))invalid();
   if(state.kind==='setup' && !state.setup)invalid();
+  if(state.kind==='review' && !state.review)invalid();
+  if(state.review) {
+    const {findings,stalled}=state.review;
+    if(!Array.isArray(findings) || !findings.length || (stalled!==undefined && typeof stalled!=='boolean'))invalid();
+    findings.forEach(validateReviewFinding);
+  }
   if(assessment) {
     if(!state.kind || !['pending','running','repair','needs-input','stop'].includes(assessment.status))invalid();
     for(const field of ['summary','instructions','question'] as const)if(assessment[field]!==undefined && (typeof assessment[field]!=='string' || !assessment[field]!.trim()))invalid();

@@ -101,7 +101,7 @@ export function TaskDetail(props: Props) {
 
   const panels: Record<TaskDetailTab, React.ReactNode> = {
     overview: <>
-      {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
+      {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':task.repair.reviewIssue?'Repairing review finding':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
       {recoveryNeeded && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={props.onRecover} onSettings={props.onProjectSettings}/>}
       {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
         <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>

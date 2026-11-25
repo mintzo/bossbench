@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { parseReview } from './review.js';
+import { parseReview, reviewStalled } from './review.js';
 import { parseReassessment } from './reassessment.js';
 import { RepairDecision, ReviewFailure, recoveryFor } from './recovery.js';
 import type { Task } from '../../contracts/src/index.js';
 
 describe('review and reassessment routing',()=>{
+  it('detects unchanged deliverables and returning defects independently of the latest wording or commit',()=>{
+    const first={baseCommit:'base',sourceCommit:'first',reviewSourceCommit:'first',snapshot:'tree1',issue:'Title missing.',instructions:'Save title'};
+    const second={...first,sourceCommit:'second',snapshot:'tree2',issue:'Encoding incorrect.'};
+    expect(reviewStalled([first],{...second,snapshot:first.snapshot},'resolved')).toBe(true);
+    expect(reviewStalled([first,second],{...first,snapshot:'tree3',issue:'TITLE missing!'},'resolved')).toBe(true);
+    expect(reviewStalled([first],second,'resolved')).toBe(false);
+    expect(reviewStalled([first],{...first,snapshot:'tree2'},'partial')).toBe(true);
+    expect(reviewStalled([first],{...first,snapshot:'tree2',instructions:'Persist titles on the remaining import path.'},'partial')).toBe(false);
+    expect(()=>parseReview({passed:true,summary:'Incomplete repair.',repairProgress:'stalled'})).toThrow();
+  });
   it('accepts legacy reviews and actionable agent repairs without manufacturing a user question',()=>{
     expect(parseReview({passed:false,summary:'Missing regression.'}).guidance).toBeUndefined();
     expect(parseReview({passed:false,summary:'Missing regression.',guidance:{issue:'Queued transitions are lost.',resolution:'agent',repairInstructions:'Handle queued events and test same-token login.',userRequest:null}}).guidance).toMatchObject({resolution:'agent',userRequest:''});

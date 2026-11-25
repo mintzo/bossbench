@@ -1,4 +1,5 @@
-import type { CheckResult, CommandSpec, RecoveryGuidance, Task, TaskRecovery } from '../../contracts/src/index.js';
+import type { CheckResult, CommandSpec, RecoveryGuidance, ReviewFinding, ReviewRevision, Task, TaskRecovery } from '../../contracts/src/index.js';
+import type { ReviewProgress } from './review.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 import { PreparationFailure } from './preparation.js';
 
@@ -21,7 +22,13 @@ export class EvidenceFailure extends CheckFailure {
 }
 export const isEvidenceFailure = (details: string): boolean => /^(Review preview could not start|Review capture failed):/.test(details);
 export class ReviewFailure extends Error {
-  constructor(message:string,readonly sourceTree:string,readonly writtenResult?:string,readonly guidance?:RecoveryGuidance) { super(message); }
+  constructor(message:string,readonly sourceTree:string,readonly writtenResult?:string,readonly guidance?:RecoveryGuidance,
+    readonly revision?: ReviewRevision & { snapshot: string }, readonly progress?: ReviewProgress | null) { super(message); }
+  get finding(): ReviewFinding | undefined {
+    if (!this.revision) return;
+    const issue = this.guidance?.issue || this.message.replace(/^(Review needs changes|Integrated result needs changes):\s*/i, '');
+    return { ...this.revision, issue, instructions: this.guidance?.repairInstructions || this.guidance?.userRequest || issue };
+  }
 }
 export class SetupRepairDecision extends Error {
   constructor(readonly issue:string,readonly question:string) {super(`Project preparation failed. ${issue}\n${question}`);}
@@ -45,7 +52,7 @@ export function recoveryFor(task:Task,details:string,error?:unknown,recordedTime
   if(error instanceof RepairDecision && !task.operation?.appliedCommit) return {kind:'agent',summary:error.guidance.issue,details,actions:['repair','resume'],guidance:error.guidance};
   if(error instanceof PreparationFailure && error.needsAccess) return {kind:'blocked',summary:'Project setup needs access, connectivity, or a compatible local toolchain. Resolve the reported issue, then recheck the saved work.',details,actions:['resume']};
   const recovery = classifyRecovery(task,details,error,recordedTimeout);
-  return error instanceof ReviewFailure && error.guidance ? {...recovery,guidance:error.guidance} : recovery;
+  return error instanceof ReviewFailure ? {...recovery,guidance:error.guidance,reviewFinding:error.finding} : recovery;
 }
 
 function classifyRecovery(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {

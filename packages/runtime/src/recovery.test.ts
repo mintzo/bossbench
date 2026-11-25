@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateCommand } from '../../../apps/desktop/src/security.js';
-import type { AgentRunRequest, AppCommand, ProjectView, RecoveryAction, Task } from '../../contracts/src/index.js';
+import type { AgentRunRequest, AgentRunResponse, AppCommand, ProjectView, RecoveryAction, Task } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { CommandTimeoutError, ProcessResources } from '../../processes/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
@@ -18,8 +18,10 @@ class RepairProvider extends FakeAdapter {
   reviewResolution?:'agent'|'user';
   assessment={status:'repair',summary:'Use a targeted fixture regression to repair the missing behavior.',instructions:'Create the missing fixed.txt fixture and rerun the unchanged required checks.',question:null as string|null};
   onReassessment?:(request:AgentRunRequest)=>Promise<void>;
-  override async run(request:AgentRunRequest) {
+  onReview?:(request:AgentRunRequest)=>Promise<AgentRunResponse>;
+  override async run(request:AgentRunRequest): Promise<AgentRunResponse> {
     this.requests.push(request);
+    if(request.role==='reviewer' && this.onReview)return this.onReview(request);
     if(request.context?.mode==='repair-reassessment') {
       await this.onReassessment?.(request);
       return {text:this.assessment.summary,structured:this.assessment};
@@ -118,6 +120,7 @@ describe('actionable task recovery',()=>{
     await restart();task=await current(task.id);expect(task.intervention!.recovery!.guidance!.userRequest).toContain('authentication provider');
     task=await resolve(task,'repair','Use the existing authentication provider.');
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.answers.at(-1)).toMatchObject({answer:'Use the existing authentication provider.'});
+    expect(provider.requests.findLast(run=>run.role==='reviewer')!.context!.previousFindings).toMatchObject([{issue:reviewGuidance.issue}]);
   },60000);
 
   it('keeps a real Boss question pending without more automatic attempts, then passes the answer to repair',async()=>{
@@ -231,6 +234,71 @@ describe('actionable task recovery',()=>{
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('boss')).toBe(1);expect(count('reviewer')).toBe(2);
     expect(provider.requests.findLast(request=>request.role==='worker')!.context!.repair).toMatchObject({instructions:'Create fixed.txt and verify the authentication regression.'});
   },60000);
+
+  it('continues past four verified review repairs and compares each fix with its reviewed revision',async()=>{
+    provider.fix=false;
+    const findings=['autosave','svg','xhtml','template','encoding'];
+    provider.onRepair=async request=>{
+      const repair=request.context!.repair as NonNullable<Task['repair']>;
+      const name=findings.find(name=>repair.instructions===`Repair ${name}.`)!;
+      await writeFile(join(request.cwd,name),'fixed');await git(request.cwd,['add',name]);
+      await git(request.cwd,[...identity,'commit','-m',`Fix ${name}`]);
+    };
+    provider.onReview=async request=>{
+      const prior=request.context!.previousFindings as {issue:string;sourceCommit:string}[];
+      if(prior.length) {
+        const last=prior.at(-1)!;
+        const range=`${last.sourceCommit}..${request.context!.sourceCommit}`;
+        expect(request.prompt).toContain(`git diff ${range}`);
+        expect(request.prompt).toContain('+fixed');
+        expect(await git(request.cwd,['diff','--name-only',range])).toBe(findings[prior.length-1]);
+        expect(last.issue).toBe(`Broken ${findings[prior.length-1]}`);
+      } else expect(request.prompt).toContain('Compare the ticket delta');
+      const name=findings[prior.length];
+      return {text:'review',structured:{passed:!name,summary:name?`Missing ${name}`:'Verified all fixes',
+        repairProgress:prior.length?'resolved':null,
+        guidance:name?{resolution:'agent',issue:`Broken ${name}`,repairInstructions:`Repair ${name}.`,userRequest:null}:null}};
+    };
+    const task=await create();
+    expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(6);expect(count('reviewer')).toBe(6);
+    expect(count('boss')).toBe(1);expect(task.history.some(entry=>entry.message.includes('repair 5. Broken encoding'))).toBe(true);
+  },90000);
+
+  it('pauses on a reworded unresolved finding despite a new commit and preserves the diagnosis on restart',async()=>{
+    provider.fix=false;provider.progress=true;
+    provider.onReview=async request=>{
+      const followup=(request.context!.previousFindings as unknown[]).length>0;
+      return {text:'review',structured:{passed:false,summary:'Confirmed missing data.',repairProgress:followup?'stalled':null,
+        guidance:{resolution:'agent',issue:followup?'The saved title is still empty.':'The title is lost on save.',repairInstructions:'Persist the title.',userRequest:null}}};
+    };
+    let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(2);
+    await restart();task=await current(task.id);
+    expect(task.automaticRepair?.review?.stalled).toBe(true);
+    expect(task.intervention?.recovery?.guidance?.issue).toBe('The saved title is still empty.');
+    expect(count('worker')).toBe(2);
+  },60000);
+
+  it('rechecks an integration review repair against the failed candidate and requires acceptance of the revision',async()=>{
+    let failedCandidate:string|undefined;
+    provider.onReview=async request=>{
+      if(request.context?.expectedBase) {
+        failedCandidate=String(request.context.sourceCommit);
+        return {text:'review',structured:{passed:false,summary:'A compatibility fixture is missing.',repairProgress:null,
+          guidance:{resolution:'agent',issue:'The new primary needs a compatibility fixture.',repairInstructions:'Add fixed.txt.',userRequest:null}}};
+      }
+      if(failedCandidate)expect(request.prompt).toContain(`git diff ${failedCandidate}..${request.context!.sourceCommit}`);
+      return {text:'verified',structured:{passed:true,summary:'Fixture verified.',repairProgress:failedCandidate?'resolved':null,guidance:null}};
+    };
+    let task=await create();const original=task.result!.id;
+    await writeFile(join(project.repositoryPath,'advance.txt'),'Independent primary change');
+    await git(project.repositoryPath,['add','advance.txt']);await git(project.repositoryPath,[...identity,'commit','-m','Advance primary']);
+    const primary=await git(project.repositoryPath,['rev-parse','HEAD']);
+    await send({type:'complete',projectId:project.id,taskId:task.id,resultId:original});await runtime.waitForIdle();
+    task=await current(task.id);
+    expect(failedCandidate).toBeTruthy();expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.result!.id).not.toBe(original);
+    expect(task.acceptedResultId).toBeUndefined();expect(count('integrator')).toBe(2);
+    expect(await git(project.repositoryPath,['rev-parse','HEAD'])).toBe(primary);
+  },90000);
 
   it('repairs on the saved base and plan after primary advances, then applies onto the latest primary',async()=>{
     provider.reviewFinding=true;provider.fix=false;

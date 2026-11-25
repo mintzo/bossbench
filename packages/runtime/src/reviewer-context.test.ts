@@ -7,6 +7,29 @@ import { FakeAdapter } from '../../providers/src/fake.js';
 import { git } from '../../git/src/index.js';
 import { BossbenchRuntime } from './index.js';
 import { userGuidance } from './guidance.js';
+import { reviewScope } from './review.js';
+
+it('includes a handoff-only repair patch and preserves its exact range when too large to inline',async()=>{
+  const cwd=await mkdtemp('/private/tmp/bossbench-review-patch-');
+  try {
+    await git(cwd,['init','-b','main']);
+    const commit=async(content:string)=>{
+      await writeFile(join(cwd,'preview.txt'),content);
+      await git(cwd,['add','preview.txt']);
+      await git(cwd,['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-m','Update preview']);
+      return git(cwd,['rev-parse','HEAD']);
+    };
+    const source=await commit('original');
+    const finding={baseCommit:source,sourceCommit:source,reviewSourceCommit:source,issue:'Preview is incomplete.',instructions:'Update the preview.',snapshot:'a'.repeat(64)};
+    const handoff=await commit('updated preview');
+    const small=await reviewScope(cwd,[finding],{...finding,reviewSourceCommit:handoff},'Full review');
+    expect(small).toContain('+updated preview');
+    const large=await commit('long preview'.repeat(4000));
+    const oversized=await reviewScope(cwd,[finding],{...finding,reviewSourceCommit:large},'Full review');
+    expect(oversized).toContain(`Inspect git diff ${source}..${large} by affected path`);
+    expect(oversized).not.toContain('long preview');
+  } finally {await rm(cwd,{recursive:true,force:true});}
+});
 
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 type Review = {request:AgentRunRequest;head:string;changedPaths:string[]};

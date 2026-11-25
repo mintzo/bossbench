@@ -51,7 +51,7 @@ describe('task recovery prompt',()=>{
   it('distinguishes an exhausted agent repair from missing human input',()=>{
     const p=panel({kind:'review',summary:'Repair incomplete.',details:'Defect remains.',actions:['repair','resume'],guidance:{issue:'Queued logout is still missed.',resolution:'agent',userRequest:'',repairInstructions:'Process each queued transition and add a regression.'}});
     expect(p.html).toContain('How to continue');expect(p.html).not.toContain('What I need from you');expect(p.html).toContain('Process each queued transition');
-    expect(p.html).toContain('one more repair attempt');
+    expect(p.html).toContain('retry from the saved work');
   });
   it('shows separate setup counts, reassessment progress, and the final verification limit',()=>{
     const task={repair:{automatic:true,setup:{refreshNpmLockfile:false}},automaticRepair:{attempts:2,kind:'setup',setup:{attempts:1,stopped:'stalled'}}} as Task;
