@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addTheme, builtInThemes, defaultAppearance, parseTheme, resolveTheme, themesForScheme } from './theme';
+import { addTheme, builtInThemes, defaultAppearance, parseTheme, resolveTheme, themesForScheme, usesClassicColors } from './theme';
 
 const ocean = parseTheme('{"id":"ocean","name":"Ocean","scheme":"dark","colors":{"accent":"#87dbed"}}');
 
@@ -11,6 +11,15 @@ describe('workspace themes', () => {
       expect(resolved.colors).toMatchObject(theme.colors);
       expect(Object.keys(resolved.colors).sort()).toEqual(Object.keys(resolveTheme(defaultAppearance, 'light').colors).sort());
     }
+  });
+
+  it('preserves the original shades in a copy of Classic and honors edited colors', () => {
+    const classic = resolveTheme(defaultAppearance, 'light');
+    const copy = addTheme(defaultAppearance, parseTheme(JSON.stringify({ ...classic, id: 'my-classic' })));
+    expect(usesClassicColors('light', resolveTheme(copy, 'light').colors)).toBe(true);
+    const edited = addTheme(copy, { ...copy.custom[0], id: 'classic', colors: { accent: '#008181' } });
+    expect(usesClassicColors('light', resolveTheme(edited, 'light').colors)).toBe(false);
+    expect(usesClassicColors('dark', classic.colors)).toBe(false);
   });
 
   it('imports partial palettes, updates existing IDs, and preserves the other selection', () => {

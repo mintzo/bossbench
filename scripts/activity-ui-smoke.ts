@@ -18,6 +18,7 @@ let app: ElectronApplication | undefined;
 try {
   app = await _electron.launch({ args: [entry], env: { ...process.env, BOSSBENCH_DATA_DIR: join(directory, 'runtime') }, timeout: 60_000 });
   const page = await app.firstWindow();
+  await page.emulateMedia({ colorScheme: 'light' });
   const desktop = await app.browserWindow(page);
   await desktop.evaluate(win => win.setSize(1536, 900));
   const send = (command: AppCommand) => page.evaluate(command => window.bossbench!.command(command), command);
@@ -81,6 +82,9 @@ test('the signup keeps native email validation and submission feedback', async (
   const feed = page.getByRole('complementary', { name: 'Live activity' });
   await expect(card.locator('.current-action')).toContainText('Running project checks', { timeout: 30_000 });
   await expect(card.getByText('Working now')).toBeVisible();
+  await expect(card).toHaveCSS('border-top-color', 'rgb(174, 191, 242)');
+  await expect(card.locator('.current-action')).toHaveCSS('background-image', 'linear-gradient(120deg, rgb(24, 40, 65), rgb(37, 56, 92))');
+  await expect(card.locator('.operation-action-heading')).toHaveCSS('color', 'rgb(188, 205, 236)');
   await expect(card.locator('[aria-current="step"]')).toHaveText('Test');
   await expect(feed.getByRole('button', { name: /Running project checks/ })).toBeVisible();
   await expect(card.locator('.tool-ring')).toHaveCSS('animation-duration', '2.4s');
@@ -96,6 +100,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect.poll(() => feed.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
   await page.clock.setFixedTime(Date.now() + 40_000);
   await expect(card.locator('.task-stage')).toHaveText('Possibly stalled');
+  await expect(card.locator('.current-action')).toHaveCSS('background-color', 'rgb(251, 243, 231)');
   await expect(card.locator('.tool-ring')).toHaveCount(0);
   await expect(page.locator('.provider-status').filter({ hasText: 'Demo agent' })).toContainText('Heartbeat missing');
   await page.clock.setFixedTime(Date.now());

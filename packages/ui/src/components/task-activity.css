@@ -1,6 +1,6 @@
 .task-activity {
-  --activity-muted: var(--muted);
-  color: var(--ink);
+  --activity-muted: var(--palette-muted, #4e607c);
+  color: var(--palette-ink, #25354f);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -19,7 +19,7 @@
 }
 
 .task-activity .activity-switch button:hover {
-  background: var(--surface-muted);
+  background: var(--palette-surface-muted, #edf2fb);
 }
 
 .task-activity .activity-content {
@@ -27,7 +27,7 @@
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--accent-soft);
+  background: var(--palette-accent-soft, #f8faff);
 }
 
 .task-activity .activity-status {
@@ -52,7 +52,7 @@
 .task-activity .activity-history h3,
 .task-activity .raw-logs h3 {
   margin-block: 0 7px;
-  color: var(--ink);
+  color: var(--palette-ink, #25354f);
   font-size: 14px;
 }
 
@@ -66,7 +66,7 @@
   position: relative;
   margin-inline-start: 6px;
   padding: 9px 0 9px 15px;
-  border-inline-start: 1px solid var(--border);
+  border-inline-start: 1px solid var(--palette-border, #dce5f2);
 }
 
 .activity-events > li::before {
@@ -77,7 +77,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--palette-muted, #7393c9);
 }
 
 .activity-event-title,
@@ -110,20 +110,20 @@
   display: inline-flex;
   padding: 1px 7px;
   border-radius: 5px;
-  background: var(--surface-muted);
-  color: var(--muted);
+  background: var(--palette-surface-muted, #ecf1f7);
+  color: var(--palette-muted, #405474);
   font-size: 11px;
   font-weight: 600;
 }
 
 .activity-event-status:is([data-status='Finished'], [data-status='Recovered']) {
-  background: var(--success-soft);
-  color: var(--success);
+  background: var(--palette-success-soft, #e8f4ed);
+  color: var(--palette-success, #246045);
 }
 
 .activity-event-status[data-status='Failed'] {
-  background: var(--warning-soft);
-  color: var(--warning);
+  background: var(--palette-warning-soft, #fdf0e5);
+  color: var(--palette-warning, #8b461d);
 }
 
 .activity-group {
@@ -164,7 +164,7 @@
 .activity-payload > summary,
 .task-activity .raw-logs summary {
   cursor: pointer;
-  color: var(--ink);
+  color: var(--palette-ink, #244e9a);
 }
 
 .activity-payload > pre,
@@ -175,9 +175,9 @@
   white-space: pre-wrap;
   margin-block: 5px;
   padding: 8px 10px;
-  background: var(--surface-muted);
+  background: var(--palette-surface-muted, #f1f5fb);
   border-radius: 6px;
-  color: var(--ink);
+  color: var(--palette-ink, #324461);
   font: 11px/1.6 var(--mono);
 }
 

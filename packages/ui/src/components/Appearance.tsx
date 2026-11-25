@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { addTheme, appearanceKey, parseTheme, readAppearance, resolveTheme, themesForScheme, type Appearance } from '../theme';
+import { addTheme, appearanceKey, parseTheme, readAppearance, resolveTheme, themesForScheme, usesClassicColors, type Appearance } from '../theme';
 import { Modal } from './primitives';
 
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -18,6 +18,7 @@ export function useAppearance() {
 
   useLayoutEffect(() => {
     const root = document.documentElement;
+    root.toggleAttribute('data-classic-colors', usesClassicColors(scheme, active.colors));
     root.style.colorScheme = scheme;
     for (const [key, value] of Object.entries(active.colors)) root.style.setProperty(`--${key}`, value);
   }, [active, scheme]);

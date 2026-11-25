@@ -21,6 +21,8 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await appearance.click();
   await expect(select).toHaveValue('classic');
+  await expect(page.locator('.workspace-label')).toHaveCSS('background-color', 'rgb(29, 37, 58)');
+  await expect(page.locator('.brand-mark')).toHaveCSS('background-image', 'linear-gradient(145deg, rgb(118, 144, 255), rgb(61, 83, 233))');
   await select.selectOption('evergreen');
   await expect(page.locator('.sidebar')).toHaveCSS('background-color', 'rgb(20, 58, 49)');
   await select.selectOption('sandstone');
@@ -80,13 +82,17 @@ try {
   const screenshots = resolve('.bossbench-local/appearance-ui');
   await mkdir(screenshots, { recursive: true });
   await page.screenshot({ animations: 'disabled', path: join(screenshots, 'midnight.png') });
-  for (const id of ['evergreen', 'sandstone']) {
+  for (const id of ['evergreen', 'sandstone', 'classic']) {
     await appearance.click();
     await panel.getByRole('radio', { name: 'Light', exact: true }).check();
     await select.selectOption(id);
     await panel.getByRole('button', { name: 'Close' }).click();
     await page.screenshot({ animations: 'disabled', path: join(screenshots, `${id}.png`) });
   }
+  await expect(page.locator('.project-tabs')).toHaveCSS('background-color', 'rgb(250, 251, 255)');
+  await expect(page.locator('.project-actions .primary-button')).toHaveCSS('background-color', 'rgb(49, 86, 232)');
+  await expect(page.locator('.operation-mark')).toHaveCSS('background-image', 'linear-gradient(150deg, rgb(84, 117, 236), rgb(52, 78, 178))');
+  await expect(page.locator('.operations-title p')).toHaveCSS('color', 'rgb(179, 193, 218)');
   console.log('Appearance smoke test passed.');
 } finally {
   await app.close();

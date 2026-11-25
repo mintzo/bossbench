@@ -55,6 +55,11 @@ export function resolveTheme(appearance: Appearance, scheme: Scheme) {
   return { ...(theme ?? base), colors: { ...base.colors, ...theme?.colors } };
 }
 
+export function usesClassicColors(scheme: Scheme, colors: typeof classic.colors) {
+  return scheme === 'light' && (Object.keys(classic.colors) as (keyof typeof colors)[])
+    .every(key => colors[key].toLowerCase() === classic.colors[key]);
+}
+
 export function addTheme(appearance: Appearance, theme: Theme): Appearance {
   const existing = appearance.custom.find(item => item.id === theme.id);
   const next = { ...appearance, mode: theme.scheme, [theme.scheme]: theme.id,
