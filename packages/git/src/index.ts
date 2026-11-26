@@ -70,11 +70,27 @@ async function worktrees(repo: string): Promise<{ root: string; branch?: string 
     return { root: lines.find(line => line.startsWith('worktree '))!.slice(9), branch: lines.find(line => line.startsWith('branch '))?.slice(7) };
   });
 }
-async function assertNoOperation(repo: string): Promise<void> {
-  for (const name of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock']) {
+async function assertNoOperation(repo: string, savedResultHead?: string): Promise<void> {
+  // Check the cherry-pick last so a sequence, lock or other active operation always wins.
+  for (const name of ['MERGE_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'index.lock', 'CHERRY_PICK_HEAD']) {
     const location = await git(repo, ['rev-parse', '--git-path', name]);
-    if (await exists(path.resolve(repo, location))) throw new RepositoryError('REPOSITORY_BUSY', 'Finish the existing Git operation before applying this result.');
+    if (!await exists(path.resolve(repo, location))) continue;
+    if (name === 'CHERRY_PICK_HEAD' && savedResultHead && await alreadyPickedResult(repo, savedResultHead)) {
+      await git(repo, ['cherry-pick', '--quit']);
+      return;
+    }
+    throw new RepositoryError('REPOSITORY_BUSY', 'Finish the existing Git operation before applying this result.');
   }
+}
+
+async function alreadyPickedResult(repo: string, savedHead: string): Promise<boolean> {
+  if (await commit(repo, 'HEAD') !== oid(savedHead) || await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'])) return false;
+  // Compare the paths, modes and full old/new object IDs. The parents can differ
+  // because a worker may have replayed its review commit on repaired application code.
+  const delta = (revision: string) => git(repo, ['diff-tree', '--no-commit-id', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-r', '-z', revision, '--']);
+  const picked = await delta(await commit(repo, 'CHERRY_PICK_HEAD'));
+  // The Git wrapper decodes UTF-8. An undecodable path cannot prove identity.
+  return picked.length > 0 && !picked.includes('\uFFFD') && picked === await delta(savedHead);
 }
 
 export class RepositoryService {
@@ -123,11 +139,11 @@ export class RepositoryService {
     managedWorktrees.set(root, { gitDirectory, commonDirectory });
   }
 
-  async reusableWorktree(repo: string, workspace: string, base: string, allowDirty = false): Promise<boolean> {
+  async reusableWorktree(repo: string, workspace: string, base: string, allowDirty = false, savedResultHead?: string): Promise<boolean> {
     try {
       await this.registerWorktree(repo, workspace);
-      await assertNoOperation(workspace);
       await git(workspace, ['merge-base', '--is-ancestor', oid(base), 'HEAD']);
+      await assertNoOperation(workspace, savedResultHead);
       return allowDirty || !await this.changed(workspace);
     } catch { return false; }
   }

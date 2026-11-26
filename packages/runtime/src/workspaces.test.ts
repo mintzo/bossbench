@@ -79,6 +79,45 @@ describe('managed worktree environments',()=>{
     expect(await git(repo,['worktree','list','--porcelain'])).not.toContain(advanced.path);
   });
 
+  it('resumes a saved review snapshot after an already-applied single cherry-pick',async()=>{
+    const directory=join(root,'review-task'),manager=new TaskWorkspaces(service);
+    const worker=await manager.acquire(repo,directory,'worker',base,{},base,false,'execution');
+    const commitFile=async(cwd:string,name:string)=>{
+      await writeFile(join(cwd,name),name);
+      await git(cwd,['add',name]);
+      await git(cwd,['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-m',name]);
+      return service.head(cwd);
+    };
+    const original=await commitFile(repo,'preview.txt');
+    const application=await commitFile(worker.path,'app.txt');
+    const review=await commitFile(worker.path,'preview.txt');
+    await expect(git(worker.path,['cherry-pick',original])).rejects.toThrow();
+    const resume=()=>manager.resumeWorker(repo,directory,{},'execution',true);
+    worker.record.execution={key:'execution'};
+    await worker.save();
+    await expect(resume()).rejects.toThrow(/unfinished Git operation/);
+    worker.record.result={sourceCommit:application,baseCommit:base,primaryBaseCommit:base,kind:'ticket',included:[],output:{summary:'Preview',writtenResult:'Saved review snapshot'}};
+    await worker.save();
+    await expect(resume()).rejects.toThrow(/unfinished Git operation/);
+    worker.record.result.reviewSourceCommit=review;
+    await worker.save();
+    await writeFile(join(worker.path,'draft.txt'),'in progress');
+    await expect(resume()).rejects.toThrow(/unfinished Git operation/);
+    await rm(join(worker.path,'draft.txt'));
+    const gitDir=await git(worker.path,['rev-parse','--absolute-git-dir']);
+    await mkdir(join(gitDir,'sequencer'));
+    await expect(resume()).rejects.toThrow(/unfinished Git operation/);
+    await rm(join(gitDir,'sequencer'),{recursive:true});
+    expect(await git(worker.path,['rev-parse','CHERRY_PICK_HEAD'])).toBe(original);
+    expect((await resume())?.path).toBe(worker.path);
+    expect(await service.head(worker.path)).toBe(review);
+    expect(await service.changed(worker.path)).toBe(false);
+    await expect(git(worker.path,['rev-parse','--verify','CHERRY_PICK_HEAD'])).rejects.toThrow();
+    await expect(git(worker.path,['cherry-pick',application])).rejects.toThrow();
+    await expect(resume()).rejects.toThrow(/unfinished Git operation/);
+    expect(await git(worker.path,['rev-parse','CHERRY_PICK_HEAD'])).toBe(application);
+  });
+
   it('keeps repair work intact and refuses missing, changed-scope, or busy worktrees',async()=>{
     const directory=join(root,'repair-task'),manager=new TaskWorkspaces(service),inputs={description:'Repair the existing task',included:[]};
     const first=await manager.acquire(repo,directory,'worker',base,inputs,base,false,'original');

@@ -60,7 +60,8 @@ export class TaskWorkspaces {
       return undefined;
     }
     if (!repair && record.execution?.key !== executionKey) return undefined;
-    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name) || !await this.gitService.reusableWorktree(repo,join(directory,record.name),record.baseCommit,true)) {
+    const savedHead = record.result?.reviewSourceCommit ?? record.result?.sourceCommit;
+    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name) || !await this.gitService.reusableWorktree(repo,join(directory,record.name),record.baseCommit,true,savedHead)) {
       throw new Error('The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.');
     }
     return {path:join(directory,record.name),record,reused:true,save:()=>writeJson(file,record)};
