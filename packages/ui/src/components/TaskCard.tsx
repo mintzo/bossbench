@@ -69,7 +69,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const archiving = task.archiveState === 'archiving';
   const archiveDisabled = busy || archiving;
   const archiveLabel = archiving ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task';
-  const hasActiveWork = task.execution === 'running' || children.some(child => child.execution === 'running');
+  const stopAndArchive = !archiving && (task.execution === 'running' || children.some(child => child.execution === 'running'));
   const archiveButton = archivable && <button type="button" className="secondary-button small" disabled={archiveDisabled} onClick={onArchive}>
     <Icon name="folder" size={14}/>{archiveLabel}
   </button>;
@@ -79,9 +79,14 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   }}>
     <summary aria-label={`Actions for ${task.title}`}>•••</summary>
     <div>
-      {movable && <button disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
-      {ready && <><button disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button disabled={busy} onClick={onRequestChanges}>Request changes</button></>}
-      {archivable && <button type="button" disabled={archiveDisabled} onClick={onArchive}>{hasActiveWork && !archiving ? 'Stop and archive' : archiveLabel}</button>}
+      {movable && <button type="button" disabled={busy} onClick={onMoveToBacklog}><Icon name="retry" size={15}/> Move to backlog</button>}
+      {ready && <>
+        <button type="button" disabled={busy || task.decision === 'approved'} onClick={onApprove}><Icon name="check" size={15}/> {task.decision === 'approved' ? 'Approved' : 'Approve only'}</button>
+        <button type="button" disabled={busy} onClick={onRequestChanges}><Icon name="chat" size={15}/> Request changes</button>
+      </>}
+      {archivable && <button type="button" disabled={archiveDisabled} onClick={onArchive}>
+        <Icon name={stopAndArchive ? 'stop' : 'folder'} size={15}/> {stopAndArchive ? 'Stop and archive' : archiveLabel}
+      </button>}
     </div>
   </details>;
   return <AnimatedTaskCard data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {

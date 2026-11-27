@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse';
+export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse';
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
@@ -17,7 +17,8 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     terminal: <path d="m4 6 6 6-6 6m9 0h7"/>,
     branch: <><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 7.5v9M18 8.5a6 6 0 0 1-6 6H6"/></>,
     flask: <path d="M9 3h6m-5 0v7L5 19a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-9V3M8 14h8"/>,
-    play: <path d="m8 4 12 8-12 8Z"/>, retry: <><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></>,
+    play: <path d="m8 4 12 8-12 8Z"/>, stop: <rect x="5" y="5" width="14" height="14" rx="2"/>,
+    retry: <path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/>,
     expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>,
     collapse: <path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"/>,
   };
