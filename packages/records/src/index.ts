@@ -158,7 +158,7 @@ export class RecordsStore {
       for(const archived of archives.filter(item=>selected.has(item.id))){
         const old=await this.readAt(oid(archived.restoreCommit));const task=old.tasks.find(item=>item.id===archived.id);if(!task)throw new RepositoryError('ARCHIVE_MISSING','Retained task data is missing.');
         task.archiveState='active';task.revision++;task.updatedAt=new Date().toISOString();
-        if(!['complete','cancelled','results'].includes(task.stage)){task.execution='interrupted';task.attention='recovery';task.intervention={id:`restore_${randomUUID()}`,kind:'recovery',prompt:'This task was restored from retained history. Retry explicitly to resume from its saved brief.',choices:['Retry'],createdAt:task.updatedAt};}
+        if(!['complete','cancelled','results'].includes(task.stage) && !(task.stage==='backlog' && task.execution==='idle')){task.execution='interrupted';task.attention='recovery';task.intervention={id:`restore_${randomUUID()}`,kind:'recovery',prompt:'This task was restored from retained history. Retry explicitly to resume from its saved brief.',choices:['Retry'],createdAt:task.updatedAt};}
         next.tasks.push(task);
       }
       next.archives=archives.filter(item=>!selected.has(item.id));if(!next.archives.length)delete next.archives;

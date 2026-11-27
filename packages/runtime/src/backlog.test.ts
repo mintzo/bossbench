@@ -135,16 +135,46 @@ describe('stopping and restarting retained tasks', () => {
     expect((await current(task.id)).stage).toBe('results');
   }, 60000);
 
-  it('archives a cancelled task, restores its records, and starts it exactly once', async () => {
+  it('archives an attention task while another archive waits for its worker to stop', async () => {
+    const question = await create('Ask me which accent color to use.');
+    await runtime.waitForIdle();
+    expect((await current(question.id)).intervention?.kind).toBe('question');
+
+    provider.holdRole = 'worker';
+    let release!: () => void;
+    provider.shutdownGate = new Promise<void>(resolve => { release = resolve; });
+    const task = await create();
+    await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'worker')).toBe(true), { timeout: 15000 });
+    const worker = provider.requests.find(request => request.role === 'worker')!;
+    const archive = send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+    try {
+      await vi.waitFor(() => expect(worker.signal?.aborted).toBe(true), { timeout: 15000 });
+      const archived = await send({ type: 'archiveTask', projectId: project.id, taskId: question.id });
+      expect(archived.projects[0]!.archives?.map(item => item.id)).toEqual([question.id]);
+      await send({ type: 'restoreTask', projectId: project.id, taskId: question.id });
+      expect(await current(task.id)).toMatchObject({ archiveState: 'archiving', execution: 'running' });
+      expect((await runtime.snapshot()).scheduling?.activeJobs).toBe(1);
+    } finally {
+      release();
+      await archive;
+    }
+    const settled = await runtime.snapshot();
+    expect(settled.scheduling?.activeJobs).toBe(0);
+    expect(settled.projects[0]!.tasks.map(item => item.id)).toEqual([question.id]);
+    expect(settled.projects[0]!.archives?.map(item => item.id)).toEqual([task.id]);
+    expect(settled.projects[0]!.archivedRuns?.at(-1)).toMatchObject({ role: 'worker', status: 'interrupted', usage: { status: 'partial', totalTokens: 42 } });
+  }, 60000);
+
+  it.each(['backlog', 'cancelled'] as const)('archives a %s task, restores its records, and starts it exactly once', async stage => {
     const task = await create(undefined, false);
-    await send({ type: 'cancelTask', projectId: project.id, taskId: task.id });
+    if (stage === 'cancelled') await send({ type: 'cancelTask', projectId: project.id, taskId: task.id });
     await send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
     const archived = (await runtime.snapshot()).projects[0]!;
     expect(archived.tasks).toHaveLength(0);
     expect(archived.archives?.map(item => item.id)).toEqual([task.id]);
     await restart();
     await send({ type: 'restoreTask', projectId: project.id, taskId: task.id });
-    expect(await current(task.id)).toMatchObject({ stage: 'cancelled', execution: 'idle', description: task.description, runs: [] });
+    expect(await current(task.id)).toMatchObject({ stage, execution: 'idle', description: task.description, runs: [] });
     expect(provider.requests).toHaveLength(0);
     const command: AppCommand = { type: 'startTask', commandId: randomUUID(), projectId: project.id, taskId: task.id };
     await runtime.command(command); await runtime.command(command); await runtime.waitForIdle();

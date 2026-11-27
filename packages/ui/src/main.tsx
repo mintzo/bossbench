@@ -163,7 +163,11 @@ function App() {
     if (next) { const imported = next.projects.find(candidate => !snapshot?.projects.some(existing => existing.id === candidate.id)); acceptSnapshot(next); if (imported) setProjectId(imported.id); setPanel(null); setTaskId(null); }
   });
   const exportProject = () => void nativeAction(() => api!.exportProject!(project!.id));
-  const archiveTask = async (task: Task) => { if (await send({ type: 'archiveTask', commandId: id(), projectId: project!.id, taskId: task.id })) setTaskId(null); };
+  const archiveTask = async (task: Task) => {
+    if (await send({ type: 'archiveTask', commandId: id(), projectId: project!.id, taskId: task.id })) {
+      setTaskId(current => current === task.id ? null : current);
+    }
+  };
   const approveTask = (task: Task) => { if (task.result && canComplete(task)) void send({ type: 'approve', commandId: id(), projectId: project!.id, taskId: task.id, resultId: task.result.id }); };
   const feedbackTask = project?.tasks.find(task => task.id === feedbackTaskId);
   const rootTasks = project?.tasks.filter(task => !task.parentTaskId) || [];

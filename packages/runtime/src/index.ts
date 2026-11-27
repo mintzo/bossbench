@@ -1036,6 +1036,7 @@ export class BossbenchRuntime {
       if (this.closed) return;
       await this.mutate(ctx, async () => {
         const task = this.task(ctx, taskId);
+        if (task.archiveState === 'archiving' && releaseSlot) return;
         let applied = false;
         let message = error instanceof Error ? error.message : String(error);
         try { applied = await this.noteAppliedCandidate(ctx, task); }
@@ -1769,7 +1770,19 @@ export class BossbenchRuntime {
   private async archiveCommand(ctx:ProjectContext,command:Extract<AppCommand,{type:'prepareCombinedResult'|'archiveTask'|'restoreTask'}>):Promise<void> {
     if (ctx.record.commandIds.includes(command.commandId)) return;
     if (command.type === 'restoreTask') {
-      await this.mutate(ctx,async()=>{const restored=await ctx.store.restore(ctx.record,command.taskId);ctx.record=restored;ctx.record.commandIds.push(command.commandId);await this.persist(ctx,'Record restored task command');}); return;
+      await this.mutate(ctx, async () => {
+        if (ctx.record.commandIds.includes(command.commandId)) return;
+        const activeTasks = new Map(ctx.record.tasks.map(task => [task.id, task]));
+        const restored = await ctx.store.restore(ctx.record, command.taskId);
+        ctx.record = {
+          ...restored,
+          tasks: restored.tasks.map(task => activeTasks.get(task.id) ?? task),
+          conversation: ctx.record.conversation,
+        };
+        ctx.record.commandIds.push(command.commandId);
+        await this.persist(ctx, 'Record restored task command');
+      });
+      return;
     }
     const family = await this.mutate(ctx, async () => {
       if (ctx.record.commandIds.includes(command.commandId)) return [];
@@ -1794,8 +1807,51 @@ export class BossbenchRuntime {
       await this.refreshRecoveryHolds();
       if(this.processes.recoveryIssues().some(issue=>issue.projectId===ctx.record.id && issue.taskId && ids.has(issue.taskId))) throw new Error('Archive requires verified shutdown of every previous worker and preview. Unknown process ownership remains fenced.');
       if(family.some(item=>this.scheduler.isActive(this.key(ctx.record.id,item.id)))) throw new Error('Archive is waiting for confirmed process shutdown. Its records and resources are retained.');
-      await this.mutate(ctx,async()=>{for(const item of family) {if(item.stage!=='complete' && await this.noteAppliedCandidate(ctx,item)) {if(item.operation!.checks.some(check=>check.status!=='passed')) throw new Error('Applied changes require verification recovery before archival.');await this.completeReceipt(ctx,item,item.operation!.appliedCommit,true);} else if(item.stage==='applying') {item.stage=item.result?'results':'planning';item.integration='failed';if(item.operation)item.operation.status='failed';}item.archiveState='active';if(item.stage==='complete' || item.stage==='cancelled') {item.execution='idle';item.attention='none';delete item.intervention;} else if(item.stage==='results' && !item.operation) {item.execution='idle';item.attention='result-ready';delete item.intervention;} else item.execution='interrupted';for(const run of item.runs) if(run.status==='running') {run.status='interrupted';run.finishedAt=now();}}const archiveRecord=structuredClone(ctx.record);archiveRecord.revision++;archiveRecord.commandIds.push(command.commandId);ctx.record=await ctx.store.archive(archiveRecord,[...ids]);this.emit();});
-      for (const item of family) await this.archiveTaskWorkspace(ctx, item.id);
+      await this.mutate(ctx, async () => {
+        for (const item of family) {
+          if (item.stage !== 'complete' && await this.noteAppliedCandidate(ctx, item)) {
+            if (item.operation!.checks.some(check => check.status !== 'passed')) throw new Error('Applied changes require verification recovery before archival.');
+            await this.completeReceipt(ctx, item, item.operation!.appliedCommit, true);
+          } else if (item.stage === 'applying') {
+            item.stage = item.result ? 'results' : 'planning';
+            item.integration = 'failed';
+            if (item.operation) item.operation.status = 'failed';
+          }
+          if (item.stage === 'complete' || item.stage === 'cancelled' || item.stage === 'backlog') {
+            item.execution = 'idle';
+            item.attention = 'none';
+            delete item.intervention;
+          } else if (item.stage === 'results' && !item.operation) {
+            item.execution = 'idle';
+            item.attention = 'result-ready';
+            delete item.intervention;
+          } else if (item.execution === 'running' || item.execution === 'queued') {
+            item.execution = 'interrupted';
+          }
+          delete item.waitingReason;
+          const stoppedAt = now();
+          for (const run of item.runs) if (run.status === 'running') {
+            run.status = 'interrupted';
+            run.finishedAt = stoppedAt;
+            if (run.usage && run.usage.status !== 'unavailable') run.usage.status = 'partial';
+          }
+          recordTiming(item, stoppedAt);
+        }
+        const archived = await ctx.store.archive({
+          ...ctx.record,
+          revision: ctx.record.revision + 1,
+          commandIds: [...ctx.record.commandIds, command.commandId],
+          tasks: ctx.record.tasks.map(item => ids.has(item.id) ? { ...item, archiveState: 'active' } : item),
+        }, [...ids]);
+        // Unrelated jobs still reference their live task and conversation objects.
+        ctx.record = {
+          ...archived,
+          tasks: ctx.record.tasks.filter(item => !ids.has(item.id)),
+          conversation: ctx.record.conversation,
+        };
+        this.emit();
+        for (const item of family) await this.archiveTaskWorkspace(ctx, item.id);
+      });
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of family) if(ctx.record.tasks.includes(item)) {item.archiveState='failed';this.block(item,`Archive could not finish; retained records remain available. ${String(error)}`);}await this.persist(ctx,'Record incomplete archive');});throw error;}
   }
   private async archiveTaskWorkspace(ctx: ProjectContext, taskId: string): Promise<void> {

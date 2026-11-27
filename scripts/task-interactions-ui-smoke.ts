@@ -232,6 +232,31 @@ try {
   await expect(other).toHaveCount(0, { timeout: 30_000 });
   await noDialog();
 
+  const createTask = async (description: string) => (await send({
+    type: 'createTask', commandId: randomUUID(), projectId: project.id, description, start: true,
+  })).projects[0].tasks.at(-1)!;
+  const archiveFromMenu = async (taskId: string, label: string) => {
+    const taskCard = page.locator(`[data-task-id="${taskId}"]`);
+    const actions = taskCard.locator('.card-menu');
+    await actions.locator('summary').click();
+    await actions.getByRole('button', { name: label, exact: true }).click();
+    await expect(taskCard).toHaveCount(0, { timeout: 30_000 });
+    await noDialog();
+    assert((await snapshot()).projects[0].archives?.some(task => task.id === taskId));
+  };
+  const waiting = await createTask('Ask me which accent color the signup form should use.');
+  await expect(page.locator(`[data-column="attention"] [data-task-id="${waiting.id}"]`)).toBeVisible({ timeout: 60_000 });
+  await archiveFromMenu(waiting.id, 'Archive task');
+
+  await send({ type: 'updateRecipe', commandId: randomUUID(), projectId: project.id, recipe: {
+    check: [{ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] }],
+  } });
+  const running = await createTask('Prepare a running nonvisual written report.');
+  const runningCard = page.locator(`[data-column="progress"] [data-task-id="${running.id}"]`);
+  await expect(runningCard.getByText('Running project checks', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await archiveFromMenu(running.id, 'Stop and archive');
+  assert.equal((await snapshot()).scheduling?.activeJobs, 0);
+
   // DOM input bypasses macOS hit testing. Opt in to also click the X with native input.
   const nativeClose = process.env.BOSSBENCH_VERIFY_NATIVE_CLOSE === '1';
   if (nativeClose) {
@@ -254,7 +279,7 @@ try {
   await reopenedCard.click();
   await expect(reopenedDrawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
 
-  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained', 'Archive tasks that need attention and stop and archive running tasks from the card menu'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {

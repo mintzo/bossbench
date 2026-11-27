@@ -64,13 +64,15 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const commit = task.operation?.appliedCommit;
   const checks = task.operation?.checks.length ? task.operation.checks : task.result?.checks;
   const passed = checks?.filter(check => check.status === 'passed').length ?? 0;
-  const archivable = !task.parentTaskId && ['complete', 'cancelled'].includes(task.stage);
+  const archivable = !task.parentTaskId;
   const archiving = task.archiveState === 'archiving';
-  const archiveButton = archivable && <button type="button" className="secondary-button small" disabled={busy || archiving} onClick={onArchive}>
-    <Icon name="folder" size={14}/>{archiving ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task'}
+  const archiveDisabled = busy || archiving;
+  const archiveLabel = archiving ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task';
+  const hasActiveWork = task.execution === 'running' || children.some(child => child.execution === 'running');
+  const archiveButton = archivable && <button type="button" className="secondary-button small" disabled={archiveDisabled} onClick={onArchive}>
+    <Icon name="folder" size={14}/>{archiveLabel}
   </button>;
-  const cancelledArchive = archivable && task.stage === 'cancelled';
-  const menu = (ready || movable || cancelledArchive) && <details className="card-menu" ref={menuRef} onClick={event => {
+  const menu = (ready || movable || archivable) && <details className="card-menu" ref={menuRef} onClick={event => {
     const button = (event.target as Element).closest('button');
     if (button && !button.disabled) event.currentTarget.open = false;
   }}>
@@ -78,7 +80,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
     <div>
       {movable && <button disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
       {ready && <><button disabled={busy || task.decision === 'approved'} onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve only'}</button><button disabled={busy} onClick={onRequestChanges}>Request changes</button></>}
-      {cancelledArchive && <button disabled={busy || archiving} onClick={onArchive}>Archive task</button>}
+      {archivable && <button type="button" disabled={archiveDisabled} onClick={onArchive}>{hasActiveWork && !archiving ? 'Stop and archive' : archiveLabel}</button>}
     </div>
   </details>;
   return <AnimatedTaskCard data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {
