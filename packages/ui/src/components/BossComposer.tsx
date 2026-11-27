@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ProjectView, Task } from '../../../contracts/src/index';
 import { bossFileMention } from '../../../domain/src/boss-context';
+import { bossDraftMessage, editBossDraft, insertBossMention, type BossDraft } from '../boss-draft';
 import { providerNames } from '../model';
 import { Icon } from './primitives';
 
@@ -42,11 +43,11 @@ export function mentionAtCursor(text: string, end: number) {
 
 interface Props {
   project: ProjectView; task?: Task; decision?: boolean; active: boolean; busy: boolean; unavailable?: string;
-  message: string; onChange: (message: string) => void; onSend: (message: string) => Promise<boolean>;
+  draft: BossDraft; onChange: (draft: BossDraft) => void; onSend: (message: string) => Promise<boolean>;
   findFiles?: (query: string) => Promise<string[]>;
   onSettings: () => void; onOpenTask: (id: string) => void; input: React.RefObject<HTMLTextAreaElement | null>;
 }
-export function BossComposer({ project, task, decision, active, busy, unavailable, message, onChange, onSend, onSettings, onOpenTask, input, findFiles }: Props) {
+export function BossComposer({ project, task, decision, active, busy, unavailable, draft, onChange, onSend, onSettings, onOpenTask, input, findFiles }: Props) {
   const [picker, setPicker] = useState<'manual' | 'inline'>();
   const [category, setCategory] = useState<ReferenceKind>('task');
   const [query, setQuery] = useState('');
@@ -56,7 +57,7 @@ export function BossComposer({ project, task, decision, active, busy, unavailabl
   const search = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLFormElement>(null);
   const options = React.useMemo(() => picker ? bossMentions(project) : [], [project, picker]);
-  const range = mentionAtCursor(message, cursor);
+  const range = mentionAtCursor(draft.text, cursor);
   const selectedKind = picker === 'manual' ? category : range?.kind;
   const term = (picker === 'manual' ? query : range?.query || '').trim();
   const [trackedFiles, setTrackedFiles] = useState<{ term: string; paths: string[] }>();
@@ -73,7 +74,8 @@ export function BossComposer({ project, task, decision, active, busy, unavailabl
   const files = selectedKind === 'file' && trackedFiles?.term === term ? trackedFiles.paths.filter(path => !options.some(option => option.kind === 'file' && option.title === path)).map(fileOption) : [];
   const shown = [...files, ...options].filter(item => (!selectedKind || item.kind === selectedKind) && [item.title, item.value, item.detail].some(value => value.toLowerCase().includes(term.toLowerCase()))).slice(0, 12);
   if (selectedKind === 'file' && term && !/["\u0000-\u001f]/.test(term) && !shown.some(item => item.title === term)) shown.push(fileOption(term));
-  const open = picker === 'manual' || (picker === 'inline' && !!range);
+  const open = picker === 'manual' || (picker === 'inline' && !!range && !draft.mentions.some(item => item.start === range.start));
+  const message = bossDraftMessage(draft);
   const disabled = busy || sending || active || !!unavailable || !message.trim() || message.length > 20_000;
   useEffect(() => { if (picker === 'manual') search.current?.focus(); }, [picker]);
   useEffect(() => {
@@ -85,14 +87,13 @@ export function BossComposer({ project, task, decision, active, busy, unavailabl
 
   function insert(option: ReferenceOption) {
     const field = input.current;
-    const start = picker === 'inline' && range ? range.start : field?.selectionStart ?? message.length;
+    const start = picker === 'inline' && range ? range.start : field?.selectionStart ?? draft.text.length;
     const end = picker === 'inline' && range ? range.end : field?.selectionEnd ?? start;
-    const prefix = message.slice(0, start);
-    const added = (prefix && !/\s$/.test(prefix) ? ' ' : '') + option.value + ' ';
-    const updated = prefix + added + message.slice(end);
-    if (updated.length > 20_000) return;
+    const updated = insertBossMention(draft, start, end, option);
+    if (updated.text.length > 20_000 || bossDraftMessage(updated).length > 20_000) return;
+    const caret = end + updated.text.length - draft.text.length;
     onChange(updated); setPicker(undefined); setQuery('');
-    requestAnimationFrame(() => { field?.focus(); field?.setSelectionRange(start + added.length, start + added.length); });
+    requestAnimationFrame(() => { field?.focus(); field?.setSelectionRange(caret, caret); });
   }
   function navigate(event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
     if (!open || event.nativeEvent.isComposing) return false;
@@ -129,11 +130,11 @@ export function BossComposer({ project, task, decision, active, busy, unavailabl
     <div className="boss-input-box">
       {task && <button type="button" className="boss-context-chip" title={task.id} onClick={() => onOpenTask(task.id)}><Icon name="grid" size={12}/><span>{task.title}</span></button>}
       <label htmlFor="boss-message" className="sr-only">Message Boss</label>
-      <textarea id="boss-message" rows={2} ref={input} value={message} maxLength={20_000}
+      <textarea id="boss-message" rows={2} ref={input} value={draft.text} maxLength={20_000}
         aria-controls={open ? 'boss-references' : undefined} aria-activedescendant={open && shown.length ? `boss-reference-${highlight}` : undefined}
         placeholder={decision ? 'Discuss this decision with Boss…' : task ? 'Ask Boss about this task…' : 'Ask Boss anything, or give an instruction…'}
         onSelect={event => setCursor(event.currentTarget.selectionStart)}
-        onChange={event => { const value = event.target.value, end = event.target.selectionStart; onChange(value); setCursor(end); setHighlight(0); setPicker(mentionAtCursor(value, end) ? 'inline' : undefined); }}
+        onChange={event => { const value = event.target.value, end = event.target.selectionStart; onChange(editBossDraft(draft, value, end)); setCursor(end); setHighlight(0); setPicker(mentionAtCursor(value, end) ? 'inline' : undefined); }}
         onKeyDown={event => { if (navigate(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>
       <div className="chat-composer-footer">
         <button type="button" className="boss-add-context" aria-expanded={open} onClick={() => { setPicker(picker === 'manual' ? undefined : 'manual'); setQuery(''); setHighlight(0); }}><span aria-hidden="true">@</span> Add context</button>

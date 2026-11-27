@@ -5,6 +5,7 @@ import type { BossChatTurn, BossConversation, BossExecutionEvent, ProjectView, R
 import { bossCoreState, conversationState } from './components/BossCore';
 import { BossConversationPanel, BossTurnStatus } from './components/BossConversationPanel';
 import { bossMentions, mentionAtCursor } from './components/BossComposer';
+import { bossDraftMessage, editBossDraft, emptyBossDraft, insertBossMention } from './boss-draft';
 import { projectRuns, summarizeRuns } from './usage';
 
 const at = '2026-01-01T00:00:00Z';
@@ -120,5 +121,28 @@ describe('Boss workspace views', () => {
     expect(mentionAtCursor('mail@example', 12)).toBeUndefined();
     expect(render({ ...project, tasks: [base] })).toContain('Help resolve blocked tasks');
     expect(render({ ...project, tasks: [{ ...base, attention: 'none', intervention: undefined, stage: 'complete' }] })).toContain('Review the implementation');
+  });
+
+  it('shows selected names and sends the selected IDs even when the names are identical', () => {
+    const first = insertBossMention(emptyBossDraft, 0, 0, { title: 'Release plan', value: '@task:first' });
+    const both = insertBossMention(first, first.text.length, first.text.length, { title: 'Release plan', value: '@task:second' });
+    expect(both.text).toBe('@Release plan @Release plan ');
+    expect(bossDraftMessage(both)).toBe('@task:first @task:second ');
+    expect(bossDraftMessage(editBossDraft(both, first.text, 0))).toBe('@task:second ');
+    expect(bossDraftMessage(editBossDraft(both, first.text, first.text.length))).toBe('@task:first ');
+  });
+
+  it('preserves surrounding edits and sends a manually changed mention as written', () => {
+    const draft = insertBossMention({ text: 'Review @fi', mentions: [] }, 7, 10,
+      { title: 'docs/QA plan.md', value: '@file:"docs/QA plan.md"' });
+    expect(draft.text).toBe('Review @docs/QA plan.md ');
+    const prefixed = editBossDraft(draft, 'Please ' + draft.text, 7);
+    const withSuffix = prefixed.text + 'today.';
+    const edited = editBossDraft(prefixed, withSuffix, withSuffix.length);
+    expect(bossDraftMessage(edited)).toBe('Please Review @file:"docs/QA plan.md" today.');
+    const correction = edited.text.replace('QA', 'UX');
+    expect(bossDraftMessage(editBossDraft(edited, correction, correction.indexOf('UX') + 2))).toBe(correction);
+    const extended = edited.text.replace('.md ', '.mdx ');
+    expect(bossDraftMessage(editBossDraft(edited, extended, extended.indexOf('.mdx') + 4))).toBe(extended);
   });
 });

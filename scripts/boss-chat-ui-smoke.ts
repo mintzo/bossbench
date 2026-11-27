@@ -26,9 +26,9 @@ try {
     if (await launcher.getAttribute('aria-expanded') !== 'true') await launcher.click();
     await expect(dock()).toBeVisible();
   };
-  const send = async (message: string) => {
+  const send = async (message?: string) => {
     const before = (await project()).conversation?.messages.filter(message => message.role === 'user').length || 0;
-    await page.getByLabel('Message Boss', { exact: true }).fill(message);
+    if (message !== undefined) await page.getByLabel('Message Boss', { exact: true }).fill(message);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(dock()).toBeVisible();
     await expect.poll(async () => (await project()).conversation?.messages.filter(message => message.role === 'user').length, { timeout: 60000 }).toBe(before + 1);
@@ -138,11 +138,25 @@ try {
   await card.getByRole('button', { name: 'Ask Boss', exact: true }).click();
   await expect(dock().getByText('Task conversation', { exact: true })).toBeVisible();
   await expect(dock().getByText(preference, { exact: true })).toHaveCount(0);
+  const composer = dock().getByLabel('Message Boss', { exact: true });
+  await composer.fill('Review progress on @task:Parallel');
+  await expect(dock().getByRole('option').first()).toContainText(created.title);
+  await composer.press('Enter');
+  await expect(composer).toHaveValue(`Review progress on @${created.title} `);
   await dock().getByRole('button', { name: 'Add context' }).click();
   await dock().getByRole('button', { name: 'file', exact: true }).click();
   await dock().getByLabel('Search context', { exact: true }).fill('index.html');
   await dock().getByRole('option').filter({ hasText: 'index.html' }).first().click();
-  await expect(page.getByLabel('Message Boss')).toHaveValue(/@file:index.html/);
+  const visibleDraft = `Review progress on @${created.title} @index.html `;
+  await expect(composer).toHaveValue(visibleDraft);
+  await dock().getByRole('button', { name: 'Collapse Boss panel' }).click();
+  await open();
+  await expect(composer).toHaveValue(visibleDraft);
+  const referenced = await send();
+  const sentMention = (await project()).conversation!.messages.find(message => message.id === referenced.inReplyTo)!;
+  assert.equal(sentMention.content, `Review progress on @task:${createdId} @file:index.html`);
+  await expect(page.locator(`[data-message-id="${sentMention.id}"]`).getByRole('button', { name: `@${created.title}`, exact: true })).toBeVisible();
+  assert.match(referenced.content, /index\.html/);
   const scoped = await send('Review the worker’s progress on this task.');
   assert.match(scoped.content, /Parallel demo: alpha/);
   await dock().getByRole('button', { name: 'New conversation' }).click();
@@ -190,6 +204,7 @@ try {
   assert.equal(conversation.runs.every(run => run.configuration.provider === 'fake'), true);
   await app.close(); app = undefined;
   const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Project settings save role-specific agents through the desktop bridge and preserve them after restart', 'Talk to Boss uses the configured Boss agent and has no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task details and the editable conversation stay visible together', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'Resize, expand, history and contextual task resumption', 'Structured edit undo and archive approval', 'Intervention notification and recorded decision', 'No real model inference used'], completed };
+  report.checks.push('Keyboard and mouse mention selections show names in reopened drafts and send the selected references');
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ directory, screenshots, checks: report.checks }, null, 2));
 } catch (error) {

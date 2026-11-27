@@ -6,6 +6,7 @@ import { providerNames, timeLabel } from '../model';
 import { agentConfigurationIssue } from './AgentFields';
 import { BossActivity } from './BossActivity';
 import { BossComposer } from './BossComposer';
+import { emptyBossDraft, type BossDraft } from '../boss-draft';
 import { BossMessageContent } from './BossMessageContent';
 import { BossCore, bossStateLabels, bossCoreState, conversationState } from './BossCore';
 import { BossExecution, BossTaskLinks, type BossActionControls } from './BossExecution';
@@ -75,28 +76,29 @@ interface Props extends BossActionControls {
 }
 
 // In-progress text belongs to the project and conversation through workspace navigation.
-const sessionDrafts = new Map<string, string>();
+const sessionDrafts = new Map<string, BossDraft>();
 
 export function BossConversationPanel(props: Props) {
   const { project, conversationId = DEFAULT_BOSS_THREAD } = props;
   const [, updateDraft] = useState(0);
   const key = project.id + '/' + conversationId;
-  const setDraft = (value: string) => {
-    if (value) sessionDrafts.set(key, value);
+  const draft = sessionDrafts.get(key) ?? emptyBossDraft;
+  const setDraft = (value: BossDraft) => {
+    if (value.text) sessionDrafts.set(key, value);
     else sessionDrafts.delete(key);
     updateDraft(revision => revision + 1);
   };
-  return <BossWorkspace {...props} key={key} conversationId={conversationId} draft={sessionDrafts.get(key) ?? ''} setDraft={setDraft}
+  return <BossWorkspace {...props} key={key} conversationId={conversationId} draft={draft} setDraft={setDraft}
     onSend={async text => {
       const accepted = await props.onSend(text);
-      if (accepted && sessionDrafts.get(key)?.trim() === text) setDraft('');
+      if (accepted && sessionDrafts.get(key) === draft) setDraft(emptyBossDraft);
       return accepted;
     }}/>;
 }
 
 function BossWorkspace({ project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, expanded, onToggleExpanded,
   notifications, decisionControls, navigationVersion, focusEventId, onOpenTaskThread, onOpenDecision, onOpenArchives, onSelectConversation, onNewConversation, onReviewActions, onUndoAction, now, connected = true, draft, setDraft, findFiles }: Props & {
-  conversationId: string; draft: string; setDraft: (value: string) => void;
+  conversationId: string; draft: BossDraft; setDraft: (value: BossDraft) => void;
 }) {
   const [view, setView] = useState<'conversation' | 'activity' | 'history'>('conversation');
   const log = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null);
@@ -144,7 +146,7 @@ function BossWorkspace({ project, providers, busy, conversationId, onClose, onSe
     if (messages.length && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [view, messages.length, active?.status, retryable?.id, activityVersion]);
   const select = (id: string) => { setView('conversation'); onSelectConversation?.(id); };
-  const suggest = (value: string) => { setDraft(value); input.current?.focus(); };
+  const suggest = (value: string) => { setDraft({ text: value, mentions: [] }); input.current?.focus(); };
   return <section className="boss-panel" aria-label="Talk to Boss" data-state={state}>
     <header className="boss-heading">
       <BossCore state={state} size={41}/><div className="boss-title"><h2>Boss</h2><div><span className="boss-presence" data-state={state}><i/>{bossStateLabels[state]}</span><span>·</span>
@@ -187,7 +189,7 @@ function BossWorkspace({ project, providers, busy, conversationId, onClose, onSe
         </React.Fragment>)}
         {messages.length > 0 && thread?.kind === 'decision' && decisionControls}
       </div>
-      <BossComposer project={project} task={task} decision={thread?.kind === 'decision'} input={input} message={draft} onChange={setDraft}
+      <BossComposer project={project} task={task} decision={thread?.kind === 'decision'} input={input} draft={draft} onChange={setDraft}
         busy={busy} active={!!active} unavailable={issue} onOpenTask={onOpenTask} onSettings={onSettings} findFiles={findFiles}
         onSend={async value => { follow.current = true; return onSend(value); }}/>
     </>}
