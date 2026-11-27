@@ -25,6 +25,17 @@ describe('RepositoryService real Git workflows', () => {
     await service.retainCommit(repo, head, 'refs/bossbench/candidates/first');
     return { workspace, head };
   }
+  it('defaults to local main before the remote default and respects a configured primary', async () => {
+    await git(repo, ['switch', '-c', 'develop']);
+    await git(repo, ['-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'Develop']);
+    const develop = await service.head(repo);
+    await git(repo, ['update-ref', 'refs/remotes/origin/develop', develop]);
+    await git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop']);
+    expect(await service.inspect(repo)).toMatchObject({ primaryBranch: 'main', head: base });
+    expect(await service.inspect(repo, 'develop')).toMatchObject({ primaryBranch: 'develop', head: develop });
+    await git(repo, ['branch', '-d', 'main']);
+    expect(await service.inspect(repo)).toMatchObject({ primaryBranch: 'develop', head: develop });
+  });
   it('publishes the worker commit while keeping checkout, index and primary consistent; retry is idempotent', async () => {
     const { workspace, head } = await candidate();
     expect(await git(workspace, ['remote'])).toBe('');

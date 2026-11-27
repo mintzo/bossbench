@@ -154,6 +154,16 @@ export class BossbenchRuntime {
       return true;
     }
     const running=task.runs.some(run=>run.status==='running');
+    // Older versions paused fresh work before creating its worktree.
+    if (task.execution === 'waiting' && !running && task.intervention?.kind === 'question' &&
+        task.intervention.prompt === 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.' &&
+        task.intervention.choices.length === 1 && task.intervention.choices[0] === 'Start from the last commit') {
+      delete task.intervention;
+      task.stage = 'planning';
+      task.execution = 'queued';
+      task.attention = 'none';
+      changed = true;
+    }
     if(task.execution==='waiting' && task.intervention?.kind==='question' && !running) return changed;
     if(resumeQueued && (task.execution==='queued' || task.execution==='waiting') && !task.intervention && (task.stage==='planning' || task.stage==='ready' || (task.stage==='applying' && task.operation?.status==='queued')) && !running) {this.enqueue(ctx,task.id,task.stage==='applying');return changed;}
     if(running || task.execution==='running' || task.execution==='queued' || (!resumeQueued && task.execution==='waiting') || (task.stage==='applying' && !['blocked','failed'].includes(task.execution))) {
@@ -430,7 +440,7 @@ export class BossbenchRuntime {
           (task.acceptanceHistory ??= []).push({resultId:task.result.id,action:command.type,at:now()});
           task.acceptedResultId = task.result.id; task.decision = command.type === 'complete' ? 'completion-requested' : 'approved';
           if (command.type === 'complete' && !task.operation) {
-            task.operation = { id: id('integration'), resultId: task.result.id, sourceCommit: task.result.sourceCommit, expectedBase: (await this.git.inspect(ctx.path)).head, epoch: 1, status: 'queued', checks: [], requestedAt: now() };
+            task.operation = { id: id('integration'), resultId: task.result.id, sourceCommit: task.result.sourceCommit, expectedBase: (await this.git.inspect(ctx.path, ctx.record.primaryBranch)).head, epoch: 1, status: 'queued', checks: [], requestedAt: now() };
             task.stage = 'applying'; task.execution = 'queued'; task.integration = 'queued'; task.attention = 'none'; delete task.intervention;
             this.history(task, 'Accepted the selected result and requested worker integration.'); dispatch = { taskId: task.id, integration: true };
           } else if (command.type === 'approve') this.history(task, 'Accepted the selected result without applying it.');
@@ -692,7 +702,7 @@ export class BossbenchRuntime {
   private async executeChat(ctx:ProjectContext,turnId:string,lease:ResourceLease,signal:AbortSignal):Promise<BossChatResponse> {
     const turn=this.chatTurn(ctx,turnId);this.checkChatActive(ctx,turnId,signal);
     const adapter=this.requireProvider(turn.configuration,ctx.sample);const resolved=await adapter.resolveConfiguration?.(turn.configuration)??{configuration:turn.configuration};
-    const info=await this.git.inspect(ctx.path);ctx.dirty=info.dirty;
+    const info=await this.git.inspect(ctx.path, ctx.record.primaryBranch);ctx.dirty=info.dirty;
     const workspace=(await this.worktrees.acquire(ctx.path,this.workspace(ctx,'boss-chat',''),'chat',info.head,{})).path;
     // Chat can inspect source and propose task actions even when project setup is broken.
     const run:RunRecord={id:id('run'),role:'boss',status:'running',configuration:structuredClone(resolved.configuration),requestedConfiguration:structuredClone(turn.configuration),providerVersion:resolved.providerVersion,startedAt:now()};
@@ -1367,15 +1377,12 @@ export class BossbenchRuntime {
   }
   private async execute(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
-    const initial = await this.git.inspect(ctx.path); ctx.dirty = initial.dirty;
+    const initial = await this.git.inspect(ctx.path, ctx.record.primaryBranch); ctx.dirty = initial.dirty;
     let repair = task.repair?.phase==='execution' ? task.repair : undefined;
     const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
     const inputs = { description: task.description, included: selected.map(child => this.included(child)) };
     const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
     const resumed = await this.worktrees.resumeWorker(ctx.path,this.workspace(ctx,taskId,''),inputs,executionKey,!!repair);
-    if (!resumed && initial.dirty && !task.answers.some(answer => answer.question.startsWith('Your checkout'))) {
-      await this.mutate(ctx, async () => { this.checkActive(task, signal); task.execution = 'waiting'; task.attention = 'question'; task.intervention = { id: id('question'), kind: 'question', prompt: 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.', choices: ['Start from the last commit'], createdAt: now() }; this.history(task, task.intervention.prompt); await this.persist(ctx, 'Ask about uncommitted changes'); }); return;
-    }
     const primaryBase = resumed?.record.baseCommit ?? initial.head;
     const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
     if (dependency) throw new Error(dependency.reason);
@@ -1615,7 +1622,7 @@ export class BossbenchRuntime {
     if (result.sourceCommit === result.baseCommit) {
       await this.mutate(ctx, async () => { this.checkActive(task,signal); op.checks = result.checks; await this.completeReceipt(ctx,task); }); return;
     }
-    const info = await this.git.inspect(ctx.path); ctx.dirty = info.dirty;
+    const info = await this.git.inspect(ctx.path, ctx.record.primaryBranch); ctx.dirty = info.dirty;
     const dependency = await this.dependencyBlocker(ctx, task, info.head);
     if (dependency) throw new Error(dependency.reason);
     if (info.dirty) throw new Error('Your checkout has uncommitted changes. Save or commit them yourself, then retry this completion. Bossbench has left them untouched.');

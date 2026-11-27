@@ -2,11 +2,6 @@ import React, { useId, useRef, useState } from 'react';
 import type { Intervention } from '../../../contracts/src/index';
 import { Icon } from './primitives';
 
-export function isCheckoutQuestion(intervention: Intervention | undefined): boolean {
-  return intervention?.kind === 'question' && intervention.prompt.startsWith('Your checkout has uncommitted changes.') &&
-    intervention.choices.includes('Start from the last commit');
-}
-
 interface Props {
   intervention: Intervention;
   provider: string;
@@ -15,12 +10,9 @@ interface Props {
 }
 
 export function QuestionActions({ intervention, provider, busy, onAnswer }: Props) {
-  const options = [...new Set(intervention.choices.filter(choice => choice.trim()))].map(answer => {
-    if (answer === 'Start from the last commit' && isCheckoutQuestion(intervention)) {
-      return { answer, description: 'Your uncommitted edits stay in the original checkout.', mode: 'direct' as const };
-    }
-    return intervention.choiceDetails?.find(detail => detail.answer === answer) ?? { answer, description: undefined, mode: 'direct' as const };
-  });
+  const options = [...new Set(intervention.choices.filter(choice => choice.trim()))].map(answer =>
+    intervention.choiceDetails?.find(detail => detail.answer === answer) ?? { answer, description: undefined, mode: 'direct' as const }
+  );
   const [draft, setDraft] = useState<{ answer: string; mode: 'details' | 'confirm' | 'custom' }>();
   const [text, setText] = useState('');
   const [sending, setSending] = useState<string>();
@@ -73,7 +65,7 @@ export function QuestionActions({ intervention, provider, busy, onAnswer }: Prop
         })}
       </div>}
       <button type="button" className="attention-link" disabled={busy || !!sending} onClick={event => edit({ answer: '', mode: 'custom' }, event.currentTarget)}>
-        <Icon name="chat" size={15}/>{isCheckoutQuestion(intervention) ? 'Provide a different answer' : 'Write a custom answer'}
+        <Icon name="chat" size={15}/>Write a custom answer
       </button>
     </div>
     {draft && <form className="attention-reply" onSubmit={event => {

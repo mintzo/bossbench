@@ -93,25 +93,23 @@ async function alreadyPickedResult(repo: string, savedHead: string): Promise<boo
   return picked.length > 0 && !picked.includes('\uFFFD') && picked === await delta(savedHead);
 }
 
+async function detectPrimaryBranch(root: string): Promise<string> {
+  const remote = await git(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).catch(() => '');
+  const current = await git(root, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => '');
+  const candidates = ['main', remote.replace(/^refs\/remotes\/origin\//, ''), 'master', current.replace(/^refs\/heads\//, '')];
+  for (const branch of new Set(candidates.filter(Boolean))) {
+    try { await commit(root, `refs/heads/${branch}`); return branch; }
+    catch { /* A remote default may have no local branch. */ }
+  }
+  throw new RepositoryError('NO_PRIMARY', 'The repository needs an initial commit and a primary branch.');
+}
+
 export class RepositoryService {
-  async inspect(repositoryPath: string): Promise<RepositoryInspection> {
+  async inspect(repositoryPath: string, configuredBranch?: string): Promise<RepositoryInspection> {
     let root: string;
     try { root = await realpath(await git(repositoryPath, ['rev-parse', '--show-toplevel'])); }
     catch { throw new RepositoryError('NOT_REPOSITORY', 'Choose an existing Git working repository.'); }
-    let primaryBranch: string | undefined;
-    try {
-      const remoteHead = await git(root, ['symbolic-ref', 'refs/remotes/origin/HEAD']);
-      const candidate = remoteHead.replace(/^refs\/remotes\/origin\//, '');
-      await commit(root, `refs/heads/${candidate}`); primaryBranch = candidate;
-    } catch { /* A local repository need not have an origin. */ }
-    for (const candidate of ['main', 'master']) {
-      if (primaryBranch) break;
-      try { await commit(root, `refs/heads/${candidate}`); primaryBranch = candidate; } catch { /* Try the next conventional primary. */ }
-    }
-    if (!primaryBranch) {
-      try { primaryBranch = await git(root, ['symbolic-ref', '--short', 'HEAD']); await commit(root, 'HEAD'); }
-      catch { throw new RepositoryError('NO_PRIMARY', 'The repository needs an initial commit and a primary branch.'); }
-    }
+    const primaryBranch = configuredBranch ?? await detectPrimaryBranch(root);
     return { root, primaryBranch, head: await commit(root, `refs/heads/${primaryBranch}`), dirty: await this.changed(root) };
   }
 

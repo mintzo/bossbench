@@ -4,7 +4,7 @@ import { latestUpdate, needsRecovery, providerNames } from '../model';
 import { recoveryActionLabels, recoveryIssue, taskRecovery } from '../recovery';
 import { relativeTime } from '../operations';
 import { AgentIcon } from './AgentIcon';
-import { isCheckoutQuestion, QuestionActions } from './QuestionActions';
+import { QuestionActions } from './QuestionActions';
 import { Icon } from './primitives';
 
 interface Props {
@@ -22,18 +22,15 @@ export function AttentionDecision({ task, providerId, now, busy, menu, onOpen, o
   const actionId = useId();
   const intervention = task.intervention;
   const question = intervention?.kind === 'question' ? intervention : undefined;
-  const checkout = isCheckoutQuestion(question);
   const permission = intervention?.kind === 'permission';
   const recovery = !question && !permission && needsRecovery(task) ? taskRecovery(task) : undefined;
-  const tone = checkout || recovery ? 'recovery' : permission ? 'permission' : 'decision';
+  const tone = recovery ? 'recovery' : permission ? 'permission' : 'decision';
   const status = tone === 'recovery' ? 'Recovery required' : permission ? 'Permission needed' : 'Decision needed';
   const at = intervention?.createdAt || task.updatedAt;
   const provider = providerNames[providerId];
   const actions = recovery && intervention?.kind === 'recovery' && ['blocked', 'failed', 'interrupted'].includes(task.execution)
     ? recovery.actions.filter(action => action !== 'extend-timeout' || recovery.nextTimeoutMs) : [];
-  const prompt = checkout
-    ? 'Commit your local edits first if the task should include them.'
-    : recovery ? recoveryIssue(recovery) : intervention?.prompt || latestUpdate(task);
+  const prompt = recovery ? recoveryIssue(recovery) : intervention?.prompt || latestUpdate(task);
 
   return <div className="attention-decision" data-tone={tone}>
     <div className="attention-brief">
@@ -46,7 +43,7 @@ export function AttentionDecision({ task, providerId, now, busy, menu, onOpen, o
       <button type="button" className="card-title" onClick={onOpen}>{task.title}</button>
       <div className="attention-prompt">
         <Icon name={tone === 'decision' ? 'chat' : 'alert'} size={16}/>
-        <div>{checkout && <strong>Uncommitted changes detected</strong>}<p>{prompt}</p></div>
+        <div><p>{prompt}</p></div>
       </div>
       <button type="button" className="attention-link details-link" onClick={onOpen}>View task details<Icon name="external" size={14}/></button>
     </div>

@@ -101,6 +101,31 @@ describe('M1 complete outcome acceptance', () => {
     expect(resultHtml).toContain('#16794b');
   }, 120000);
 
+  it('resumes a saved checkout question automatically on restart', async () => {
+    const task = await create('Prepare a nonvisual written report.', false);
+    await runtime.shutdown();
+    const store = new RecordsStore(project.repositoryPath, path.join(directory, 'legacy-records'));
+    const record = (await store.load())!;
+    const pending = record.tasks[0];
+    pending.stage = 'planning';
+    pending.execution = 'waiting';
+    pending.attention = 'question';
+    pending.intervention = {
+      id: randomUUID(), kind: 'question', createdAt: pending.updatedAt,
+      prompt: 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.',
+      choices: ['Start from the last commit'],
+    };
+    record.revision++;
+    await store.save(record, 'Save legacy checkout question');
+    await writeFile(path.join(project.repositoryPath, 'local-notes.txt'), 'User draft');
+    runtime = await start();
+    await runtime.waitForIdle();
+    const ready = await current(task.id);
+    expect(ready.stage, ready.intervention?.prompt).toBe('results');
+    expect(ready.answers).toEqual([]);
+    expect(await readFile(path.join(project.repositoryPath, 'local-notes.txt'), 'utf8')).toBe('User draft');
+  }, 120000);
+
   it('keeps primary unchanged until direct Complete and applies the selected result once without opening evidence', async () => {
     const original = await git(project.repositoryPath, ['rev-parse', 'main']);
     const task = await resultReady();
@@ -254,14 +279,23 @@ describe('M1 complete outcome acceptance', () => {
     expect(await readFile(path.join(project.repositoryPath, 'index.html'), 'utf8')).toContain('bossbench-signup');
   }, 120000);
 
-  it('completes a nonvisual result while an unrelated dirty checkout remains intact', async () => {
-    const prepared = await create('Prepare a nonvisual written report about this sample project.');
-    expect(prepared.stage, prepared.intervention?.prompt).toBe('results');
+  it('starts a backlog task at the latest main commit while another branch has local changes', async () => {
+    const backlog = await create('Prepare a nonvisual written report about this sample project.', false);
+    await git(project.repositoryPath, ['branch', 'local-work']);
+    await git(project.repositoryPath, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'Advance main']);
     const original = await git(project.repositoryPath, ['rev-parse', 'main']);
+    await git(project.repositoryPath, ['switch', 'local-work']);
     await writeFile(path.join(project.repositoryPath, 'README.md'), 'A staged user draft unrelated to the written report.\n');
     await git(project.repositoryPath, ['add', 'README.md']);
     await writeFile(path.join(project.repositoryPath, 'local-notes.txt'), 'Untracked user notes\n');
     const staged = await git(project.repositoryPath, ['diff', '--cached']);
+    await send({ type: 'startTask', projectId: project.id, taskId: backlog.id });
+    await runtime.waitForIdle();
+    const prepared = await current(backlog.id);
+    expect(prepared.stage, prepared.intervention?.prompt).toBe('results');
+    expect(prepared.answers).toEqual([]);
+    expect(prepared.result?.baseCommit).toBe(original);
+    expect(await git(project.repositoryPath, ['branch', '--show-current'])).toBe('local-work');
     const completed = await complete(prepared);
     expect(completed.stage, completed.intervention?.prompt).toBe('complete');
     expect(completed.operation?.status).toBe('applied');
