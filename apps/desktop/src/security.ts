@@ -18,6 +18,7 @@ export function isSameOriginNavigation(value: string, expected: string): boolean
 function text(value: unknown, max = 20_000): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
+const bossId = (value: unknown) => text(value, 200) && /^[A-Za-z0-9_-]+$/.test(value);
 const config = (value: unknown) => agentConfigurationSchema.safeParse(value).success;
 function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 100 && value.every(item => text(item, 200) && item.trim() === item && item.trim().length > 0) && new Set(value).size === value.length;
@@ -68,7 +69,22 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
       throw new Error(`Enter a project name on one line, up to ${MAX_PROJECT_NAME_LENGTH} characters.`);
     return;
   }
+  if (v.type === 'openBossConversation') {
+    if (!bossId(v.conversationId) || !['project','task','decision'].includes(String(v.kind)) ||
+        (v.kind === 'project' ? v.taskId !== undefined : !bossId(v.taskId)) ||
+        (v.kind === 'decision' ? !bossId(v.interventionId) : v.interventionId !== undefined)) throw new Error('Choose a valid conversation context.');
+    return;
+  }
+  if (v.type === 'reviewBossActions') {
+    if (!bossId(v.turnId) || typeof v.approve !== 'boolean') throw new Error('Choose a pending Boss proposal.');
+    return;
+  }
+  if (v.type === 'undoBossAction') {
+    if (!bossId(v.eventId)) throw new Error('Choose a completed Boss action.');
+    return;
+  }
   if (v.type === 'sendBossMessage') {
+    if (v.conversationId !== undefined && !bossId(v.conversationId)) throw new Error('Choose a valid conversation.');
     if (!text(v.message, 20_000) || !v.message.trim()) throw new Error('Write a message of up to 20,000 characters.');
     return;
   }

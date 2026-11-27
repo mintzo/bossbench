@@ -11,13 +11,13 @@ import { AnimatedTaskCard } from './AnimatedTaskCard';
 
 interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
-  onOpen: () => void; onOpenOverview?: () => void; onOpenActivity?: (taskId: string) => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
+  onAskBoss: () => void; onOpen: () => void; onOpenOverview?: () => void; onOpenActivity?: (taskId: string) => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
   onAnswer: (answer: string) => Promise<boolean>;
   onRecover: (action: RecoveryAction) => Promise<boolean>;
   onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void;
 }
 
-export function TaskCard({ task, project, children, providers, busy, now, connected = true, onOpen, onOpenOverview = onOpen, onOpenActivity = onOpen, onComplete, onStart, onMoveToBacklog, onAnswer, onRecover, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
+export function TaskCard({ task, project, children, providers, busy, now, connected = true, onAskBoss, onOpen, onOpenOverview = onOpen, onOpenActivity = onOpen, onComplete, onStart, onMoveToBacklog, onAnswer, onRecover, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -119,5 +119,6 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
       </div>
       {archiveButton && <div className="card-actions completed-card-actions">{archiveButton}</div>}
     </>}
+    <button type="button" className="card-ask-boss" onClick={onAskBoss}><Icon name="chat" size={14}/>Ask Boss</button>
   </AnimatedTaskCard>;
 }

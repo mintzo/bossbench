@@ -68,12 +68,27 @@ export interface ResultManifest {
 }
 export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
 export interface BossChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; inReplyTo?: string; taskIds?: string[] }
-export interface BossChatTurn { id: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
-export interface BossConversation { messages: BossChatMessage[]; turns: BossChatTurn[]; runs: RunRecord[] }
+/** An absent conversationId on an older turn identifies the original project conversation. */
+export interface BossChatTurn { id: string; conversationId?: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
+export interface BossThread {
+  id: string; kind: 'project' | 'task' | 'decision'; title: string; createdAt: string;
+  taskId?: string; interventionId?: string; question?: string;
+}
+export interface BossConversation { activity?: BossExecutionEvent[]; messages: BossChatMessage[]; turns: BossChatTurn[]; runs: RunRecord[]; threads?: BossThread[] }
 export type BossChatAction =
   | { type: 'createTask'; title: string; description: string; start: boolean }
-  | { type: 'startTask' | 'moveToBacklog' | 'archiveTask'; taskId: string }
+  | { type: 'startTask' | 'moveToBacklog' | 'archiveTask' | 'cancelTask'; taskId: string }
+  | { type: 'updateDependencies'; taskId: string; dependsOn: string[] }
+  | { type: 'answerQuestion'; taskId: string; interventionId: string; answer: string }
+  | { type: 'updateProjectRequirements'; requirements: string }
   | { type: 'updateTask'; taskId: string; title: string | null; description: string | null };
+export interface BossExecutionEvent {
+  id: string; turnId: string; kind: 'inspectContext' | 'providerTool' | BossChatAction['type'];
+  status: 'running' | 'succeeded' | 'failed' | 'awaiting-approval' | 'declined' | 'undone';
+  label: string; detail?: string; taskIds: string[]; startedAt: string; finishedAt?: string;
+  action?: BossChatAction; expectedRevisions?: Record<string, number>; previousRequirements?: string;
+  undo?: { title: string; description: string; titleCustomized?: boolean; revision: number };
+}
 export interface BossChatResponse { reply: string; actions: BossChatAction[] }
 export interface IntegrationOperation {
   id: string; resultId: string; sourceCommit: string; expectedBase: string; candidateCommit?: string;
@@ -97,7 +112,7 @@ export interface Task {
   decision: 'none' | 'approved' | 'changes-requested' | 'completion-requested';
   attention: 'none' | 'question' | 'result-ready' | 'recovery';
   integration: 'none' | 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
-  plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string }[];
+  plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string; interventionId?: string }[];
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
   timing?: TaskTiming;
   feedback?: string; acceptedResultId?: string;
@@ -117,9 +132,9 @@ export interface Task {
   parentTaskId?: string; childTaskIds?: string[]; configurationMode?: 'inherit' | 'override'; archiveState?: 'active' | 'archiving' | 'failed';
   resultHistory?: ResultManifest[]; feedbackHistory?: {resultId:string;text:string;at:string}[]; acceptanceHistory?: {resultId:string;action:'approve'|'complete';at:string}[]; operationHistory?: IntegrationOperation[];
 }
-export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string }
+export interface ArchivedTask { id: string; title: string; archivedAt: string; restoreCommit: string; parentTaskId?: string; answers?: Task['answers'] }
 export const MAX_PROJECT_NAME_LENGTH = 200;
-export interface ProjectRecord { schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; agentOverrides?: ProjectAgentOverrides; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
+export interface ProjectRecord { requirements?: string; schemaVersion: 1 | 2; id: string; name: string; primaryBranch: string; defaults: AgentConfig; agentOverrides?: ProjectAgentOverrides; recipe: ProjectRecipe; tasks: Task[]; archives?: ArchivedTask[]; conversation?: BossConversation; revision: number; commandIds: string[]; createdAt: string; scheduling?: { concurrency: number } }
 export interface ProjectView extends ProjectRecord { repositoryPath: string; dirty: boolean; archivedRuns?: RunRecord[]; archivedUsageError?: string; taskActivity?: Record<string, TaskActivity> }
 export interface Snapshot { projects: ProjectView[]; providers: ProviderStatus[]; updatedAt: string; scheduling?: SchedulingStatus; allowances?: ProviderAllowance[]; readiness?: {git:{ready:boolean;version?:string;message?:string}} }
 export interface ArtifactContent { filename: string; mediaType: string; base64: string }
@@ -130,7 +145,10 @@ export type AppCommand =
   | { type: 'renameProject'; commandId: string; projectId: string; name: string }
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
-  | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string }
+  | { type: 'openBossConversation'; commandId: string; projectId: string; conversationId: string; kind: BossThread['kind']; taskId?: string; interventionId?: string }
+  | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string; conversationId?: string }
+  | { type: 'reviewBossActions'; commandId: string; projectId: string; turnId: string; approve: boolean }
+  | { type: 'undoBossAction'; commandId: string; projectId: string; eventId: string }
   | { type: 'retryBossMessage' | 'cancelBossMessage'; commandId: string; projectId: string; turnId: string }
   | { type: 'startTask' | 'retryTask' | 'cancelTask' | 'moveToBacklog'; commandId: string; projectId: string; taskId: string }
   | { type: 'resolveRecovery'; commandId: string; projectId: string; taskId: string; interventionId: string; action: RecoveryAction; instructions?: string }
@@ -147,6 +165,7 @@ export interface BossbenchAPI {
   snapshot(): Promise<Snapshot>;
   command(command: AppCommand): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
+  findProjectFiles?(projectId: string, query: string): Promise<string[]>;
   resultFiles?(projectId: string, taskId: string, resultId: string): Promise<{ paths: string[]; truncated: boolean }>;
   chooseDirectory(): Promise<string | null>;
   openPreview(projectId: string, taskId: string, resultId?: string): Promise<void>;
@@ -178,7 +197,16 @@ export const BOSS_CHAT_SCHEMA = { type: 'object', additionalProperties: false, r
       type: { type: 'string', enum: ['createTask'] }, title: { type: 'string' }, description: { type: 'string' }, start: { type: 'boolean' }
     } },
     { type: 'object', additionalProperties: false, required: ['type', 'taskId'], properties: {
-      type: { type: 'string', enum: ['startTask', 'moveToBacklog', 'archiveTask'] }, taskId: { type: 'string' }
+      type: { type: 'string', enum: ['startTask', 'moveToBacklog', 'archiveTask', 'cancelTask'] }, taskId: { type: 'string' }
+    } },
+    { type: 'object', additionalProperties: false, required: ['type', 'taskId', 'dependsOn'], properties: {
+      type: { type: 'string', enum: ['updateDependencies'] }, taskId: { type: 'string' }, dependsOn: { type: 'array', items: { type: 'string' } }
+    } },
+    { type: 'object', additionalProperties: false, required: ['type', 'taskId', 'interventionId', 'answer'], properties: {
+      type: { type: 'string', enum: ['answerQuestion'] }, taskId: { type: 'string' }, interventionId: { type: 'string' }, answer: { type: 'string' }
+    } },
+    { type: 'object', additionalProperties: false, required: ['type', 'requirements'], properties: {
+      type: { type: 'string', enum: ['updateProjectRequirements'] }, requirements: { type: 'string' }
     } },
     { type: 'object', additionalProperties: false, required: ['type', 'taskId', 'title', 'description'], properties: {
       type: { type: 'string', enum: ['updateTask'] }, taskId: { type: 'string' },

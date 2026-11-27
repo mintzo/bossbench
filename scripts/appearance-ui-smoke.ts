@@ -66,8 +66,8 @@ try {
   await expect(page.locator('.operations-bar')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.topbar')).toHaveCSS('background-color', 'rgb(29, 37, 48)');
   await page.getByRole('button', { name: 'Talk to Boss', exact: true }).first().click();
-  await expect(page.locator('.chat-log')).toHaveCSS('background-color', 'rgb(29, 37, 48)');
-  await page.keyboard.press('Escape');
+  await expect(page.locator('.boss-panel')).toHaveCSS('background-color', 'rgb(29, 37, 48)');
+  await page.getByRole('button', { name: 'Collapse Boss panel' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Project settings' })).toHaveCSS('background-color', 'rgb(29, 37, 48)');
   await page.keyboard.press('Escape');

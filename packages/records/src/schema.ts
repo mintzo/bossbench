@@ -34,10 +34,16 @@ export function migrateRecord(input: ProjectRecord): ProjectRecord {
 export function validate(record: ProjectRecord): void {
   if (![1, 2].includes(record.schemaVersion) || !Number.isSafeInteger(record.revision) || record.revision < 0 || !Array.isArray(record.tasks)) throw new RepositoryError('INVALID_RECORD', 'Unsupported or invalid project record.');
   safeId(record.id);
+  if (record.requirements !== undefined && (typeof record.requirements !== 'string' || record.requirements.length > 20_000)) throw new RepositoryError('INVALID_RECORD', 'Project requirements must be bounded text.');
   if (record.agentOverrides !== undefined && !projectAgentOverridesSchema.safeParse(record.agentOverrides).success) throw new RepositoryError('INVALID_RECORD', 'Invalid project agent overrides.');
   if(record.recipe.commandTimeoutMs!==undefined && (!Number.isSafeInteger(record.recipe.commandTimeoutMs) || record.recipe.commandTimeoutMs<60_000 || record.recipe.commandTimeoutMs>2*60*60_000))throw new RepositoryError('INVALID_RECORD','Project command time limits must be between one minute and two hours.');
   if (new Set(record.tasks.map(task => task.id)).size !== record.tasks.length) throw new RepositoryError('INVALID_RECORD', 'Task IDs must be unique.');
-  for (const archived of record.archives ?? []) { safeId(archived.id); oid(archived.restoreCommit); if (record.tasks.some(task => task.id === archived.id)) throw new RepositoryError('INVALID_RECORD', 'A task cannot be active and archived.'); }
+  for (const archived of record.archives ?? []) {
+    safeId(archived.id);
+    oid(archived.restoreCommit);
+    if (record.tasks.some(task => task.id === archived.id)) throw new RepositoryError('INVALID_RECORD', 'A task cannot be active and archived.');
+    if (archived.answers !== undefined && (!Array.isArray(archived.answers) || archived.answers.some(answer => !answer || typeof answer.question !== 'string' || typeof answer.answer !== 'string'))) throw new RepositoryError('INVALID_RECORD', 'Archived decisions must retain their question and answer.');
+  }
   validateConversation(record);
   for (const task of record.tasks) {
     safeId(task.id); safeId(task.ticketId);

@@ -10,13 +10,15 @@ import { git } from '../../git/src/index.js';
 import { BossbenchRuntime } from './index.js';
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 class ObservedChat extends FakeAdapter {
-  requests:AgentRunRequest[]=[];holdChat=false;holdWorker=false;writeDuringChat=false;private gates=new Map<()=>void,'chat'|'worker'>();
+  requests:AgentRunRequest[]=[];holdChat=false;holdWorker=false;writeDuringChat=false; reportTool=false;private gates=new Map<()=>void,'chat'|'worker'>();
   chatResponse?: BossChatResponse;
   release(kind?:'chat'|'worker'){if(!kind||kind==='chat')this.holdChat=false;if(!kind||kind==='worker')this.holdWorker=false;for(const [release,type]of this.gates)if(!kind||kind===type)release();}
   override async run(request:AgentRunRequest){
     this.requests.push(request);const chat=request.context?.mode==='project-chat';
+    if (chat && this.reportTool) request.onEvent?.({type:'tool',activity:{id:'inspection',kind:'tool',label:'Reading file',detail:'private tool arguments',status:'running'}});
     if(chat)request.onEvent?.({type:'usage',usage:{status:'measured',totalTokens:25,measurementId:request.id}});
     if((chat&&this.holdChat)||(request.role==='worker'&&this.holdWorker))await new Promise<void>((resolve,reject)=>{const finish=()=>{this.gates.delete(finish);request.signal?.removeEventListener('abort',abort);resolve();};const abort=()=>{this.gates.delete(finish);request.signal?.removeEventListener('abort',abort);reject(new Error('Provider acknowledged stop.'));};this.gates.set(finish,chat?'chat':'worker');request.signal?.addEventListener('abort',abort,{once:true});if(request.signal?.aborted)abort();});
+    if (chat && this.reportTool) request.onEvent?.({type:'tool',activity:{id:'inspection',kind:'tool',label:'Reading file',status:'complete'}});
     if(chat&&this.writeDuringChat)await writeFile(join(request.cwd,'unauthorized.txt'),'This chat must remain read-only.\n');
     if (chat && this.chatResponse) return { text: this.chatResponse.reply, structured: this.chatResponse };
     return super.run(request);
@@ -76,6 +78,11 @@ describe('persistent Boss project conversation',()=>{
     state = await chat('Remove Sample overview from the board');
     expect(state.conversation!.turns.at(-1)!.status).toBe('complete');
     expect(state.conversation!.messages.at(-1)!.taskIds).toEqual([task.id]);
+    expect(state.tasks[0]?.id).toBe(task.id);
+    const pending = state.conversation!.activity!.find(event => event.status === 'awaiting-approval')!;
+    expect(pending).toMatchObject({kind:'archiveTask',taskIds:[task.id]});
+    state = (await send({type:'reviewBossActions', projectId:project.id, turnId:pending.turnId, approve:true})).projects[0]!;
+    expect(state.conversation!.activity!.find(event => event.id === pending.id)?.status).toBe('succeeded');
     expect(state.tasks).toEqual([]);
     expect(state.archives).toMatchObject([{ id: task.id, title: 'Sample overview' }]);
 
@@ -86,6 +93,98 @@ describe('persistent Boss project conversation',()=>{
     expect(state.tasks[0]!.runs.at(-1)?.status).toBe('interrupted');
     expect(state.conversation!.messages.at(-1)!.taskIds).toEqual([task.id]);
   }, 120000);
+  it('isolates contextual threads, persists previews, and guards undo and stale approvals', async () => {
+    const scheduled = await send({type:'createTask',projectId:project.id,description:'Design the catalog',start:false});
+    const task = scheduled.projects[0]!.tasks[0]!;
+    const conversationId = `task_${task.id}`;
+    const open = {type:'openBossConversation' as const,projectId:project.id,kind:'task' as const,taskId:task.id,conversationId};
+    await send(open);
+    await send(open);
+    await chat('Hello from the project thread');
+    adapter.chatResponse = {reply:'I will update the title.',actions:[{type:'updateTask',taskId:task.id,title:'Catalog design',description:null}]};
+    await send({type:'sendBossMessage',projectId:project.id,conversationId,message:'Rename this task Catalog design'});
+    await runtime.waitForIdle();
+    const context = adapter.requests.filter(item => item.context?.mode === 'project-chat').at(-1)!.context!;
+    expect(context.taskContext).toMatchObject([{id:task.id}]);
+    expect(context.conversation).toMatchObject([{content:'Rename this task Catalog design'}]);
+    let state = await view();
+    expect(state.conversation!.threads).toHaveLength(1);
+    const event = state.conversation!.activity!.at(-1)!;
+    expect(event).toMatchObject({kind:'updateTask',status:'succeeded',taskIds:[task.id]});
+    state = (await send({type:'undoBossAction',projectId:project.id,eventId:event.id})).projects[0]!;
+    expect(state.tasks[0]?.title).toBe(task.title);
+    expect(state.conversation!.activity!.at(-1)?.status).toBe('undone');
+
+    adapter.chatResponse = {reply:'Review the requirements change.',actions:[{type:'updateProjectRequirements',requirements:'Include a catalog index.'}]};
+    state = await chat('Require a catalog index');
+    const firstProposal = state.conversation!.turns.at(-1)!;
+    expect(state.requirements).toBeUndefined();
+    adapter.chatResponse = {reply:'Review this alternative.',actions:[{type:'updateProjectRequirements',requirements:'Include a catalog search.'}]};
+    state = await chat('Require a catalog search');
+    const secondProposal = state.conversation!.turns.at(-1)!;
+    await runtime.shutdown(); runtime = await start();
+    await send({type:'reviewBossActions',projectId:project.id,turnId:firstProposal.id,approve:true});
+    await expect(send({type:'reviewBossActions',projectId:project.id,turnId:secondProposal.id,approve:true})).rejects.toThrow(/changed since/);
+    state = await view();
+    expect(state.requirements).toBe('Include a catalog index.');
+    expect(state.conversation!.activity!.at(-1)).toMatchObject({status:'failed'});
+  }, 180000);
+  it('shows live provider tools and resumes the worker after recording the decision', async () => {
+    await send({type:'createTask',projectId:project.id,description:'Choose an accent for signup',start:true});
+    await runtime.waitForIdle();
+    const before = await view();
+    const task = before.tasks[0]!;
+    const interventionId = task.intervention!.id;
+    expect(before.conversation!.threads).toMatchObject([{kind:'decision',taskId:task.id,interventionId,question:task.intervention!.prompt}]);
+    const conversationId = `decision_${interventionId}`;
+    await send({type:'openBossConversation',projectId:project.id,kind:'decision',taskId:task.id,interventionId,conversationId});
+    adapter.holdChat = true;
+    adapter.holdWorker = true;
+    adapter.reportTool = true;
+    adapter.chatResponse = {reply:'I will pass on your choice.',actions:[{type:'answerQuestion',taskId:task.id,interventionId,answer:'Use blue.'}]};
+    await send({type:'sendBossMessage',projectId:project.id,conversationId,message:'Tell the worker to use blue.'});
+    await eventually(async () => Boolean((await view()).conversation?.activity?.some(event => event.kind === 'providerTool' && event.status === 'running')));
+    adapter.release('chat');
+    await eventually(() => adapter.requests.some(request => request.role === 'worker'));
+    const state = await view();
+    expect(state.tasks[0]?.answers).toEqual([{question:task.intervention!.prompt,answer:'Use blue.',interventionId}]);
+    expect(state.conversation!.activity!.filter(event => event.kind === 'providerTool')).toMatchObject([{status:'succeeded',label:'Reading file'}]);
+    expect(JSON.stringify(state.conversation!.activity)).not.toContain('private tool arguments');
+    expect(state.conversation!.activity!.at(-1)).toMatchObject({kind:'answerQuestion',status:'succeeded',taskIds:[task.id]});
+  },120000);
+  it('retains an active chat run and its tool result across unrelated board archival and restoration', async () => {
+    const task = (await send({type:'createTask',projectId:project.id,description:'A separate backlog task',start:false})).projects[0]!.tasks[0]!;
+    adapter.holdChat = true;
+    adapter.reportTool = true;
+    await send({type:'sendBossMessage',projectId:project.id,message:'Hello'});
+    await eventually(async () => Boolean((await view()).conversation?.activity?.some(event => event.kind === 'providerTool')));
+    await send({type:'archiveTask',projectId:project.id,taskId:task.id});
+    const restore = {type:'restoreTask' as const,projectId:project.id,taskId:task.id,commandId:randomUUID()};
+    await runtime.command(restore);
+    await runtime.command(restore);
+    adapter.release();
+    await runtime.waitForIdle();
+    const state = await view();
+    expect(state.tasks).toHaveLength(1);
+    expect(state.conversation!.runs[0]?.status).toBe('complete');
+    expect(state.conversation!.activity!.find(event => event.kind === 'providerTool')?.status).toBe('succeeded');
+    expect(state.conversation!.turns[0]?.status).toBe('complete');
+  },90000);
+  it('keeps multi-task cancellation together until the user confirms or declines', async () => {
+    for (const description of ['Catalog schema','Build catalog']) await send({type:'createTask',projectId:project.id,description,start:false});
+    const [schema, build] = (await view()).tasks;
+    adapter.chatResponse = {reply:'Coordinate the implementation.',actions:[{type:'updateDependencies',taskId:build!.id,dependsOn:[schema!.id]}]};
+    let state = await chat('Make Build catalog depend on Catalog schema');
+    expect(state.tasks[1]?.dependsOn).toEqual([schema!.id]);
+    adapter.chatResponse = {reply:'Review cancelling both tasks.',actions:state.tasks.map(task => ({type:'cancelTask',taskId:task.id}))};
+    state = await chat('Cancel both tasks');
+    const turnId = state.conversation!.turns.at(-1)!.id;
+    expect(state.conversation!.activity!.filter(event => event.status === 'awaiting-approval')).toHaveLength(2);
+    await send({type:'reviewBossActions',projectId:project.id,turnId,approve:false});
+    state = await view();
+    expect(state.tasks.every(task => task.stage === 'backlog')).toBe(true);
+    expect(state.conversation!.activity!.filter(event => event.status === 'declined')).toHaveLength(2);
+  },120000);
   it('rejects a task action batch with an invalid target before dispatching any work', async () => {
     const task = (await send({ type: 'createTask', projectId: project.id, description: 'Draft a report', start: false })).projects[0]!.tasks[0]!;
     adapter.chatResponse = { reply: 'I’ll start both tasks.', actions: [{ type: 'startTask', taskId: task.id }, { type: 'startTask', taskId: 'task-not-in-this-project' }] };

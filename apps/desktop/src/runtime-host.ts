@@ -27,6 +27,7 @@ port.on('message', async event => {
       case 'exportProject': result = await runtime.exportProject(request.args?.[0], request.args?.[1]); break;
       case 'importProject': result = await runtime.importProject(request.args?.[0], request.args?.[1]); break;
       case 'readArtifact': result = await runtime.readArtifact(request.args?.[0], request.args?.[1], request.args?.[2], request.args?.[3]); break;
+      case 'findProjectFiles': result = await runtime.findProjectFiles(request.args?.[0], request.args?.[1]); break;
       case 'resultFiles': result = await runtime.resultFiles(request.args?.[0], request.args?.[1], request.args?.[2]); break;
       case 'shutdown': result = await runtime.shutdown(); break;
       default: throw new Error('Unknown runtime operation.');

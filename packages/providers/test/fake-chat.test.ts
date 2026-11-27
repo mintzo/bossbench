@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { tmpdir } from 'node:os';
+import { fakeProjectChat } from '../src/fake-chat.js';
 import { FakeAdapter } from '../src/fake.js';
 import { parseBossChatResponse } from '../../domain/src/chat.js';
 import { BOSS_CHAT_SCHEMA, type BossChatMessage } from '../../contracts/src/index.js';
@@ -34,6 +35,24 @@ describe('sample project conversation', () => {
     const followup = await chat('Parallel demo: beta', history);
     expect(followup.actions).toEqual([{ type: 'createTask', title: 'Parallel demo: beta', description: 'Parallel demo: beta', start: false }]);
     expect((await chat('Thanks!', history)).actions).toEqual([]);
+  });
+  it('uses attached task state, shared decisions and explicit requirements in the demo', () => {
+    const scope = { thread: { taskId: 'task-1' }, taskContext: [{ id: 'task-1', ticketId: 'ticket-1', title: 'Import data', stage: 'planning', execution: 'blocked',
+      intervention: { id: 'format', kind: 'question', prompt: 'Which format?', choices: ['CSV', 'JSON'] }, answers: [], dependencies: [], updates: [] }],
+      tasks: [{ id: 'task-1', title: 'Import data', availableActions: ['updateTask'] }] };
+    expect(fakeProjectChat({ ...scope, message: 'Why is this task blocked?' }).reply).toContain('Which format?');
+    expect(fakeProjectChat({ ...scope, message: 'Answer the worker question: CSV' }).actions).toEqual([{ type: 'answerQuestion', taskId: 'task-1', interventionId: 'format', answer: 'CSV' }]);
+    expect(fakeProjectChat({ ...scope, message: 'Rename this task to Import CSV' }).actions[0]).toMatchObject({ type: 'updateTask', taskId: 'task-1', title: 'Import CSV' });
+    expect(fakeProjectChat({ ...scope, message: 'Set project requirements to Use UTF-8.' }).actions).toEqual([{ type: 'updateProjectRequirements', requirements: 'Use UTF-8.' }]);
+    expect(fakeProjectChat({ message: 'What color did I mention?', projectMemory: { discussions: [{ userExcerpt: 'I prefer teal.' }] } }).reply).toContain('I prefer teal.');
+  });
+  it('uses real task IDs for demo coordination and bulk cancellations', () => {
+    const tasks = [{ id: 'a', title: 'Extraction', dependsOn: ['c'], availableActions: ['updateDependencies'] }, { id: 'b', title: 'Schema' }];
+    expect(fakeProjectChat({ tasks, message: 'Make @task:a depend on @task:b' }).actions).toEqual([{ type: 'updateDependencies', taskId: 'a', dependsOn: ['c', 'b'] }]);
+    expect(fakeProjectChat({ tasks, message: 'Make @task:a depend on @task:unknown' }).actions).toEqual([]);
+    const running = tasks.map(task => ({ ...task, execution: 'running', availableActions: ['cancelTask'] }));
+    expect(fakeProjectChat({ tasks: running, message: 'Cancel both workers' }).actions).toEqual([{ type: 'cancelTask', taskId: 'a' }, { type: 'cancelTask', taskId: 'b' }]);
+    expect(fakeProjectChat({ tasks: running, message: 'Should we cancel both workers?' }).actions).toEqual([]);
   });
   it('clarifies unresolved references and does not duplicate an existing task', async () => {
     expect((await chat('Please fix it')).actions).toEqual([]);

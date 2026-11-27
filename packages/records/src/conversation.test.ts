@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import type { BossConversation, ProjectRecord, Task } from '../../contracts/src/index.js';
 import { git } from '../../git/src/index.js';
 import { RecordsStore } from './index.js';
+import { identity, STATE_REF } from './schema.js';
+import { bossTaskThreadId, openBossThread } from '../../domain/src/boss-context.js';
 
 const at='2026-11-14T10:00:00.000Z';
 const conversation=():BossConversation=>({messages:[{id:'message_1',role:'user',content:'What is this project for?',createdAt:at},{id:'reply_1',role:'assistant',content:'We can discuss the project here without creating work.',inReplyTo:'message_1',createdAt:at}],turns:[{id:'turn_1',userMessageId:'message_1',status:'complete',configuration:{provider:'fake'},runIds:['run_1'],createdAt:at,finishedAt:at}],runs:[{id:'run_1',role:'boss',status:'complete',configuration:{provider:'fake'},startedAt:at,finishedAt:at,usage:{status:'measured',totalTokens:12}}]});
@@ -39,4 +41,49 @@ describe('portable project conversation',()=>{
     const lostRun=structuredClone(record);lostRun.revision++;lostRun.conversation!.runs=[];lostRun.conversation!.turns[0]!.runIds=[];await expect(store.save(lostRun,'Lose usage')).rejects.toMatchObject({code:'CONVERSATION_IMMUTABLE'});
     expect(await store.load()).toEqual(record);
   });
+  it('isolates portable transcripts, retains decisions on archive, and protects the action audit trail', async () => {
+    const task: Task = { id:'item', ticketId:'ticket', title:'Local search', description:'Index project notes.', revision:1, createdAt:at, updatedAt:at,
+      configuration:{provider:'fake'},stage:'backlog',execution:'idle',evidence:'pending',decision:'none',attention:'none',integration:'none',
+      answers:[{question:'Which engine?',answer:'SQLite',interventionId:'engine'}],runs:[],history:[] };
+    record.tasks.push(task);
+    const thread = openBossThread(record, {type:'openBossConversation',commandId:'open',projectId:record.id,conversationId:bossTaskThreadId(task.id),kind:'task',taskId:task.id});
+    const chat = record.conversation!;
+    chat.turns.push({ id:'turn_2', conversationId:thread.id, userMessageId:'message_2', status:'complete', configuration:{provider:'fake'},runIds:[],createdAt:at,finishedAt:at });
+    chat.messages.push({id:'message_2', role:'user', content:'Review the search index.',createdAt:at}, {id:'reply_2', role:'assistant', content:'The task specifies SQLite.',inReplyTo:'message_2',taskIds:['item'],createdAt:at});
+    chat.activity = [{id:'event',turnId:'turn_2',kind:'inspectContext',label:'Read task',status:'succeeded',startedAt:at,finishedAt:at,taskIds:['item']}];
+    await store.save(record, 'Save task discussion');
+    expect((await store.readText('.boss/conversations/boss.md'))).not.toContain('search index');
+    const transcript = await store.readText(`.boss/conversations/thread-${thread.id}.md`);
+    expect(transcript).toContain('Review the search index.');
+    expect(transcript).not.toContain('What is this project for?');
+    const tamper = structuredClone(record);
+    tamper.revision++;
+    tamper.conversation!.activity![0].label = 'Changed claim';
+    await expect(store.save(tamper, 'Change activity')).rejects.toMatchObject({ code:'CONVERSATION_IMMUTABLE' });
+    const orphan = structuredClone(record);
+    orphan.revision++;
+    orphan.conversation!.turns[1].conversationId = 'absent';
+    await expect(store.save(orphan,'Move turn to missing chat')).rejects.toMatchObject({code:'INVALID_RECORD'});
+    record.revision++;
+    const archived = await store.archive(record, ['item']);
+    expect(archived.archives![0].answers).toEqual(task.answers);
+    expect(archived.conversation).toEqual(chat);
+    expect(await store.readText(`.boss/conversations/thread-${thread.id}.md`)).toContain('../archive/item.json');
+    expect((await store.load())?.conversation).toEqual(chat);
+
+    // Reopen an archive index written before project memory retained the decision list.
+    const { answers: _, ...legacy } = archived.archives![0];
+    const head = await git(repo, ['rev-parse', STATE_REF]);
+    const env = {...identity, GIT_INDEX_FILE:join(root,'legacy-archive.index')};
+    await git(repo, ['read-tree', head], {env});
+    const blob = await git(repo, ['hash-object','-w','--stdin'], {input:JSON.stringify(legacy)});
+    await git(repo, ['update-index','--cacheinfo',`100644,${blob},.boss/archive/item.json`], {env});
+    const tree = await git(repo, ['write-tree'], {env});
+    const commit = await git(repo, ['-c','commit.gpgSign=false','commit-tree',tree,'-p',head,'-m','Legacy archive index'], {env});
+    await git(repo, ['update-ref',STATE_REF,commit,head]);
+    const migrated = (await store.load())!;
+    expect(migrated.archives![0].answers).toEqual(task.answers);
+    await store.save({...migrated, revision:migrated.revision+1}, 'Retain old decisions in the current archive index');
+    expect(JSON.parse(await store.readText('.boss/archive/item.json')).answers).toEqual(task.answers);
+  },60000);
 });

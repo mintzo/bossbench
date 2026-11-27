@@ -1,8 +1,10 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { BossChatTurn, BossConversation, ProjectView, RunRecord } from '../../contracts/src/index';
-import { BossConversationPanel, BossTurnStatus, conversationState } from './components/BossConversationPanel';
+import type { BossChatTurn, BossConversation, BossExecutionEvent, ProjectView, RunRecord, Task } from '../../contracts/src/index';
+import { bossCoreState, conversationState } from './components/BossCore';
+import { BossConversationPanel, BossTurnStatus } from './components/BossConversationPanel';
+import { bossMentions, mentionAtCursor } from './components/BossComposer';
 import { projectRuns, summarizeRuns } from './usage';
 
 const at = '2026-01-01T00:00:00Z';
@@ -55,5 +57,50 @@ describe('persistent project conversation presentation', () => {
     const runs = projectRuns({ ...project, tasks: [{ runs: [task] } as ProjectView['tasks'][number]], archivedRuns: [task], conversation: { ...conversation(), runs: [chat, chat] } });
     expect(runs.map(run => run.id)).toEqual(['task', 'chat']);
     expect(summarizeRuns(runs)).toMatchObject({ runCount: 2, totalTokens: 35, tokenStatus: 'measured' });
+  });
+});
+
+describe('Boss workspace views', () => {
+  const scoped = (status: BossExecutionEvent['status'], turnStatus: BossChatTurn['status']): ProjectView => ({
+    ...project, conversation: {
+      messages: [{ id: 'message-one', role: 'user', content: 'Discuss this task specifically', createdAt: at }, { id: 'legacy', role: 'user', content: 'Legacy project discussion', createdAt: at }],
+      runs: [], threads: [{ id: 'thread', kind: 'project', title: 'Release', createdAt: at }],
+      turns: [{ ...turn('one', turnStatus), conversationId: 'thread' }],
+      activity: [{ id: 'event', turnId: 'one', kind: 'updateProjectRequirements', label: 'Change project requirements', status, taskIds: [], startedAt: at,
+        previousRequirements: 'Single language', action: { type: 'updateProjectRequirements', requirements: 'Support two languages' } }],
+    },
+  });
+
+  it('renders exact pending changes only in their thread, with a non-modal workspace region', () => {
+    const selected = scoped('awaiting-approval', 'complete');
+    const props = { project: selected, providers: [], busy: false, onClose: vi.fn(), onSettings: vi.fn(), onOpenTask: vi.fn(), onSend: async () => true, onRetry: vi.fn(), onCancel: vi.fn(), onReviewActions: vi.fn() };
+    const html = renderToStaticMarkup(React.createElement(BossConversationPanel, { ...props, conversationId: 'thread' }));
+    for (const expected of ['Execution activity', 'Single language', 'Support two languages', 'Approve action', 'Discuss this task specifically']) expect(html).toContain(expected);
+    expect(html).not.toContain('aria-modal'); expect(html).not.toContain('Legacy project discussion');
+    const legacy = render(selected);
+    expect(legacy).toContain('Legacy project discussion'); expect(legacy).not.toContain('Support two languages');
+  });
+
+  it('derives identity from turn and action events in the displayed thread', () => {
+    expect(bossCoreState(scoped('running', 'complete'), 'thread')).toBe('executing');
+    expect(bossCoreState(scoped('awaiting-approval', 'complete'), 'thread')).toBe('needs-you');
+    expect(bossCoreState(scoped('succeeded', 'complete'), 'thread')).toBe('completed');
+    expect(bossCoreState(scoped('succeeded', 'running'), 'thread')).toBe('thinking');
+    expect(bossCoreState(scoped('failed', 'complete'), 'thread')).toBe('blocked');
+    expect(bossCoreState(scoped('running', 'running'), 'project')).toBe('online');
+  });
+
+  it('resolves chooser entries to stable references and keeps email addresses out of mention queries', () => {
+    const base: Task = { id: 'task-xyz', ticketId: 'ticket-xyz', title: 'Release', description: 'Prepare the release', revision: 1, createdAt: at, updatedAt: at,
+      configuration: { provider: 'fake' }, stage: 'planning', execution: 'idle', evidence: 'pending', decision: 'none', attention: 'question', integration: 'none',
+      answers: [{ question: 'Which locale?', answer: 'English' }], intervention: { id: 'intervention-1', kind: 'question', prompt: 'Which version?', choices: [], createdAt: at },
+      runs: [{ id: 'run-xyz', role: 'worker', status: 'complete', configuration: { provider: 'fake' }, startedAt: at }], history: [] };
+    const options = bossMentions({ ...project, tasks: [base] }).map(option => option.value);
+    expect(options).toEqual(expect.arrayContaining(['@project', '@task:task-xyz', '@decision:intervention-1', '@decision:task-xyz/1', '@worker:run-xyz']));
+    const text = 'Compare @task:task-xyz with the previous release.';
+    expect(mentionAtCursor(text, text.indexOf(' with'))).toMatchObject({ start: 8, kind: 'task', query: 'task-xyz' });
+    expect(mentionAtCursor('mail@example', 12)).toBeUndefined();
+    expect(render({ ...project, tasks: [base] })).toContain('Help resolve blocked tasks');
+    expect(render({ ...project, tasks: [{ ...base, attention: 'none', intervention: undefined, stage: 'complete' }] })).toContain('Review the implementation');
   });
 });

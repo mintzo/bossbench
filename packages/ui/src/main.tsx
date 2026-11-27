@@ -5,7 +5,10 @@ import { canComplete, columnDropAction, columnDropLabels, columnFor, columns, la
 import { Icon, Modal } from './components/primitives';
 import { TaskCard } from './components/TaskCard';
 import { TaskComposer } from './components/TaskComposer';
-import { BossConversationPanel } from './components/BossConversationPanel';
+import { BossDock, BossDecision, useBossDock } from './components/BossDock';
+import { projectAgentConfiguration } from '../../contracts/src/agents';
+import { BossCore, bossCoreState } from './components/BossCore';
+import { BossInbox, BossNotices } from './components/BossNotices';
 import { projectRuns } from './usage';
 import { ConnectProject } from './components/ConnectProject';
 import { AppearancePanel, useAppearance } from './components/Appearance';
@@ -26,8 +29,13 @@ import './operations.css';
 import './operations-console.css';
 import './attention.css';
 import './components/task-detail.css';
+import './boss-dock.css';
 
 declare global { interface Window { bossbench?: BossbenchAPI } }
+const BossConversationPanel = React.lazy(async () => {
+  const panel = await import('./components/BossConversationPanel');
+  return { default: panel.BossConversationPanel };
+});
 const id = () => crypto.randomUUID();
 const taskViewPreference = 'bossbench.task-view';
 const activityPreference = 'bossbench.board-activity';
@@ -39,7 +47,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [projectId, setProjectId] = useState('');
-  const [panel, setPanel] = useState<'task' | 'boss' | 'settings' | 'connect' | 'status' | 'appearance' | 'archive' | null>(null);
+  const [panel, setPanel] = useState<'task' | 'settings' | 'connect' | 'status' | 'appearance' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [taskResultId, setTaskResultId] = useState<string | null>(null);
   const [taskTab, setTaskTab] = useState<TaskDetailTab>();
@@ -67,6 +75,7 @@ function App() {
     catch { /* Keep the preference in memory when local storage is unavailable. */ }
   };
   const openTask = (id: string, resultId?: string, tab?: TaskDetailTab) => {
+    if (boss.mode === 'expanded') boss.toggleExpanded();
     setTaskTab(tab); setTaskResultId(resultId ?? null); setTaskId(id);
   };
   const openProjectTask = (projectId: string, taskId: string, activity = false) => {
@@ -120,6 +129,18 @@ function App() {
     }
     catch (error) { setError(error instanceof Error ? error.message : String(error)); return false; }
     finally { setBusy(false); }
+  }
+  const findProjectFiles = useCallback((query: string) => api?.findProjectFiles?.(selectedProjectId, query) ?? Promise.resolve([]), [api, selectedProjectId]);
+  const boss = useBossDock(project, send);
+  const bossOpen = boss.mode === 'docked' || boss.mode === 'expanded';
+  const embeddedTask = boss.mode === 'docked' && !!selectedTask;
+  const bossThread = project?.conversation?.threads?.find(thread => thread.id === boss.conversationId);
+  const decisionTask = project?.tasks.find(task => task.id === bossThread?.taskId);
+  const noticeProps = { notices: boss.notices, onOpen: boss.reviewNotice, onDismiss: boss.dismiss };
+  const bossProvider = project && projectAgentConfiguration(project, 'boss').provider;
+  const bossState = project ? bossCoreState(project, undefined, !snapshot?.providers.find(provider => provider.id === bossProvider)?.ready) : 'online';
+  function askAboutTask(taskId: string) {
+    void boss.openThread('task', taskId);
   }
   const taskCommand = (type: 'startTask' | 'retryTask' | 'cancelTask' | 'moveToBacklog', task: Task) => send({ type, commandId: id(), projectId: project!.id, taskId: task.id });
   async function sendAttention(command: Extract<AppCommand, { type: 'answer' | 'resolveRecovery' }>, kind: AttentionUpdate['kind']) {
@@ -213,7 +234,7 @@ function App() {
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
     children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
-    onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onOpenActivity={taskId => openTask(taskId, undefined, 'activity')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
+    onAskBoss={() => askAboutTask(task.id)} onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onOpenActivity={taskId => openTask(taskId, undefined, 'activity')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onAnswer={answer => answerTask(task, answer)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onRecover={action => recoverTask(task, action)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
@@ -250,10 +271,17 @@ function App() {
       })}<button className="sidebar-add appearance-button" onClick={() => setPanel('appearance')}><Icon name="settings" size={16}/> Appearance</button><div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : view === 'now' ? 'Mission Control' : project?.name || 'Getting started'}</strong></div>{!project && <span className="local-badge"><span className="status-dot green"/> Local workspace</span>}</header>
-      {project && <nav className="project-tabs" aria-label="Project navigation"><div className="tabs"><button className={`tab ${view === 'board' ? 'active' : ''}`} aria-current={view === 'board' ? 'page' : undefined} onClick={() => setView('board')}><Icon name="grid" size={16}/> Board</button><button className={`tab ${view === 'now' ? 'active' : ''}`} aria-current={view === 'now' ? 'page' : undefined} onClick={() => setView('now')}><Icon name="activity" size={16}/> Now</button><button className="tab" onClick={() => setPanel('boss')}><Icon name="chat" size={16}/> Talk to Boss</button><button className="tab" onClick={() => setPanel('status')}><Icon name="activity" size={16}/> Project status</button><button className="tab" onClick={() => setPanel('archive')}><Icon name="folder" size={16}/> Archived{project.archives?.length ? ` (${project.archives.length})` : ''}</button></div><div className="project-actions"><button className="tab settings-tab" onClick={() => setPanel('settings')}><Icon name="settings" size={16}/> Settings</button><button className="primary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add task</button></div></nav>}
-      <div className="workspace-content" key={view === 'now' ? 'now' : project?.id || 'welcome'}>
-      {error && <div className="error-banner" role="alert"><Icon name="alert"/><span>{error}</span><button className="text-button" onClick={() => void refresh()}>Reconnect</button><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={16}/></button></div>}
+      <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : view === 'now' ? 'Mission Control' : project?.name || 'Getting started'}</strong></div>
+        {project && <div className="boss-header-presence">
+          <button type="button" className="boss-launcher" id="boss-launcher" aria-label="Talk to Boss" aria-expanded={bossOpen} aria-controls="boss-dock"
+            onClick={bossOpen ? boss.close : boss.open}><BossCore state={bossState} size={28}/>Talk to Boss</button>
+          <BossInbox {...noticeProps}/>
+        </div>}
+        {!project && <span className="local-badge"><span className="status-dot green"/> Local workspace</span>}</header>
+      {project && <nav className="project-tabs" aria-label="Project navigation"><div className="tabs"><button className={`tab ${view === 'board' ? 'active' : ''}`} aria-current={view === 'board' ? 'page' : undefined} onClick={() => { setTaskId(null); setView('board'); }}><Icon name="grid" size={16}/> Board</button><button className={`tab ${view === 'now' ? 'active' : ''}`} aria-current={view === 'now' ? 'page' : undefined} onClick={() => { setTaskId(null); setView('now'); }}><Icon name="activity" size={16}/> Now</button><button className="tab" onClick={() => setPanel('status')}><Icon name="activity" size={16}/> Project status</button><button className="tab" onClick={() => setPanel('archive')}><Icon name="folder" size={16}/> Archived{project.archives?.length ? ` (${project.archives.length})` : ''}</button></div><div className="project-actions"><button className="tab settings-tab" onClick={() => setPanel('settings')}><Icon name="settings" size={16}/> Settings</button><button className="primary-button small" onClick={() => setPanel('task')}><Icon name="plus" size={16}/> Add task</button></div></nav>}
+      <div className="workspace-split" data-boss-open={bossOpen && !!project}>
+      <div className="workspace-content" hidden={embeddedTask} key={view === 'now' ? 'now' : project?.id || 'welcome'}>
+      {error && !bossOpen && <div className="error-banner" role="alert"><Icon name="alert"/><span>{error}</span><button className="text-button" onClick={() => void refresh()}>Reconnect</button><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={16}/></button></div>}
       {loading && !snapshot ? <div className="center-state"><div className="spinner"/><h2>Opening your workspace</h2><p>Connecting to your local team…</p></div> : !snapshot ? <div className="center-state"><div className="empty-symbol"><Icon name="folder" size={30}/></div><h1>Your workspace is offline</h1><p>Launch the desktop app to work with your local agents and repositories.</p><button className="primary-button" onClick={() => void refresh()}><Icon name="retry"/> Try again</button></div> : !project ? <div className="welcome"><span className="eyebrow">A LITTLE DIRECTION. A LOT OF PROGRESS.</span><h1>Make room for<br/>your next big idea.</h1><p>Bring a project. Tell Boss what you want to achieve.<br/>Your team will take it from there.</p><div className="welcome-readiness">{snapshot.readiness?.git.ready === false && <div className="detail-error"><Icon name="alert"/><div><strong>Git needs setup</strong><p>{snapshot.readiness.git.message || "Install Git or the macOS command line tools, then refresh connections."}</p><button className="text-button" disabled={busy} onClick={refreshProviders}>Refresh connections</button></div></div>}</div><div className="welcome-actions"><button className="primary-button" onClick={() => setPanel('connect')}><Icon name="folder"/> Connect a project</button><button className="secondary-button" disabled={busy || snapshot.readiness?.git.ready === false} onClick={() => void send({ type: 'createSample', commandId: id(), provider: 'fake' })}>Try the sample <Icon name="arrow"/></button></div><div className="welcome-steps"><div><span>01</span><h3>Describe the outcome</h3><p>Boss turns your idea into a clear plan.</p></div><div><span>02</span><h3>Let your team work</h3><p>Follow the progress, answer what matters.</p></div><div><span>03</span><h3>Make it complete</h3><p>Review if you like. Apply when you’re ready.</p></div></div><div className="welcome-footnote"><Icon name="spark" size={16}/> The sample uses a demo agent. No account required.</div></div> : <>
         <div className={`operations-layout${activityOpen ? '' : ' activity-collapsed'}`}>
           <OperationsBar projects={viewProjects} providers={snapshot.providers} workerHealth={workerHealth} events={viewEvents} connected={connected} workspace={view === 'now'} now={now} onOpen={openProjectTask}/>
@@ -275,9 +303,28 @@ function App() {
         </div>
       </>}
       </div>
+    {selectedTask && project && <TaskDetail embedded={embeddedTask} onAskBoss={() => askAboutTask(selectedTask.id)} key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
+      {project && boss.mode !== 'unopened' && <BossDock mode={boss.mode}>
+        <React.Suspense fallback={<div className="boss-loading" role="status">Opening Boss…</div>}>
+        <BossConversationPanel key={project.id} project={project} providers={snapshot!.providers} busy={busy} connected={connected} now={now}
+          findFiles={api?.findProjectFiles ? findProjectFiles : undefined}
+          focusEventId={boss.focusEventId} navigationVersion={boss.navigationVersion} conversationId={boss.conversationId} onSelectConversation={boss.select} onNewConversation={() => void boss.openThread('project')}
+          notifications={<BossNotices {...noticeProps}/>} expanded={boss.mode === 'expanded'} onToggleExpanded={() => { if (embeddedTask) setTaskId(null); boss.toggleExpanded(); }}
+          decisionControls={bossThread?.kind === 'decision' && <BossDecision key={bossThread.id} thread={bossThread} task={decisionTask}
+            project={project} busy={busy} onAnswer={answerTask} onRecover={recoverTask} onActivity={taskId => openTask(taskId, undefined, 'activity')}/>}
+          onClose={boss.close} onSettings={() => setPanel('settings')} onOpenTask={openTask} onOpenArchives={() => setPanel('archive')} onOpenTaskThread={askAboutTask}
+          onOpenDecision={(taskId, interventionId) => void boss.openThread('decision', taskId, interventionId)}
+          onSend={message => send({ type: 'sendBossMessage', commandId: id(), projectId: project.id, conversationId: boss.conversationId, message })}
+          onRetry={turnId => void send({ type: 'retryBossMessage', commandId: id(), projectId: project.id, turnId })}
+          onCancel={turnId => void send({ type: 'cancelBossMessage', commandId: id(), projectId: project.id, turnId })}
+          onReviewActions={(turnId, approve) => void send({ type: 'reviewBossActions', commandId: id(), projectId: project.id, turnId, approve })}
+          onUndoAction={eventId => void send({ type: 'undoBossAction', commandId: id(), projectId: project.id, eventId })}/>
+        </React.Suspense>
+      </BossDock>}
+      </div>
     </main>
     {panel === 'task' && project && <TaskComposer title="Add a task" project={project} providers={snapshot!.providers} busy={busy} onClose={() => setPanel(null)} onSubmit={async (description, start, configuration, dependsOn, resources) => { if (await send({ type: 'createTask', commandId: id(), projectId: project.id, description, start, configuration, dependsOn, resources })) setPanel(null); }}/>}
-    {panel === 'boss' && project && <BossConversationPanel key={project.id} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setPanel(null)} onSettings={() => setPanel('settings')} onOpenTask={taskId => { setPanel(null); openTask(taskId); }} onSend={message => send({ type: 'sendBossMessage', commandId: id(), projectId: project.id, message })} onRetry={turnId => void send({ type: 'retryBossMessage', commandId: id(), projectId: project.id, turnId })} onCancel={turnId => void send({ type: 'cancelBossMessage', commandId: id(), projectId: project.id, turnId })}/>}
+
     {panel === 'appearance' && <AppearancePanel settings={appearance} onClose={() => setPanel(null)}/>}
     {panel === 'connect' && snapshot && <ConnectProject providers={snapshot.providers} readiness={snapshot.readiness} onRefresh={refreshProviders} onImport={api?.importProject ? importProject : undefined} busy={busy} chooseDirectory={() => api!.chooseDirectory()} onClose={() => setPanel(null)} onConnect={async (path, provider, recipe) => { if (await send({ type: 'connectProject', commandId: id(), path, provider, recipe })) setPanel(null); }} onSample={async provider => { if (await send({ type: 'createSample', commandId: id(), provider })) setPanel(null); }}/>}
     {panel === 'settings' && project && <ProjectSettings key={project.id} project={project} scheduling={snapshot!.scheduling} providers={snapshot!.providers} allowances={snapshot!.allowances} onRefresh={refreshProviders} onExport={api?.exportProject ? exportProject : undefined} onImport={api?.importProject ? importProject : undefined} busy={busy} onClose={() => setPanel(null)}
@@ -286,8 +333,8 @@ function App() {
     {panel === 'status' && project && <Modal title="Project status" onClose={() => setPanel(null)}><div className="modal-body"><p className="intro-copy">Recorded activity for {project.name}. Updated {timeLabel(snapshot!.updatedAt)}.</p><div className="status-grid">{[['In progress', active.length], ['Results ready', results.length], ['Needs your answer', questions.length], ['Complete', done.length]].map(([label, value]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div><h3>Latest updates</h3><div className="activity-list">{project.tasks.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6).map(task => <button key={task.id} onClick={() => { setPanel(null); openTask(task.id); }}><span><strong>{task.title}</strong><small>{latestUpdate(task)}</small></span><span>{timeLabel(task.updatedAt)}</span></button>)}{!project.tasks.length && <p className="muted">There’s no recorded work yet. Add a task to get started.</p>}</div><UsagePanel title="Project usage" runs={projectRuns(project)} incompleteReason={project.archivedUsageError}/></div></Modal>}
     {panel === 'archive' && project && <ArchivePanel project={project} busy={busy} onClose={() => setPanel(null)} onRestore={taskId => send({ type: 'restoreTask', commandId: id(), projectId: project.id, taskId })} onExport={api?.exportProject ? exportProject : undefined}/>}
     {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={busy} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
-    {selectedTask && project && <TaskDetail key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
-    {error && (panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
+
+    {error && (bossOpen || panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
     <div className={attentionStatus ? 'saving-indicator attention-update' : 'sr-only'} role="status" aria-atomic="true">
       {attentionStatus && <>{resumed ? <span className="working-dot"/> : attentionUpdate?.acceptedAt ? <Icon name="check" size={17}/> : <span className="small-spinner"/>}{attentionStatus}</>}
     </div>

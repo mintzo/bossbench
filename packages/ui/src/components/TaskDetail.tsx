@@ -17,8 +17,8 @@ import { taskConfiguration } from '../operations';
 
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
-  expanded: boolean; onExpandedChange: (expanded: boolean) => void;
-  onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
+  embedded?: boolean; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
+  onAskBoss: () => void; onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
   onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
   onAnswer: (answer: string) => Promise<boolean>; onFeedback: (feedback: string, resultId: string) => Promise<boolean>;
@@ -241,12 +241,13 @@ export function TaskDetail(props: Props) {
     {current && task.stage === 'complete' && archiveButton}
   </>;
   const configurationId = `${tabsId}-configuration`;
-  return <Modal drawer title="Task details" onClose={onClose} className={`task-workspace${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
+  return <Modal drawer embedded={props.embedded} title="Task details" onClose={onClose} className={`task-workspace${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
     <div className="task-window-actions">
+      <button type="button" className="secondary-button small" onClick={props.onAskBoss}><Icon name="chat" size={15}/>Ask Boss</button>
       <button type="button" className="icon-button" title="Task configuration" aria-label="Task configuration" aria-expanded={showConfiguration}
         aria-controls={configurationId} onClick={() => setShowConfiguration(value => !value)}><Icon name="settings" size={17}/></button>
-      <button type="button" className="icon-button" aria-label={expanded ? 'Restore quick view' : 'Expand task view'}
-        title={expanded ? 'Restore quick view' : 'Expand task view'} onClick={() => onExpandedChange(!expanded)}><Icon name={expanded ? 'collapse' : 'expand'} size={18}/></button>
+      {!props.embedded && <button type="button" className="icon-button" aria-label={expanded ? 'Restore quick view' : 'Expand task view'}
+        title={expanded ? 'Restore quick view' : 'Expand task view'} onClick={() => onExpandedChange(!expanded)}><Icon name={expanded ? 'collapse' : 'expand'} size={18}/></button>}
     </div>
   }>
     <TaskDetailHeader task={task} project={project} providers={providers} children={children} parent={parent} result={result}

@@ -2,6 +2,8 @@
 
 Date: 14 November 2026. Status: implemented.
 
+## Original decision
+
 Talk to Boss is a persistent conversation owned by the project. The earlier interface reused Add task and immediately turned every submitted message into a task. General discussion, questions, and status requests now create conversation messages and Boss runs without a task, ticket, or worker.
 
 Each submitted message starts a bounded, read-only Boss turn with recent conversation, project context, and existing task summaries. The provider returns a validated reply and zero or more structured task actions. Codex and Claude share the same contract. The model proposes actions and the runtime validates them against current project state before committing the records. Result acceptance, publication, and settings changes remain explicit app operations.
@@ -21,3 +23,13 @@ Verification on 14 November 2026 covered the native Electron interface with its 
 Runtime regression coverage includes shared capacity and ordered conversation context, initial-save rollback, commit acknowledgement loss without duplicate tasks, interruption and retry with retained configuration and partial usage, cancellation and shutdown recovery, and rejection of writes to the read-only chat workspace. Record tests cover transcript export/import and retained links through task archive and restore.
 
 The final regression run passed all 168 tests across 27 files (`npm test -- --maxWorkers=4`), including the existing milestone workflows. TypeScript checking and the production build also passed. The machine-readable test report is `.bossbench-local/boss-chat-tests.json`.
+
+## Contextual conversations and action approvals
+
+Updated 27 November 2026.
+
+Boss now shares the workspace with the board. Project conversations support general planning. A task has one resumable discussion, and each intervention can open a decision conversation keyed to the original question. The state branch stores the conversation identities, full messages, provider runs, and structured execution records. Older turns belong to the original project conversation and keep their existing transcript path. Additional transcripts are stored under `.boss/conversations/thread-<id>.md`.
+
+Each provider receives recent dialogue from the selected conversation within an estimated token budget, a bounded extractive summary of older messages, and relevant past discussions and decisions. Current task records supply acceptance criteria, worker updates, dependencies, and outstanding questions. File references read the pinned primary commit or the task's retained artifact. Saved execution events supply the outcome of earlier commands. The runtime checks current task revisions when applying proposed changes.
+
+Explicit instructions can create and update tasks, change eligible dependencies, start ready work, and answer an identified worker question. Archiving tasks, changing project-wide requirements, and stopping multiple workers require approval of a saved preview. The runtime records the outcome and affected resources. A task detail edit can be undone while its revision matches the completed action. The Activity tab and the conversation read the same saved action outcomes.

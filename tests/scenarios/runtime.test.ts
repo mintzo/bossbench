@@ -93,7 +93,7 @@ describe('M1 complete outcome acceptance', () => {
     await runtime.waitForIdle();
     const ready = await current(task.id);
     expect(ready.stage, ready.intervention?.prompt).toBe('results');
-    expect(ready.answers).toEqual([{ question: question.prompt, answer: 'Green' }]);
+    expect(ready.answers).toEqual([{ question: question.prompt, answer: 'Green', interventionId: question.id }]);
     expect(ready.runs.filter(run => run.role === 'worker')).toHaveLength(1);
     expect(ready.runs.filter(run => run.role === 'reviewer')).toHaveLength(1);
     expect((await runtime.snapshot()).projects[0].tasks).toHaveLength(1);

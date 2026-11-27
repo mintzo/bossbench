@@ -60,12 +60,16 @@ try {
     }), 'Scrolled content cannot cover the window drag region.');
 
     // Check that controls still receive clicks after scrolling to the bottom.
-    for (const [button, dialog] of [['Add task', 'Add a task'], ['Talk to Boss', 'Talk to Boss'], ['Project status', 'Project status'], ['Archived', 'Archived tasks'], ['Settings', 'Project settings']]) {
+    for (const [button, dialog] of [['Add task', 'Add a task'], ['Project status', 'Project status'], ['Archived', 'Archived tasks'], ['Settings', 'Project settings']]) {
       await navigation.getByRole('button', { name: button, exact: true }).click();
       const panel = page.getByRole('dialog', { name: dialog, exact: true });
       await expect(panel).toBeVisible();
       await panel.getByRole('button', { name: 'Close', exact: true }).click();
     }
+    await topbar.getByRole('button', { name: 'Talk to Boss' }).click();
+    const boss = page.getByRole('region', { name: 'Talk to Boss' });
+    await expect(boss).toBeVisible();
+    await boss.getByRole('button', { name: 'Collapse Boss panel' }).click();
     await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(500);
     await page.screenshot({ path: join(screenshots, `${width}-scrolled.png`) });
   }

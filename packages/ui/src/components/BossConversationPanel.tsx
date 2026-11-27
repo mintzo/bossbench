@@ -1,24 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { BossChatTurn, BossConversation, ProjectView, ProviderStatus } from '../../../contracts/src/index';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { BossChatTurn, BossExecutionEvent, BossThread, ProjectView, ProviderStatus } from '../../../contracts/src/index';
 import { projectAgentConfiguration } from '../../../contracts/src/agents';
-import { providerNames, taskStatus, timeLabel } from '../model';
+import { bossThreadMessages, bossThreads, groupBossMessages, DEFAULT_BOSS_THREAD } from '../../../domain/src/boss-context';
+import { providerNames, timeLabel } from '../model';
 import { agentConfigurationIssue } from './AgentFields';
-import { Icon, Modal } from './primitives';
+import { BossActivity } from './BossActivity';
+import { BossComposer } from './BossComposer';
+import { BossCore, bossStateLabels, bossCoreState, conversationState } from './BossCore';
+import { BossExecution, BossTaskLinks, type BossActionControls } from './BossExecution';
+import { BossHome } from './BossHome';
+import { Icon } from './primitives';
 
-export function conversationState(conversation?: BossConversation) {
-  const turns = conversation?.turns || [];
-  const active = turns.find(turn => turn.status === 'queued' || turn.status === 'running');
-  const latest = turns.at(-1);
-  return { active, retryable: !active && latest && ['failed', 'interrupted'].includes(latest.status) ? latest : undefined };
-}
-
-export function BossTurnStatus({ turn, retryable, busy, onRetry, onCancel }: { turn: BossChatTurn; retryable: boolean; busy: boolean; onRetry: (id: string) => void; onCancel: (id: string) => void }) {
+export function BossTurnStatus({ turn, retryable, busy, onRetry, onCancel, executing = false }: { turn: BossChatTurn; retryable: boolean; busy: boolean; onRetry: (id: string) => void; onCancel: (id: string) => void; executing?: boolean }) {
   if (turn.status === 'complete') return null;
   const pending = turn.status === 'queued' || turn.status === 'running';
   const stopping = turn.status === 'cancelled' && !turn.finishedAt;
   return <div className={`chat-turn-status ${pending || stopping ? 'chat-pending' : 'chat-stopped'}`} data-turn-id={turn.id} role={pending || stopping ? 'status' : undefined}>
-    {turn.status === 'running' || stopping ? <span className="small-spinner"/> : <Icon name={turn.status === 'queued' ? 'clock' : turn.status === 'cancelled' ? 'check' : 'alert'} size={16}/>}
-    <div><strong>{turn.status === 'running' ? 'Boss is thinking…' : turn.status === 'queued' ? 'Waiting for an available agent' : stopping ? 'Stopping reply…' : turn.status === 'cancelled' ? 'Reply stopped' : turn.status === 'interrupted' ? 'This reply was interrupted' : 'Boss couldn’t finish this reply'}</strong>
+    {turn.status === 'running' || stopping ? <span className="small-spinner"/> : <Icon name={turn.status === 'queued' ? 'clock' : turn.status === 'cancelled' ? 'check' : 'alert'} size={15}/>}
+    <div><strong>{turn.status === 'running' ? executing ? 'Boss is performing actions…' : 'Boss is thinking…' : turn.status === 'queued' ? 'Waiting for an available agent' : stopping ? 'Stopping reply…' : turn.status === 'cancelled' ? 'Reply stopped' : turn.status === 'interrupted' ? 'This reply was interrupted' : 'Boss couldn’t finish this reply'}</strong>
       {turn.waitingReason && pending && <p>{turn.waitingReason}</p>}
       {!pending && turn.error && <p>{turn.error}</p>}
       {!pending && !retryable && turn.status !== 'cancelled' && <p>Continue the conversation with a new message.</p>}
@@ -28,56 +27,181 @@ export function BossTurnStatus({ turn, retryable, busy, onRetry, onCancel }: { t
   </div>;
 }
 
-interface Props {
+function ThreadHistory({ project, current, onSelect }: { project: ProjectView; current: string; onSelect: (id: string) => void }) {
+  const [query, setQuery] = useState('');
+  const threads = useMemo(() => {
+    const groups = groupBossMessages(project);
+    return bossThreads(project).map(thread => {
+      const messages = groups.get(thread.id) ?? [];
+      return { thread, messages, recent: messages.at(-1)?.createdAt ?? thread.createdAt };
+    }).sort((a, b) => b.recent.localeCompare(a.recent));
+  }, [project]);
+  const search = query.trim().toLowerCase();
+  const results = threads.filter(({ thread, messages }) => !search || [thread.title, thread.kind, thread.taskId, ...messages.map(message => message.content)].some(value => value?.toLowerCase().includes(search)));
+  const today = new Date().toDateString();
+  const groups = [
+    { label: 'Today', items: results.filter(row => new Date(row.recent).toDateString() === today) },
+    { label: 'Previous conversations', items: results.filter(row => new Date(row.recent).toDateString() !== today) },
+  ];
+  return <section className="boss-scroll boss-history" aria-label="Conversations">
+    <h3>Conversations</h3><input type="search" value={query} placeholder="Search conversations…" aria-label="Search conversations" onChange={event => setQuery(event.target.value)}/>
+    {groups.filter(group => group.items.length).map(group => <section key={group.label}><h4 className="boss-kicker">{group.label}</h4>
+      {group.items.map(({ thread, messages, recent }) => {
+        const pending = thread.kind === 'decision' && project.tasks.some(task => task.id === thread.taskId && task.intervention?.id === thread.interventionId);
+        return <button key={thread.id} className="boss-history-row" aria-current={current === thread.id ? 'true' : undefined} onClick={() => onSelect(thread.id)}>
+          <Icon name={thread.kind === 'project' ? 'chat' : thread.kind === 'decision' ? 'branch' : 'grid'} size={16}/>
+          <span><strong>{thread.title}</strong><small>{pending ? 'Waiting for your input' : threadLabel(thread)} · {messages.length} {messages.length === 1 ? 'message' : 'messages'}</small></span>
+          <time dateTime={recent}>{new Date(recent).toDateString() === today ? timeLabel(recent) : new Date(recent).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time>
+        </button>;
+      })}
+    </section>)}
+    {!results.length && <p>No conversations match your search.</p>}
+  </section>;
+}
+function threadLabel(thread?: BossThread) {
+  return thread?.kind === 'task' ? 'Task conversation' : thread?.kind === 'decision' ? 'Decision conversation' : 'Project conversation';
+}
+
+function MessageText({ content, project, onOpenTask }: { content: string; project: ProjectView; onOpenTask: (id: string) => void }) {
+  const parts: React.ReactNode[] = [];
+  let start = 0;
+  for (const match of content.matchAll(/(?:^|(?<=[\s([{,]))[@#](?:task:)?([\w-]+)\b/gi)) {
+    const value = match[1].toLowerCase();
+    const task = project.tasks.find(item => item.id.toLowerCase() === value || item.ticketId.toLowerCase() === value);
+    if (!task) continue;
+    parts.push(content.slice(start, match.index), <button className="boss-inline-ref" key={match.index} onClick={() => onOpenTask(task.id)} title={task.id}>@{task.title}</button>);
+    start = match.index + match[0].length;
+  }
+  return <div className="chat-message-content">{parts}{content.slice(start)}</div>;
+}
+
+interface Props extends BossActionControls {
   project: ProjectView; providers: ProviderStatus[]; busy: boolean;
   onClose: () => void; onSettings: () => void; onOpenTask: (id: string) => void;
-  onSend: (message: string) => Promise<boolean>;
-  onRetry: (turnId: string) => void; onCancel: (turnId: string) => void;
+  onSend: (message: string) => Promise<boolean>; onRetry: (turnId: string) => void; onCancel: (turnId: string) => void;
+  conversationId?: string; navigationVersion?: number; focusEventId?: string; onSelectConversation?: (id: string) => void; onNewConversation?: () => void;
+  expanded?: boolean; onToggleExpanded?: () => void; notifications?: React.ReactNode;
+  onOpenDecision?: (taskId: string, interventionId: string) => void;
+  decisionControls?: React.ReactNode; onOpenTaskThread?: (taskId: string) => void; connected?: boolean; now?: number;
+  findFiles?: (query: string) => Promise<string[]>;
 }
-export function BossConversationPanel({ project, providers, busy, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel }: Props) {
-  const [message, setMessage] = useState('');
-  const log = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const follow = useRef(true);
-  const conversation = project.conversation;
-  const messages = conversation?.messages || [];
-  const { active, retryable } = conversationState(conversation);
-  const configuration = projectAgentConfiguration(project, 'boss');
-  const provider = providers.find(provider => provider.id === configuration.provider);
-  const issue = agentConfigurationIssue(providers, configuration);
-  const unavailable = !provider?.ready || !!issue;
-  const sendDisabled = busy || !!active || unavailable || !message.trim() || message.length > 20_000;
-  useEffect(() => { input.current?.focus(); }, []);
-  useEffect(() => {
-    if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages.length, active?.status, retryable?.id, conversation?.turns.at(-1)?.status]);
-  const send = async () => {
-    if (sendDisabled) return;
-    follow.current = true;
-    if (await onSend(message.trim())) { setMessage(''); input.current?.focus(); }
+
+// In-progress text belongs to the project and conversation through workspace navigation.
+const sessionDrafts = new Map<string, string>();
+
+export function BossConversationPanel(props: Props) {
+  const { project, conversationId = DEFAULT_BOSS_THREAD } = props;
+  const [, updateDraft] = useState(0);
+  const key = project.id + '/' + conversationId;
+  const setDraft = (value: string) => {
+    if (value) sessionDrafts.set(key, value);
+    else sessionDrafts.delete(key);
+    updateDraft(revision => revision + 1);
   };
-  return <Modal title="Talk to Boss" onClose={onClose} drawer>
-    <div className="chat-context"><div><span className="eyebrow">{project.name}</span><p>A place to think, ask questions, and decide what to do next.</p></div><button className="chat-agent" onClick={onSettings} aria-label="Change Boss agent in project settings"><span className={`status-dot ${provider?.ready ? 'green' : 'amber'}`}/>{providerNames[configuration.provider]}{configuration.model && ` · ${configuration.model}`}<Icon name="settings" size={14}/></button></div>
-    <div className="chat-log" role="log" aria-label="Conversation with Boss" aria-live="polite" aria-relevant="additions text" ref={log} onScroll={() => { const element = log.current; if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>
-      {!messages.length && <div className="chat-empty"><div className="boss-avatar"><Icon name="spark" size={26}/></div><h3>Let’s talk about your project.</h3><p>Ask about progress, explore an idea, or ask Boss to start, update, or archive a task.</p><div className="chat-suggestions">{['What should we focus on next?', 'Help me think through an idea.', 'Where does the project stand?'].map(suggestion => <button key={suggestion} onClick={() => { setMessage(suggestion); input.current?.focus(); }}>{suggestion}<Icon name="arrow" size={14}/></button>)}</div></div>}
-      {messages.map(entry => <React.Fragment key={entry.id}>
-        <article className={`chat-message chat-${entry.role}`} data-message-id={entry.id} aria-label={entry.role === 'user' ? 'Your message' : 'Boss reply'}>
-          <div className="chat-message-heading"><strong>{entry.role === 'user' ? 'You' : 'Boss'}</strong><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
-          <div className="chat-message-content">{entry.content}</div>
-          {!!entry.taskIds?.length && <div className="chat-task-links" aria-label="Tasks from this reply">{entry.taskIds.map(taskId => {
-            const task = project.tasks.find(task => task.id === taskId);
-            const archived = project.archives?.find(task => task.id === taskId);
-            return <button key={taskId} disabled={!task} onClick={() => onOpenTask(taskId)}><Icon name="grid" size={16}/><span><strong>{task?.title || archived?.title || 'Task unavailable'}</strong><small>{task ? taskStatus(task, project.tasks) : archived ? 'Archived · restore from Archived to open' : 'This linked task is unavailable'}</small></span>{task && <Icon name="arrow" size={15}/>}</button>;
-          })}</div>}
-        </article>
-        {entry.role === 'user' && conversation?.turns.filter(turn => turn.userMessageId === entry.id && turn.status !== 'complete').map(turn => <BossTurnStatus key={turn.id} turn={turn} busy={busy} retryable={retryable?.id === turn.id} onRetry={onRetry} onCancel={onCancel}/>) }
-      </React.Fragment>)}
+  return <BossWorkspace {...props} key={key} conversationId={conversationId} draft={sessionDrafts.get(key) ?? ''} setDraft={setDraft}
+    onSend={async text => {
+      const accepted = await props.onSend(text);
+      if (accepted && sessionDrafts.get(key)?.trim() === text) setDraft('');
+      return accepted;
+    }}/>;
+}
+
+function BossWorkspace({ project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, expanded, onToggleExpanded,
+  notifications, decisionControls, navigationVersion, focusEventId, onOpenTaskThread, onOpenDecision, onOpenArchives, onSelectConversation, onNewConversation, onReviewActions, onUndoAction, now, connected = true, draft, setDraft, findFiles }: Props & {
+  conversationId: string; draft: string; setDraft: (value: string) => void;
+}) {
+  const [view, setView] = useState<'conversation' | 'activity' | 'history'>('conversation');
+  const log = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  const chat = project.conversation;
+  const thread = useMemo(() => bossThreads(project).find(item => item.id === conversationId), [project, conversationId]);
+  const task = project.tasks.find(item => item.id === thread?.taskId);
+  const messages = useMemo(() => bossThreadMessages(project, conversationId), [project, conversationId]);
+  const { active, retryable } = conversationState(chat, conversationId);
+  const configuration = projectAgentConfiguration(project, 'boss');
+  const provider = providers.find(item => item.id === configuration.provider);
+  const issue = agentConfigurationIssue(providers, configuration) || (!provider?.ready ? `${providerNames[configuration.provider]} needs setup before Boss can reply.` : !connected ? 'Reconnecting to the project runtime.' : undefined);
+  const state = bossCoreState(project, conversationId, !!issue);
+  const { turnsByMessage, eventsByTurn, activityVersion } = useMemo(() => {
+    const turnsByMessage = new Map<string, BossChatTurn[]>();
+    const eventsByTurn = new Map<string, BossExecutionEvent[]>();
+    for (const turn of chat?.turns ?? []) {
+      if ((turn.conversationId ?? DEFAULT_BOSS_THREAD) !== conversationId) continue;
+      const turns = turnsByMessage.get(turn.userMessageId) ?? [];
+      turns.push(turn);
+      turnsByMessage.set(turn.userMessageId, turns);
+      eventsByTurn.set(turn.id, []);
+    }
+    const version: string[] = [];
+    for (const event of chat?.activity ?? []) {
+      const events = eventsByTurn.get(event.turnId);
+      if (events) { events.push(event); version.push(event.id + event.status); }
+    }
+    return { turnsByMessage, eventsByTurn, activityVersion: version.join('/') };
+  }, [chat, conversationId]);
+  useEffect(() => {
+    if (!navigationVersion) return;
+    setView('conversation');
+    follow.current = !focusEventId;
+    const frame = requestAnimationFrame(() => {
+      const event = focusEventId && log.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(focusEventId)}"]`);
+      if (event) {
+        event.scrollIntoView({ block: 'center' });
+        event.focus({ preventScroll: true });
+      } else input.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [navigationVersion, focusEventId]);
+  useEffect(() => {
+    if (messages.length && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [view, messages.length, active?.status, retryable?.id, activityVersion]);
+  const select = (id: string) => { setView('conversation'); onSelectConversation?.(id); };
+  const suggest = (value: string) => { setDraft(value); input.current?.focus(); };
+  return <section className="boss-panel" aria-label="Talk to Boss" data-state={state}>
+    <header className="boss-heading">
+      <BossCore state={state} size={41}/><div className="boss-title"><h2>Boss</h2><div><span className="boss-presence" data-state={state}><i/>{bossStateLabels[state]}</span><span>·</span>
+        <button className="boss-provider" title="Configure Boss agent" aria-label="Change Boss agent in project settings" onClick={onSettings}>{providerNames[configuration.provider]}{configuration.model && ` · ${configuration.model}`}</button></div></div>
+      <div className="boss-heading-actions">
+        {onSelectConversation && <button className="icon-button" aria-label="Conversation history" title="Conversation history" aria-pressed={view === 'history'} onClick={() => setView(view === 'history' ? 'conversation' : 'history')}><Icon name="clock" size={16}/></button>}
+        {onNewConversation && <button className="icon-button" aria-label="New conversation" title="New conversation" disabled={busy} onClick={() => { setView('conversation'); onNewConversation(); }}><Icon name="plus" size={17}/></button>}
+        {onToggleExpanded && <button className="icon-button" aria-label={expanded ? 'Restore docked panel' : 'Expand Boss panel'} title={expanded ? 'Restore docked panel' : 'Expand Boss panel'} onClick={onToggleExpanded}><Icon name={expanded ? 'collapse' : 'expand'} size={15}/></button>}
+        <button className="icon-button" aria-label="Collapse Boss panel" title="Collapse Boss panel" onClick={onClose}><Icon name="close" size={16}/></button>
+      </div>
+    </header>
+    <div className="boss-tabs" role="group" aria-label="Boss views">
+      <button aria-pressed={view === 'conversation'} onClick={() => setView('conversation')}><Icon name="chat" size={14}/>Conversation</button>
+      <button aria-pressed={view === 'activity'} onClick={() => setView('activity')}><Icon name="activity" size={15}/>Activity</button>
+      <span className="boss-project" title={project.name}><Icon name="folder" size={12}/>{project.name}</span>
     </div>
-    <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-      {unavailable && <div className="chat-readiness"><Icon name="alert" size={16}/><span>{issue || `${providerNames[configuration.provider]} needs setup before Boss can reply.`} <button type="button" className="text-button" onClick={onSettings}>Open settings</button></span></div>}
-      <label htmlFor="boss-message">Message Boss</label>
-      <textarea id="boss-message" ref={input} rows={3} value={message} maxLength={20_000} onChange={event => setMessage(event.target.value)} placeholder="Ask a question, share an idea, or ask Boss to organize work…" onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>
-      <div className="chat-composer-footer"><span>{active ? 'You can draft your next message while Boss replies.' : 'Enter to send · Shift + Enter for a new line'}<small>Conversation saved with this project.</small></span><button className="primary-button" type="submit" disabled={sendDisabled}>Send <Icon name="arrow" size={16}/></button></div>
-    </form>
-  </Modal>;
+    {view === 'history' ? <ThreadHistory project={project} current={conversationId} onSelect={select}/> :
+      view === 'activity' ? <BossActivity project={project} connected={connected} now={now ?? Date.now()} onOpenTask={onOpenTask} onOpenTaskThread={onOpenTaskThread} onSelectConversation={select}/> : <>
+      {messages.length > 0 && thread && thread.kind !== 'project' && <div className="boss-thread-heading"><span className="boss-kicker">{threadLabel(thread)}</span><strong>{task?.title ?? thread?.title}</strong>{thread?.kind === 'decision' && <p>{thread.question ?? thread.title}</p>}</div>}
+      {thread?.kind === 'task' && task?.intervention && onOpenDecision && <section className="boss-task-decision" aria-label="Outstanding decision">
+        <div><strong>{task.intervention.kind === 'recovery' ? 'Recovery needed' : 'Worker needs a decision'}</strong><p title={task.intervention.prompt}>{task.intervention.prompt}</p></div>
+        <button className="text-button" onClick={() => onOpenDecision(task.id, task.intervention!.id)}>Review decision<Icon name="arrow" size={13}/></button>
+      </section>}
+      <div className="chat-log boss-scroll" role="log" aria-label="Conversation with Boss" aria-live="polite" aria-relevant="additions" ref={log}
+        onScroll={() => { const node = log.current; if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
+        {!messages.length && <BossHome project={project} task={task} thread={thread} state={state} decisionControls={decisionControls} notifications={notifications} onOpenArchives={onOpenArchives} onSuggestion={suggest} onOpenTask={onOpenTask}/>}
+        {messages.map(entry => <React.Fragment key={entry.id}>
+          <article className={`chat-message chat-${entry.role}`} data-message-id={entry.id} aria-label={entry.role === 'user' ? 'Your message' : 'Boss reply'}>
+            <div className="chat-message-heading">{entry.role === 'assistant' && <BossCore size={20} state="online"/>}<strong>{entry.role === 'user' ? 'You' : 'Boss'}</strong><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
+            <MessageText content={entry.content} project={project} onOpenTask={onOpenTask}/>
+            {entry.taskIds && <BossTaskLinks ids={entry.taskIds} project={project} onOpenTask={onOpenTask}/>}
+          </article>
+          {entry.role === 'user' && turnsByMessage.get(entry.id)?.map(turn => {
+            const activity = eventsByTurn.get(turn.id) ?? [];
+            return <React.Fragment key={turn.id}>
+              <BossExecution events={activity} project={project} busy={busy} onOpenTask={onOpenTask} onReviewActions={onReviewActions} onUndoAction={onUndoAction} onOpenArchives={onOpenArchives}/>
+              <BossTurnStatus turn={turn} executing={activity.some(event => event.status === 'running')} busy={busy} retryable={retryable?.id === turn.id} onRetry={onRetry} onCancel={onCancel}/>
+            </React.Fragment>;
+          })}
+        </React.Fragment>)}
+        {messages.length > 0 && thread?.kind === 'decision' && decisionControls}
+      </div>
+      <BossComposer project={project} task={task} decision={thread?.kind === 'decision'} input={input} message={draft} onChange={setDraft}
+        busy={busy} active={!!active} unavailable={issue} onOpenTask={onOpenTask} onSettings={onSettings} findFiles={findFiles}
+        onSend={async value => { follow.current = true; return onSend(value); }}/>
+    </>}
+  </section>;
 }

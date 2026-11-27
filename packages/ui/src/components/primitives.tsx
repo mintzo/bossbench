@@ -24,8 +24,8 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
 
-export function Modal({ children, title, onClose, drawer = false, className, headerActions }: {
-  children: React.ReactNode; title: string; onClose: () => void; drawer?: boolean; className?: string; headerActions?: React.ReactNode;
+export function Modal({ children, title, onClose, drawer = false, embedded = false, className, headerActions }: {
+  children: React.ReactNode; title: string; onClose: () => void; drawer?: boolean; embedded?: boolean; className?: string; headerActions?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -33,8 +33,9 @@ export function Modal({ children, title, onClose, drawer = false, className, hea
     const root = ref.current;
     root?.querySelector<HTMLElement>('.modal-heading button[aria-label="Close"]')?.focus();
     const key = (event: KeyboardEvent) => {
+      if (embedded && (!(event.target instanceof Node) || !root?.contains(event.target))) return;
       if (event.key === 'Escape' && !event.defaultPrevented) onClose();
-      if (event.key === 'Tab' && root) {
+      if (!embedded && event.key === 'Tab' && root) {
         const focusable = [...root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]')].filter(element => element.getAttribute('tabindex') !== '-1' && element.getClientRects().length > 0);
         const first = focusable[0], last = focusable.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -43,9 +44,9 @@ export function Modal({ children, title, onClose, drawer = false, className, hea
     };
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('keydown', key); previous?.focus(); };
-  }, []);
-  return <div className={`overlay ${drawer ? 'drawer-overlay' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className={`${drawer ? 'drawer' : 'modal'}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+  }, [embedded]);
+  return <div className={embedded ? 'workspace-task-view' : `overlay ${drawer ? 'drawer-overlay' : ''}`} onMouseDown={event => { if (!embedded && event.target === event.currentTarget) onClose(); }}>
+    <div className={`${drawer ? 'drawer' : 'modal'}${className ? ` ${className}` : ''}`} role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true} aria-label={title} ref={ref}>
       <div className="modal-heading"><h2>{title}</h2>{headerActions}<button className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close"/></button></div>{children}
     </div>
   </div>;

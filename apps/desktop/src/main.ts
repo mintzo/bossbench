@@ -225,6 +225,11 @@ if (hasInstanceLock) app.whenReady().then(async () => {
   startRuntime();
   ipcMain.handle('bossbench:snapshot', event => { assertTrusted(event); return request('snapshot'); });
   ipcMain.handle('bossbench:command', (event, command) => { assertTrusted(event); validateCommand(command); return request('command', command); });
+  ipcMain.handle('bossbench:find-project-files', (event, projectId, query) => {
+    assertTrusted(event);
+    if (!validId(projectId) || typeof query !== 'string' || query.length > 1024) throw new Error('Invalid project file search.');
+    return request('findProjectFiles', projectId, query);
+  });
   ipcMain.handle('bossbench:result-files', (event, projectId, taskId, resultId) => {
     assertTrusted(event);
     if (![projectId, taskId, resultId].every(validId)) throw new Error('Invalid result reference.');

@@ -14,7 +14,7 @@ const parent = { ...task('parent'), childTaskIds: ['child'], result: { ...result
 const project: ProjectView = { schemaVersion: 2, id: 'project', name: 'Project', primaryBranch: 'main', defaults: { provider: 'fake' }, recipe: { check: [] }, tasks: [parent, child], revision: 1, commandIds: [], createdAt: at, repositoryPath: '/sample', dirty: false };
 const noop = () => {};
 function detail(selected: Task, initialResultId?: string, selectedProject = project): string {
-  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, expanded: true, onExpandedChange: noop, initialResultId, onClose: noop, onComplete: noop, onPreview: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
+  const props: React.ComponentProps<typeof TaskDetail> = { task: selected, project, providers: [{ id: 'fake', installed: true, ready: true }], busy: false, expanded: true, onExpandedChange: noop, initialResultId, onAskBoss: noop, onClose: noop, onComplete: noop, onPreview: noop, onRecover: async () => true, onProjectSettings: noop, onStart: noop, onMoveToBacklog: noop, onCancel: noop, onApprove: noop, onAnswer: async () => true, onFeedback: async () => true, onScheduling: async () => true, onConfiguration: async () => true, onArchive: noop, onCombined: noop, onOpenTask: noop, onOpenArtifact: noop, onSaveArtifact: noop };
   return renderToStaticMarkup(React.createElement(TaskDetail, { ...props, project: selectedProject }));
 }
 function buttonLabels(html: string): string[] {
@@ -23,7 +23,7 @@ function buttonLabels(html: string): string[] {
 }
 function card(selected: Task, children: Task[] = [], taskActivity?: ProjectView['taskActivity']): string {
   return renderToStaticMarkup(React.createElement(TaskCard, {
-    task: selected, project: { ...project, tasks: [selected, ...children], taskActivity }, children, now: Date.parse(at), busy: false, onOpen: noop, onComplete: noop, onStart: noop,
+    task: selected, project: { ...project, tasks: [selected, ...children], taskActivity }, children, now: Date.parse(at), busy: false, onAskBoss: noop, onOpen: noop, onComplete: noop, onStart: noop,
     onMoveToBacklog: noop, onAnswer: async () => true, onRecover: async () => true, onDrag: noop, onDragEnd: noop, onApprove: noop, onRequestChanges: noop, onArchive: noop,
   }));
 }

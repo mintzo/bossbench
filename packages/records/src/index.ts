@@ -7,7 +7,7 @@ import { git, RepositoryError } from '../../git/src/index.js';
 import { digest, prepareArtifacts, readArtifact } from './artifacts.js';
 import { exportBundle, importBundle } from './portability.js';
 import { identity, migrateRecord, oid, portableRecord, resultVersions, safeId, STATE_REF, validate } from './schema.js';
-import { assertConversationRetained, conversationMarkdown } from './conversation.js';
+import { assertConversationRetained, conversationTranscripts } from './conversation.js';
 
 type StoredProject = Omit<ProjectRecord,'tasks'|'archives'> & {taskIds:string[];archiveIds?:string[];archives?:ArchivedTask[]};
 const json = (value:unknown) => JSON.stringify(value,null,2)+'\n';
@@ -21,6 +21,7 @@ const archiveTaskData = ({ result, resultHistory, ...task }: Task) => ({
 /** One authoritative metadata writer; the user checkout/index never participates. */
 export class RecordsStore {
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly legacyDecisions = new Map<string, Task['answers']>();
   constructor(private readonly repo:string,private readonly localDirectory:string) {}
   private sequence<T>(operation:()=>Promise<T>):Promise<T> { const next=this.queue.then(operation); this.queue=next.catch(()=>undefined); return next; }
   private async stateHead():Promise<string|null> {
@@ -36,7 +37,23 @@ export class RecordsStore {
     for(const task of tasks)for(const result of [...(task.resultHistory??[]),...(task.result?[task.result]:[])])for(const artifact of result.artifacts)if(!artifact.objectId)artifact.objectId=oid(await git(this.repo,['rev-parse',`${head}:${artifact.path}`]));
     const archives:ArchivedTask[]=[];
     for(const id of archiveIds??[])archives.push(JSON.parse(await git(this.repo,['show',`${head}:.boss/archive/${safeId(id)}.json`])) as ArchivedTask);
-    return migrateRecord({...project,tasks,...(archives.length?{archives}:legacyArchives?{archives:legacyArchives}: {})} as ProjectRecord);
+    const retained = archives.length ? archives : legacyArchives;
+    for (const archive of retained ?? []) {
+      if (archive.answers !== undefined) continue;
+      const blob = `${oid(archive.restoreCommit)}:.boss/tasks/${safeId(archive.id)}/task.json`;
+      let answers = this.legacyDecisions.get(blob);
+      if (!answers) {
+        // Older archive indexes only saved a restore pointer. Use its immutable task data
+        // when available; damaged archives still open with the usual recovery controls.
+        const source = await git(this.repo, ['show', blob]).catch(() => undefined);
+        if (!source) continue;
+        const task = JSON.parse(source) as Task;
+        answers = task.answers ?? [];
+        this.legacyDecisions.set(blob, answers);
+      }
+      archive.answers = structuredClone(answers);
+    }
+    return migrateRecord({...project,tasks,...(retained?{archives:retained}: {})} as ProjectRecord);
   }
   async load():Promise<ProjectRecord|null> { const head=await this.stateHead(); return head?this.readAt(head):null; }
   save(record:ProjectRecord,message:string):Promise<string> {
@@ -68,7 +85,7 @@ export class RecordsStore {
       if(previousHead)for(const entry of (await git(this.repo,['ls-tree','-r','-z',previousHead])).split('\0').filter(Boolean)){const tab=entry.indexOf('\t');existingFiles.set(entry.slice(tab+1),entry.slice(0,tab).split(' ')[2]!);}
       const {tasks,archives,...project}=record;
       const files=new Map<string,string>([['.boss/project.json',json({...project,taskIds:tasks.map(task=>task.id),...(archives?.length?{archiveIds:archives.map(item=>item.id)}:{})})]]);
-      if(record.conversation) files.set('.boss/conversations/boss.md',conversationMarkdown(record));
+      for (const [path, text] of conversationTranscripts(record, previous)) files.set(path, text);
       for(const task of tasks){
         const directory=`.boss/tasks/${safeId(task.id)}`;
         files.set(`${directory}/task.json`,json(task)); files.set(`${directory}/brief.md`,`# ${task.title}\n\n${task.description}\n`);
@@ -144,7 +161,7 @@ export class RecordsStore {
         restoreCommit = await this.write(snapshot,'Secure task records and evidence before archival');
       }
       const next=structuredClone(snapshot);next.revision++;next.tasks=next.tasks.filter(task=>!ids.has(task.id));next.archives??=[];
-      for(const task of selected)next.archives.push({id:task.id,title:task.title,archivedAt:new Date().toISOString(),restoreCommit,...(task.parentTaskId?{parentTaskId:task.parentTaskId}:{})});
+      for(const task of selected)next.archives.push({id:task.id,title:task.title,archivedAt:new Date().toISOString(),restoreCommit,...(task.parentTaskId?{parentTaskId:task.parentTaskId}:{}),answers:structuredClone(task.answers)});
       await this.write(next,'Archive task records and retain restore references',true);return next;
     });
   }

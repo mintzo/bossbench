@@ -17,8 +17,8 @@ describe('Claude installed CLI bridge',()=>{
     const events:AgentEvent[]=[];
     const response=await mock('activity').run(request({onEvent:event=>events.push(event)}));
     expect(events.filter(event=>event.activity?.id==='read').map(event=>event.activity)).toEqual([
-      {id:'read',label:'Reading file',detail:'README.md',status:'running'},
-      {id:'read',label:'Reading file',detail:'README.md',status:'complete'},
+      {id:'read',kind:'tool',label:'Reading file',detail:'README.md',status:'running'},
+      {id:'read',kind:'tool',label:'Reading file',detail:'README.md',status:'complete'},
     ]);
     expect(JSON.stringify(events)).not.toContain('Private file contents');
     expect(response.usage?.totalTokens).toBe(19);
