@@ -13,7 +13,8 @@ export function QuestionActions({ intervention, provider, busy, onAnswer }: Prop
   const options = [...new Set(intervention.choices.filter(choice => choice.trim()))].map(answer =>
     intervention.choiceDetails?.find(detail => detail.answer === answer) ?? { answer, description: undefined, mode: 'direct' as const }
   );
-  const [draft, setDraft] = useState<{ answer: string; mode: 'details' | 'confirm' | 'custom' }>();
+  const [editing, setDraft] = useState<{ answer: string; mode: 'details' | 'confirm' | 'custom' }>();
+  const draft = options.length ? editing : { answer: '', mode: 'custom' as const };
   const [text, setText] = useState('');
   const [sending, setSending] = useState<string>();
   const inputId = useId();
@@ -72,15 +73,15 @@ export function QuestionActions({ intervention, provider, busy, onAnswer }: Prop
       event.preventDefault();
       if (!busy && !sending && answer.length <= 20000 && (!requiresText || text.trim())) void submit(answer, 'reply');
     }} onKeyDown={event => {
-      if (event.key === 'Escape' && !busy && !sending) { event.preventDefault(); cancel(); }
+      if (event.key === 'Escape' && options.length && !busy && !sending) { event.preventDefault(); cancel(); }
     }}>
       {requiresText ? <><label htmlFor={inputId}>{active?.answer || `Your answer to ${provider}`}</label>
         {active?.description && <p id={`${inputId}-help`}>{active.description}</p>}
         <textarea id={inputId} aria-describedby={active?.description ? `${inputId}-help` : undefined} rows={3} value={text}
-          maxLength={Math.max(0, 20000 - (draft.answer ? draft.answer.length + 2 : 0))} onChange={event => setText(event.target.value)} disabled={busy || !!sending}/>
+          maxLength={Math.max(0, 20000 - (draft.answer ? draft.answer.length + 2 : 0))} onChange={event => setText(event.target.value)} placeholder={options.length ? undefined : 'Type your answer…'} disabled={busy || !!sending}/>
       </> : <><strong id={inputId} tabIndex={-1}>Confirm “{draft.answer}”</strong><p>{active?.description}</p></>}
       <div className="attention-reply-actions">
-        <button type="button" className="secondary-button" disabled={busy || !!sending} onClick={cancel}>Cancel</button>
+        {options.length > 0 && <button type="button" className="secondary-button" disabled={busy || !!sending} onClick={cancel}>Cancel</button>}
         <button type="submit" className="primary-button" disabled={busy || !!sending || (requiresText && !text.trim())}>
           {sending === 'reply' ? 'Sending answer…' : requiresText ? 'Send answer' : 'Confirm and send'}<Icon name="arrow" size={15}/>
         </button>

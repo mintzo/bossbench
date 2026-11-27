@@ -8,9 +8,10 @@ import { TaskConfiguration } from './TaskConfiguration';
 import { UsagePanel } from './UsagePanel';
 import { RecoveryPanel } from './RecoveryPanel';
 import { TaskActivityPanel } from './TaskActivity';
-import { reassessingRepair, repairProgress } from '../recovery';
+import { attentionType, reassessingRepair, repairProgress } from '../recovery';
 import { TaskBrief } from './TaskBrief';
 import { TaskDetailHeader } from './TaskDetailHeader';
+import { AttentionBadge } from './AttentionBadge';
 import { QuestionActions } from './QuestionActions';
 import { taskConfiguration } from '../operations';
 
@@ -38,7 +39,7 @@ const configLabel = (config: AgentConfig) => [providerNames[config.provider], co
 export function TaskDetail(props: Props) {
   const { task, project, providers, busy, expanded, onExpandedChange, onClose, onComplete, onPreview, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
   const attention = needsAttention(task);
-  const recoveryNeeded = needsRecovery(task);
+  const recoveryNeeded = needsRecovery(task) && (!task.intervention || task.intervention.kind === 'recovery');
   const children = (task.childTaskIds || []).map(childId => project.tasks.find(child => child.id === childId)).filter((child): child is Task => !!child);
   const childNeedingAttention = children.find(needsAttention);
   const [selectedTab, setSelectedTab] = useState<TaskDetailTab | undefined>(
@@ -55,7 +56,6 @@ export function TaskDetail(props: Props) {
   const briefBody = useRef<HTMLDivElement>(null);
   const [showConfiguration, setShowConfiguration] = useState(false);
   const tabId = (tab: TaskDetailTab) => `${tabsId}-tab-${tab}`;
-  const [answer, setAnswer] = useState('');
   const [draft, setDraft] = useState<{ resultId: string; text: string; references: string[] }>();
   const [selectedId, setSelectedId] = useState<string | null>(props.initialResultId ?? null);
   const revisions = resultRevisions(task);
@@ -99,29 +99,33 @@ export function TaskDetail(props: Props) {
     requestAnimationFrame(() => { if (briefBody.current) briefBody.current.scrollTop = 0; });
   }
 
+  const decisions = task.answers.length > 0 && <section className="detail-section"><h2>Decisions</h2>
+    {task.answers.map((entry, index) => <div className="decision-entry" key={index}><strong>{entry.question}</strong><p>{entry.answer}</p></div>)}
+  </section>;
+  const brief = <TaskBrief task={task} checks={checks} onReview={() => focusTab('result')}/>;
   const panels: Record<TaskDetailTab, React.ReactNode> = {
     overview: <>
       {task.repair?.automatic && task.execution==='running' && <div className="applying-panel"><span className="spinner"/><div><strong>{reassessingRepair(task)?'Boss is reassessing the repair':task.repair.setup?'Fixing project setup…':task.stage==='validation'?'Checking the repair':task.repair.reviewIssue?'Repairing review finding':'Worker is fixing failing checks'}</strong><p>{repairProgress(task)}</p></div></div>}
-      {recoveryNeeded && <RecoveryPanel task={task} busy={busy} instructions={answer} onInstructions={setAnswer} onResolve={props.onRecover} onSettings={props.onProjectSettings}/>}
-      {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel">
-        <span className="section-kicker"><Icon name="chat" size={16}/>{task.intervention.kind === 'permission' ? 'Permission needed' : 'Needs your answer'}</span>
+      {recoveryNeeded && <RecoveryPanel key={task.intervention?.id ?? task.id} task={task} busy={busy} onResolve={props.onRecover} onActivity={() => focusTab('activity')}/>}
+      {task.intervention && task.intervention.kind!=='recovery' && <section className="question-panel task-question" data-tone={attentionType(task)}>
+        <AttentionBadge type={attentionType(task)}/>
         <h3>{task.intervention.prompt}</h3>
         {task.intervention.kind === 'permission'
           ? <><p className="field-note">Permission to continue work is separate from accepting its result.</p><div className="answer-choices">{task.intervention.choices.map(choice => <button className="secondary-button" key={choice} disabled={busy} onClick={() => void onAnswer(choice)}>{choice}</button>)}</div></>
           : <QuestionActions key={task.intervention.id} intervention={task.intervention} provider={providerNames[taskConfiguration(task, project).provider]} busy={busy} onAnswer={onAnswer}/>}
       </section>}
-      {task.operation?.error && !task.intervention?.recovery && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes applied. Recovery needed.' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
+      {task.operation?.error && !recoveryNeeded && <div className="detail-error" role="alert"><Icon name="alert"/><div><strong>{task.operation.appliedCommit ? 'Changes applied. Recovery needed.' : 'Integration needs attention'}</strong><p>{task.operation.error}</p></div></div>}
       {childNeedingAttention && !attention && <div className="question-panel task-ticket-attention">
         <span className="section-kicker"><Icon name="alert" size={15}/>{taskStatus(childNeedingAttention, project.tasks)}</span>
         <button className="text-button" onClick={openIssue}>{childNeedingAttention.title} <Icon name="arrow" size={14}/></button>
       </div>}
-      <TaskBrief task={task} checks={checks} onReview={() => focusTab('result')}/>
+      {attention ? <details className="attention-brief-details"><summary>Task brief and history</summary>{brief}{decisions}</details> : brief}
       {children.length > 0 && <section className="detail-section child-tickets"><div className="section-heading"><h2>Tickets</h2><span>{children.filter(isTicketComplete).length}/{children.length} complete</span></div>
         {children.map(child => <button key={child.id} onClick={() => onOpenTask(child.id)}><span><strong>{child.title}</strong><small>{child.result?.summary || child.plan?.summary || child.description}</small></span><span>{taskStatus(child, project.tasks)}</span><Icon name="chevron" size={13}/></button>)}
         {current && !['backlog', 'complete', 'cancelled'].includes(task.stage) && <button className="secondary-button small combined-button" disabled={busy || !childrenReady || task.execution === 'running'} onClick={onCombined}>{task.result?.kind === 'combined' ? 'Refresh combined result' : 'Prepare combined result'}</button>}
         <p className="field-note">Tickets complete automatically after verification. Boss prepares and checks the combined result for your review. Individual ticket results stay available.</p>
       </section>}
-      {task.answers.length > 0 && <section className="detail-section"><h2>Decisions</h2>{task.answers.map((entry, index) => <div className="decision-entry" key={index}><strong>{entry.question}</strong><p>{entry.answer}</p></div>)}</section>}
+      {!attention && decisions}
     </>,
     result: <>
       {feedbackDraft && <form className="feedback-panel" onSubmit={async event => {
@@ -226,11 +230,16 @@ export function TaskDetail(props: Props) {
     </>;
     if (task.stage === 'complete' && !recoveryNeeded) return <span className="complete-note"><Icon name="check"/> Applied and verified</span>;
     return <>
-      {(attention || childNeedingAttention) && <button className="text-button" onClick={openIssue}>{recoveryNeeded || !attention ? 'Review issue' : 'View question'}</button>}
+      {!attention && childNeedingAttention && <button className="text-button" onClick={openIssue}>Review issue</button>}
       <button className="text-button" disabled={busy || (recoveryNeeded && !!task.operation?.appliedCommit)} onClick={onCancel}>Cancel task</button>
     </>;
   }
 
+  const taskActions = <>
+    {current && canMoveToBacklog(task) && <button className="secondary-button" disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
+    {footerActions()}
+    {current && task.stage === 'complete' && archiveButton}
+  </>;
   const configurationId = `${tabsId}-configuration`;
   return <Modal drawer title="Task details" onClose={onClose} className={`task-workspace${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
     <div className="task-window-actions">
@@ -272,9 +281,13 @@ export function TaskDetail(props: Props) {
       <TaskSchedulingSection task={task} project={project} busy={busy} onSave={onScheduling}/>
     </div>
     <div className="drawer-footer task-drawer-footer">
-      {current && canMoveToBacklog(task) && <button className="secondary-button" disabled={busy} onClick={onMoveToBacklog}>Move to backlog</button>}
-      {footerActions()}
-      {current && task.stage === 'complete' && archiveButton}
+      {attention && current ? <>
+        <details className="attention-more"><summary>More actions</summary><div>
+          {recoveryNeeded && <button className="text-button" disabled={busy} onClick={props.onProjectSettings}>Project settings</button>}
+          {taskActions}
+        </div></details>
+        {(activeTab !== 'overview' || showConfiguration) && <button className="text-button" onClick={openIssue}>Review issue <Icon name="arrow" size={14}/></button>}
+      </> : taskActions}
     </div>
   </Modal>;
 }

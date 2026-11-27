@@ -17,7 +17,7 @@ describe('review and reassessment routing',()=>{
   });
   it('accepts legacy reviews and actionable agent repairs without manufacturing a user question',()=>{
     expect(parseReview({passed:false,summary:'Missing regression.'}).guidance).toBeUndefined();
-    expect(parseReview({passed:false,summary:'Missing regression.',guidance:{issue:'Queued transitions are lost.',resolution:'agent',repairInstructions:'Handle queued events and test same-token login.',userRequest:null}}).guidance).toMatchObject({resolution:'agent',userRequest:''});
+    expect(parseReview({passed:false,summary:'Missing regression.',guidance:{issue:'Queued transitions are lost.',impact:'Recent changes can disappear.',resolution:'agent',repairInstructions:'Handle queued events and test same-token login.',userRequest:null}}).guidance).toMatchObject({resolution:'agent',userRequest:'',impact:'Recent changes can disappear.'});
   });
   it('rejects a user blocker without a real question or an agent repair without instructions',()=>{
     for(const guidance of [

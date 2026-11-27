@@ -36,8 +36,8 @@
 .attention-meta .card-menu { margin-left: auto; }
 .attention-badge, .attention-agent { display: inline-flex; align-items: center; gap: 6px; }
 .attention-badge { padding: 5px 8px; border-radius: 6px; background: var(--palette-warning-soft, #fff1d8); color: var(--palette-warning, #815015); font-weight: 670; }
-.attention-decision[data-tone='recovery'] .attention-badge { background: var(--palette-danger-soft, #fae7e3); color: var(--palette-danger, #933d37); }
-.attention-decision[data-tone='permission'] .attention-badge { background: var(--palette-violet-soft, #f0edfe); color: var(--palette-violet, #564193); }
+.attention-badge[data-tone='recovery'] { background: var(--palette-danger-soft, #fae7e3); color: var(--palette-danger, #933d37); }
+.attention-badge[data-tone='permission'] { background: var(--palette-violet-soft, #f0edfe); color: var(--palette-violet, #564193); }
 .attention-agent { color: var(--palette-ink, #354359); font-weight: 650; }
 .attention-agent svg { width: 14px; height: 14px; }
 .attention-time { color: var(--palette-muted, #57657c); font-variant-numeric: tabular-nums; }
@@ -64,7 +64,7 @@
 
 .question-actions { min-width: 0; }
 .question-panel .question-actions { margin-top: 12px; }
-.question-actions .attention-action-heading { margin: 0 0 8px; color: var(--palette-ink, #354561); font-size: 12px; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; }
+.question-actions .attention-action-heading, .recovery-actions .attention-action-heading { margin: 0 0 8px; color: var(--palette-ink, #354561); font-size: 12px; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; }
 .attention-options { display: grid; gap: 8px; }
 .attention-option {
   display: flex;
@@ -131,4 +131,64 @@
 @media (prefers-reduced-motion: reduce) {
   .attention-option:active:not(:disabled), .attention-link:active:not(:disabled) { transform: none; }
   .attention-option .small-spinner, .attention-update .small-spinner { animation: none; }
+}
+
+.attention-badge { width: fit-content; font-size: 12px; line-height: 1.3; }
+.attention-badge[data-tone='input'] { color: var(--ink); background: var(--surface-muted); }
+.task-question[data-tone='input'] { background: var(--surface); border-color: var(--border); }
+.task-question > .attention-badge { margin-bottom: 10px; }
+.question-actions { container-type: inline-size; }
+@container (min-width: 420px) {
+  .question-actions .attention-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .question-actions .attention-option:only-child { grid-column: 1 / -1; }
+}
+.recovery-panel {
+  margin: 0 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+  container-type: inline-size;
+  color: var(--ink);
+}
+.recovery-layout { display: grid; }
+.recovery-overview, .recovery-next { padding: 20px; min-width: 0; }
+.recovery-overview { border-top: 3px solid var(--danger); background: color-mix(in srgb, var(--warning) 5%, var(--surface)); }
+.recovery-panel[data-tone='input'] .recovery-overview { border-color: var(--warning); background: var(--canvas); }
+.recovery-overview h2 { margin: 16px 0 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
+.recovery-headline, .recovery-findings { font-size: 15px; line-height: 1.5; font-weight: 500; }
+.recovery-findings { display: grid; gap: 6px; padding-left: 18px; }
+.recovery-findings li::marker { color: var(--muted); }
+.recovery-facts { display: grid; gap: 8px; margin: 16px 0 0; border-top: 1px solid var(--border); padding-top: 12px; font-size: 13px; line-height: 1.45; }
+.recovery-facts > div { display: grid; grid-template-columns: 44px 1fr; gap: 8px; }
+.recovery-facts dt { color: var(--muted); }
+.recovery-facts dd { margin: 0; }
+.recovery-actions { display: grid; gap: 13px; }
+.recovery-action { min-width: 0; }
+.recovery-action > button { min-height: 40px; max-width: 100%; white-space: normal; text-align: left; justify-content: space-between; gap: 10px; font-size: 13px; }
+.recovery-action > button svg { flex-shrink: 0; }
+.recovery-action p, .recovery-request { margin-top: 6px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.recovery-request { margin: 0 0 12px; }
+.recovery-details, .recovery-guidance, .attention-brief-details, .attention-more { font-size: 13px; color: var(--ink); }
+.recovery-details > summary, .recovery-guidance > summary, .attention-brief-details > summary, .attention-more > summary { cursor: pointer; font-weight: 600; padding-block: 8px; }
+.recovery-guidance { margin-top: 12px; }
+.recovery-guidance summary span { color: var(--muted); font-weight: 400; }
+.recovery-input { display: grid; gap: 6px; margin: 4px 0 14px; font-size: 13px; font-weight: 600; line-height: 1.5; }
+.recovery-input textarea { min-height: 64px; margin: 0; font: inherit; font-weight: 400; }
+.recovery-details { border-top: 1px solid var(--border); padding: 4px 20px; }
+.recovery-report { display: grid; gap: 14px; padding: 8px 0 12px; }
+.recovery-report h3 { font-size: 13px; margin: 0 0 4px; }
+.recovery-report p, .recovery-report pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; color: var(--muted); }
+.recovery-report pre { padding: 12px; max-height: 260px; overflow: auto; background: var(--canvas); border-radius: 6px; font: 12px/1.5 var(--mono); }
+.recovery-report button { justify-self: start; }
+.attention-brief-details, .attention-more { color: var(--muted); }
+.attention-brief-details > summary { width: fit-content; margin-bottom: 8px; }
+.attention-more > div { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding-block: 6px; }
+.attention-more button { font-size: 12px; }
+.attention-response .recovery-action p { font-size: 12px; }
+.attention-response .recovery-action button { min-height: 44px; }
+@container (min-width: 740px) {
+  .recovery-layout { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+  .recovery-overview { border-top: 0; border-inline-start: 3px solid var(--danger); }
+  .recovery-next { border-inline-start: 1px solid var(--border); }
 }

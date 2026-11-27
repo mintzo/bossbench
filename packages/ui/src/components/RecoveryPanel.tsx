@@ -1,26 +1,66 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { RecoveryAction, Task } from '../../../contracts/src/index';
-import { recoveryActionLabels, recoveryIssue, recoveryRequest, repairStopReason, taskRecovery } from '../recovery';
+import { attentionType, recoveryOptions, recoverySummary, repairStopReason, taskRecovery } from '../recovery';
+import { AttentionBadge } from './AttentionBadge';
+import { RecoveryActions } from './RecoveryActions';
 import { Icon } from './primitives';
 
-export function RecoveryPanel({task,busy,instructions,onInstructions,onResolve,onSettings}:{
-  task:Task;busy:boolean;instructions:string;onInstructions:(value:string)=>void;
-  onResolve:(action:RecoveryAction,instructions?:string)=>void;onSettings:()=>void;
-}) {
+interface Props {
+  task: Task;
+  busy: boolean;
+  onResolve: (action: RecoveryAction, instructions?: string) => void;
+  onActivity: () => void;
+}
+
+export function RecoveryPanel({ task, busy, onResolve, onActivity }: Props) {
+  const [instructions, setInstructions] = useState('');
   const recovery = taskRecovery(task);
-  return <section className="question-panel recovery-panel" aria-label="Fix task issue">
-    <span className="section-kicker"><Icon name="alert" size={16}/> Needs attention</span>
-    <div className="recovery-explanation"><h3>What is blocking this?</h3><p>{recoveryIssue(recovery)}</p></div>
-    <div className="recovery-explanation"><h3>{recovery.guidance?.resolution==='agent' || (repairStopReason(task) && recovery.guidance?.resolution!=='user')?'How to continue':'What I need from you'}</h3><p>{recoveryRequest(recovery)}</p></div>
-    {repairStopReason(task) && <p className="field-note">{repairStopReason(task)}</p>}
-    <p className="field-note">Completed work is preserved. Any repair must pass verification before the result is ready.</p>
-    {recovery.actions.includes('repair') && <label className="recovery-guidance">Your reply or guidance (optional)<textarea aria-label="Your reply or guidance" rows={3} value={instructions} onChange={event=>onInstructions(event.target.value)} placeholder="Answer the request above or tell the agent how to proceed…"/></label>}
-    <div className="answer-choices">
-      {recovery.actions.includes('extend-timeout') && recovery.nextTimeoutMs && <button className="primary-button" disabled={busy} onClick={()=>onResolve('extend-timeout')}>Allow {recovery.nextTimeoutMs/60000} minutes and continue</button>}
-      {recovery.actions.includes('repair') && <button className={recovery.actions[0]==='repair'?'primary-button':'secondary-button'} disabled={busy} onClick={()=>onResolve('repair',instructions.trim() || undefined)}>{recoveryActionLabels.repair}</button>}
+  const { headline, findings, issue, impact, state } = recoverySummary(task, recovery);
+  const options = recoveryOptions(task, recovery);
+  const type = attentionType(task);
+  const requested = recovery.guidance?.userRequest;
+  const requiresAnswer = options.some(option => option.requiresAnswer);
+  const hasRepair = options.some(option => option.action === 'repair');
+  const inactive = task.intervention?.kind === 'recovery' && !['blocked', 'failed', 'interrupted'].includes(task.execution);
+  const stop = repairStopReason(task);
+  const input = <label className="recovery-input">
+    {requiresAnswer ? requested || 'What should the agent do next?' : 'Instructions for the repair'}
+    <textarea rows={2} value={instructions} maxLength={20000} required={requiresAnswer} disabled={busy || inactive}
+      placeholder={requiresAnswer ? 'Type your answer…' : 'For example, focus on the review preview first.'}
+      onChange={event => setInstructions(event.target.value)}/>
+  </label>;
+
+  return <section className="recovery-panel" data-tone={type} aria-label="Fix task issue">
+    <div className="recovery-layout">
+      <div className="recovery-overview">
+        <AttentionBadge type={type}/>
+        <h2>What happened</h2>
+        {findings.length > 1 ? <ul className="recovery-findings">{findings.map((finding, i) => <li key={i}>{finding}</li>)}</ul>
+          : <p className="recovery-headline">{headline}</p>}
+        <dl className="recovery-facts">
+          <div><dt>Impact</dt><dd>{impact}</dd></div>
+          <div><dt>State</dt><dd>{state}</dd></div>
+        </dl>
+      </div>
+      <div className="recovery-next">
+        {requiresAnswer ? input : requested && <p className="recovery-request">{requested}</p>}
+        <RecoveryActions options={options} busy={busy || inactive} awaitingAnswer={!instructions.trim()}
+          onChoose={({ action }) => action === 'repair' ? onResolve(action, instructions.trim() || undefined) : onResolve(action)}/>
+        {hasRepair && !requiresAnswer && <details className="recovery-guidance">
+          <summary>Add guidance for the agent <span>(optional)</span></summary>{input}
+        </details>}
+      </div>
     </div>
-    {recovery.actions.includes('repair') && <p className="field-note">Continue with agent sends your reply to the worker and reviewer. You can defer agent-planned tests to manual review; configured project checks still run.</p>}
-    <div className="recovery-manual"><p>Already resolved the issue yourself? Recheck the saved work to continue.</p><div className="answer-choices"><button className="secondary-button" disabled={busy} onClick={onSettings}>Project settings</button><button className="secondary-button" disabled={busy || !recovery.actions.includes('resume')} onClick={()=>onResolve('resume')}>{recoveryActionLabels.resume}</button></div></div>
-    <details className="recovery-details"><summary>Technical failure details</summary><pre>{recovery.details}</pre></details>
+    <details className="recovery-details">
+      <summary>View technical details</summary>
+      <div className="recovery-report">
+        {issue !== recovery.details && <div><h3>Reported issue</h3><p>{issue}</p></div>}
+        {recovery.guidance?.repairInstructions && <div><h3>Proposed repair</h3><p>{recovery.guidance.repairInstructions}</p></div>}
+        {stop && <div><h3>Why the agent stopped</h3><p>{stop}</p></div>}
+        <div><h3>Recorded failure</h3><pre>{recovery.details}</pre></div>
+        {hasRepair && <p>Repair guidance goes to the worker and reviewer. Configured project checks still run.</p>}
+        <button type="button" className="text-button" onClick={onActivity}>View verification and activity <Icon name="arrow" size={14}/></button>
+      </div>
+    </details>
   </section>;
 }

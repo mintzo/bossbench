@@ -32,7 +32,7 @@ export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 
 export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
 export const AUTOMATIC_REPAIR_LIMIT = 2;
 export const REASSESSED_REPAIR_LIMIT = 4;
-export interface RecoveryGuidance { issue: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
+export interface RecoveryGuidance { issue: string; impact?: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
 export interface ReviewRevision { baseCommit: string; sourceCommit: string; reviewSourceCommit: string }
 export interface ReviewFinding extends ReviewRevision {
   issue: string; instructions: string; snapshot: string;

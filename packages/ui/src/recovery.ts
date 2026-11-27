@@ -1,11 +1,6 @@
 import type { Task, TaskRecovery } from '../../contracts/src/index';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index';
 
-export const recoveryActionLabels = {
-  repair: 'Continue with agent',
-  resume: 'Recheck after my fix',
-};
-
 export function reassessingRepair(task:Task):boolean {
   return !!task.repair?.automatic && ['pending','running'].includes(task.automaticRepair?.reassessment?.status ?? '');
 }
@@ -40,10 +35,79 @@ export function recoveryIssue(recovery: TaskRecovery): string {
   return recovery.summary;
 }
 
-export function recoveryRequest(recovery: TaskRecovery): string {
-  if(recovery.guidance?.resolution==='agent') return recovery.actions.includes('repair')?`${recovery.guidance.repairInstructions ? `Proposed fix: ${recovery.guidance.repairInstructions} ` : ''}Automatic work has stopped. Choose “Continue with agent” to retry from the saved work. You can add guidance to change the approach.`:'Resolve the reported blocker, then choose “Recheck after my fix” to continue from the saved work.';
-  if (recovery.guidance) return recovery.guidance.userRequest;
-  if (recovery.actions.includes('extend-timeout')) return 'Choose more time to rerun the timed-out command, or choose “Continue with agent” to investigate why it did not finish.';
-  if (recovery.actions.includes('repair')) return 'Choose “Continue with agent” to address this issue and run the checks again. Add any missing information or directions in your reply below.';
-  return 'Resolve the blocker described above, then choose “Recheck after my fix” to continue from the saved work. Use project settings if the setup needs updating.';
+const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+
+// Retained reviews may contain an entire report in the issue field. Keep a
+// readable excerpt here and the verbatim finding in the technical disclosure.
+export function shortIssue(text: string, limit = 155): string {
+  const firstLine = text.trim().split(/\r?\n/, 1)[0];
+  const first = sentences.segment(firstLine).containing(0)?.segment.trim() ?? '';
+  if (first.length <= limit) return first;
+  const excerpt = first.slice(0, limit - 1);
+  return (excerpt.replace(/\s+\S*$/, '') || excerpt).trimEnd() + '…';
 }
+
+export function attentionType(task: Task) {
+  const request = task.intervention;
+  if (request?.kind === 'permission') return 'permission';
+  if (request?.kind === 'question') return request.choices.some(choice => choice.trim()) ? 'decision' : 'input';
+  return request?.recovery?.guidance?.resolution === 'user' ? 'input' : 'recovery';
+}
+
+export type AttentionType = ReturnType<typeof attentionType>;
+
+export const attentionLabels = {
+  recovery: 'Recovery required', input: 'Input required', decision: 'Decision needed', permission: 'Permission needed',
+};
+
+const recoveryImpacts: Record<TaskRecovery['kind'], string> = {
+  review: 'The result needs another review before it is ready.',
+  checks: 'Verification is blocked by a failing check.',
+  timeout: 'The timed-out command still needs to finish.',
+  setup: 'Work is waiting for project setup to finish.',
+  agent: 'The agent still has work to finish in this stage.',
+  blocked: 'The saved task can continue once the blocker is resolved.',
+};
+
+export function recoverySummary(task: Task, recovery: TaskRecovery) {
+  const issue = recoveryIssue(recovery);
+  const headline = shortIssue(issue);
+  const applied = !!task.operation?.appliedCommit;
+  return {
+    issue, headline,
+    findings: recovery.kind === 'review' && !recovery.guidance?.impact && issue.length <= 300
+      ? Array.from(sentences.segment(issue), part => part.segment.trim()).slice(0, 3) : [headline],
+    impact: applied ? 'The changes are on the primary branch. Completion still needs to be confirmed.'
+      : recovery.guidance?.impact || recoveryImpacts[recovery.kind],
+    state: applied ? 'Changes applied · completion paused'
+      : task.execution === 'running' ? 'Waiting for the current run to finish'
+      : task.stage === 'planning' && !task.plan ? 'Planning paused'
+      : 'Task paused · saved progress retained',
+  };
+}
+
+export function recoveryOptions(task: Task, recovery: TaskRecovery) {
+  return recovery.actions.filter(action => action !== 'extend-timeout' || !!recovery.nextTimeoutMs).map(action => {
+    const requiresAnswer = action === 'repair' && recovery.guidance?.resolution === 'user';
+    let label: string, description: string;
+    switch (action) {
+      case 'repair':
+        label = requiresAnswer ? 'Send answer and resume' : 'Fix and rerun with agent';
+        description = requiresAnswer ? 'The agent uses your answer to continue from saved work.'
+          : 'The agent works from saved progress and reruns checks after the repair.';
+        break;
+      case 'extend-timeout':
+        label = `Allow ${recovery.nextTimeoutMs! / 60_000} minutes and continue`;
+        description = 'Retry the saved stage with a longer time limit per command for this task.';
+        break;
+      case 'resume':
+        label = task.operation?.appliedCommit ? 'Recheck completion' : 'I fixed it — recheck saved work';
+        description = task.operation?.appliedCommit ? 'Check the existing commit and finish recording the result.'
+          : 'Bossbench retries the saved stage with your fix.';
+        break;
+    }
+    return { action, label, description, requiresAnswer };
+  });
+}
+
+export type RecoveryOption = ReturnType<typeof recoveryOptions>[number];

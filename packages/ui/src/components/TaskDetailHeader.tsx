@@ -58,7 +58,7 @@ export function TaskDetailHeader({ task, project, providers, children, parent, r
         {liveAction && <span className="task-live-action" title={liveAction}>{liveAction}</span>}
       </div>
       <span className="task-live-phase">{stageNames[activeTask.stage]}{lastUpdateAt && <> · <time dateTime={lastUpdateAt}>{timeLabel(lastUpdateAt)}</time></>}</span>
-    </div> : (result || usage.runCount > 0) && <dl className="task-header-metrics">
+    </div> : !(current && attention) && (result || usage.runCount > 0) && <dl className="task-header-metrics">
       <div><dt>Verification</dt><dd>{checks.length ? `${passed}/${checks.length}` : '—'}<small>{checks.length ? task.operation?.checks === checks ? 'Integration checks passed' : 'Checks passed' : 'No checks recorded'}</small></dd></div>
       <div><dt>Agent work</dt><dd>{usage.runCount ? duration(usage.agentMilliseconds) : '—'}<small>{usage.runCount ? `Across ${usage.runCount} ${usage.runCount === 1 ? 'run' : 'runs'}` : 'No runs recorded'}</small></dd></div>
       <div><dt>Usage</dt><dd title={usage.totalTokens?.toLocaleString()}>{usage.totalTokens === undefined ? '—' : compactNumber.format(usage.totalTokens)}<small>{usage.tokenStatus === 'measured' ? 'Tokens measured' : usage.tokenStatus === 'partial' ? 'Tokens partially measured' : 'Tokens unavailable'}</small></dd></div>

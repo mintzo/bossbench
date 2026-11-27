@@ -5,53 +5,64 @@ import type { Task, TaskRecovery } from '../../contracts/src/index';
 import { RecoveryPanel } from './components/RecoveryPanel';
 import { repairProgress, repairStopReason } from './recovery';
 
-function buttons(node:React.ReactNode):React.ReactElement<{children?:React.ReactNode;onClick?:()=>void;disabled?:boolean}>[] {
-  if(Array.isArray(node))return node.flatMap(buttons);
-  if(!React.isValidElement<{children?:React.ReactNode;onClick?:()=>void;disabled?:boolean}>(node))return [];
-  return [...(node.type==='button'?[node]:[]),...buttons(node.props.children)];
+function panel(recovery: TaskRecovery, busy = false) {
+  const task = { execution: 'blocked', intervention: { kind: 'recovery', prompt: recovery.details, recovery } } as Task;
+  return renderToStaticMarkup(React.createElement(RecoveryPanel, { task, busy, onResolve: vi.fn(), onActivity: vi.fn() }));
 }
-function panel(recovery:TaskRecovery,busy=false) {
-  const onResolve=vi.fn(),onSettings=vi.fn();
-  const task={intervention:{kind:'recovery',prompt:recovery.details,recovery}} as Task;
-  const tree=RecoveryPanel({task,busy,instructions:'  Preserve the existing UI.  ',onInstructions:vi.fn(),onResolve,onSettings});
-  const click=(label:string)=>buttons(tree).find(button=>renderToStaticMarkup(button).includes(label))!.props.onClick!();
-  return {tree,html:renderToStaticMarkup(tree),click,onResolve,onSettings};
-}
-describe('task recovery prompt',()=>{
-  it('offers distinct timeout, repair, and manual actions instead of a generic retry',()=>{
-    const p=panel({kind:'timeout',summary:'A command ran out of time.',details:'npm run test exceeded 120s',actions:['extend-timeout','repair','resume'],nextTimeoutMs:30*60_000});
-    expect(p.html).toContain('What is blocking this?');expect(p.html).toContain('What I need from you');expect(p.html).toContain('Technical failure details');
-    p.click('Allow 30 minutes');expect(p.onResolve).toHaveBeenLastCalledWith('extend-timeout');
-    p.click('Continue with agent');expect(p.onResolve).toHaveBeenLastCalledWith('repair','Preserve the existing UI.');
-    p.click('Project settings');expect(p.onSettings).toHaveBeenCalledOnce();
-    p.click('Recheck after my fix');expect(p.onResolve).toHaveBeenLastCalledWith('resume');
+
+describe('task recovery prompt', () => {
+  it('recommends the available timeout extension and retains both alternatives', () => {
+    const html = panel({ kind: 'timeout', summary: 'A command ran out of time.', details: 'npm run test exceeded 120s',
+      actions: ['extend-timeout', 'repair', 'resume'], nextTimeoutMs: 30 * 60_000 });
+    expect(html).toMatch(/Recommended[\s\S]+primary-button[^>]*>Allow 30 minutes and continue/);
+    expect(html).toMatch(/Other options[\s\S]+Fix and rerun with agent[\s\S]+I fixed it — recheck saved work/);
+    expect(html).toContain('time limit per command');
+    const capped = panel({ kind: 'timeout', summary: 'Command timed out.', details: 'Maximum limit', actions: ['extend-timeout', 'repair', 'resume'] });
+    expect(capped).not.toContain('minutes and continue');
+    expect(capped).toMatch(/primary-button[^>]*>Fix and rerun with agent/);
   });
-  it('offers agent repair for check failures, and disables actions while a request is being sent',()=>{
-    const p=panel({kind:'checks',summary:'A required check failed.',details:'Expected true, received false',actions:['repair','resume']},true);
-    expect(p.html).toContain('Your reply or guidance');expect(p.html).not.toContain('minutes and continue');
-    expect(buttons(p.tree).every(button=>button.props.disabled)).toBe(true);
+
+  it('keeps optional instructions and full review evidence in closed disclosures', () => {
+    const issue = 'The preview opens a blank editor. ' + 'Other findings follow. '.repeat(25);
+    const html = panel({ kind: 'review', summary: 'Review found an issue.', details: 'Raw verification output',
+      actions: ['repair', 'resume'], guidance: { issue, impact: 'The saved draft cannot be reviewed.', resolution: 'agent',
+        userRequest: '', repairInstructions: 'Load the draft from the saved record.' } });
+    const visible = html.split('<details')[0];
+    expect(visible).toContain('The preview opens a blank editor.');
+    expect(visible).toContain('The saved draft cannot be reviewed.');
+    expect(visible).toContain('saved progress retained');
+    expect(visible).not.toContain('Other findings');
+    expect(visible).not.toContain('Load the draft');
+    expect(visible).not.toContain('textarea');
+    expect(html).toContain('<details class="recovery-guidance">');
+    expect(html.split('<details class="recovery-details">')[1]).toContain(issue);
+    expect(html).toContain('Raw verification output');
+    expect(html).toContain('Load the draft');
   });
-  it('does not offer agent repairs for access or ownership blockers',()=>{
-    const p=panel({kind:'blocked',summary:'Sign in before continuing.',details:'Authentication expired',actions:['resume']});
-    expect(p.html).not.toContain('Continue with agent');expect(p.html).not.toContain('Your reply or guidance');expect(p.html).toContain('Recheck after my fix');
+
+  it('shows requested input before repair and leaves manual recheck available', () => {
+    const html = panel({ kind: 'setup', summary: 'A version must be chosen.', details: 'Version conflict', actions: ['repair', 'resume'],
+      guidance: { issue: 'Two versions are supported.', resolution: 'user', userRequest: 'Which version should the agent target?' } });
+    expect(html.split('<details')[0]).toContain('Which version should the agent target?');
+    expect(html).toContain('Input required');
+    expect(html).toMatch(/<textarea[^>]*required/);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Send answer and resume/);
+    expect(html).toMatch(/<button((?!disabled)[^>])*>I fixed it — recheck saved work/);
+    expect(html).not.toContain('(optional)');
   });
-  it('shows the reviewer’s specific issue and request outside the technical disclosure',()=>{
-    const guidance={issue:'Window dragging after scrolling has not been verified.',userRequest:'Share the macOS verification steps the agent should use, then choose Continue with agent.'};
-    const p=panel({kind:'review',summary:'Review found an issue.',details:'Review needs changes: raw diagnosis',actions:['repair','resume'],guidance});
-    const visible=p.html.slice(0,p.html.indexOf('<details'));
-    expect(visible).toContain(guidance.issue);expect(visible).toContain(guidance.userRequest);
-    expect(visible).not.toContain('raw diagnosis');
-    p.click('Continue with agent');expect(p.onResolve).toHaveBeenCalledExactlyOnceWith('repair','Preserve the existing UI.');
-  });
-  it('shows the actual diagnosis for saved reviews without new guidance',()=>{
-    const p=panel({kind:'review',summary:'Review found an issue.',details:'Review needs changes: Native dragging verification is missing.',actions:['repair','resume']});
-    expect(p.html.slice(0,p.html.indexOf('<details'))).toContain('Native dragging verification is missing.');
-    expect(p.html).toContain('Add any missing information');
-  });
-  it('distinguishes an exhausted agent repair from missing human input',()=>{
-    const p=panel({kind:'review',summary:'Repair incomplete.',details:'Defect remains.',actions:['repair','resume'],guidance:{issue:'Queued logout is still missed.',resolution:'agent',userRequest:'',repairInstructions:'Process each queued transition and add a regression.'}});
-    expect(p.html).toContain('How to continue');expect(p.html).not.toContain('What I need from you');expect(p.html).toContain('Process each queued transition');
-    expect(p.html).toContain('retry from the saved work');
+
+  it('preserves legacy diagnoses and requests, and excludes unavailable actions', () => {
+    const manual: TaskRecovery = { kind: 'blocked', summary: 'Setup needs access.', details: 'Authentication expired.', actions: ['resume'] };
+    const html = panel(manual, true);
+    expect(html).toContain('Authentication expired.');
+    expect(html).toMatch(/disabled[^>]*>I fixed it — recheck saved work/);
+    expect(html).not.toContain('Fix and rerun');
+    expect(html).not.toContain('<textarea');
+    const old = panel({ kind: 'review', summary: 'Repair incomplete.', details: 'Review needs changes: Native dragging verification is missing.', actions: ['repair'] });
+    expect(old.split('<details')[0]).toContain('Native dragging verification is missing.');
+    const legacyGuidance = panel({ ...manual, actions: ['repair', 'resume'], guidance: { issue: 'Missing verification.', userRequest: 'Share the verification steps.' } });
+    expect(legacyGuidance.split('<details')[0]).toContain('Share the verification steps.');
+    expect(legacyGuidance).not.toMatch(/disabled[^>]*>Fix and rerun/);
   });
   it('shows separate setup counts, reassessment progress, and the final verification limit',()=>{
     const task={repair:{automatic:true,setup:{refreshNpmLockfile:false}},automaticRepair:{attempts:2,kind:'setup',setup:{attempts:1,stopped:'stalled'}}} as Task;
