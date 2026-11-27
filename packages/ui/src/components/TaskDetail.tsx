@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import type { AgentConfig, ProjectView, ProviderStatus, RecoveryAction, Task } from '../../../contracts/src/index';
 import { canComplete, canMoveToBacklog, canStartTask, hasRunningTickets, isTicketComplete, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { TaskSchedulingSection } from '../scheduling';
@@ -12,7 +12,6 @@ import { attentionType, reassessingRepair, repairProgress } from '../recovery';
 import { TaskBrief } from './TaskBrief';
 import { ReviewLifecycle, IntegrationSummary } from './ReviewLifecycle';
 import type { ReviewReference } from '../../../contracts/src/presentation';
-import { inlineArtifact } from './ResultArtifact';
 import { TaskDetailHeader } from './TaskDetailHeader';
 import { AttentionBadge } from './AttentionBadge';
 import { QuestionActions } from './QuestionActions';
@@ -69,14 +68,7 @@ export function TaskDetail(props: Props) {
   const [fileCount, setFileCount] = useState<{resultId:string; count:number; truncated:boolean}>();
   const [inspection, setInspection] = useState<ReviewReference>();
   const chosen = inspection?.resultId === result?.id ? inspection : undefined;
-  const evidencePath = chosen?.evidencePath || result?.artifacts.find(item => inlineArtifact(item.mediaType))?.path;
-  const file = chosen?.file;
   const reviewVisible = activeTab === 'result' && !showConfiguration;
-  const onReviewContext = props.onReviewContext;
-  useEffect(() => {
-    onReviewContext?.(reviewVisible && result ? { resultId: result.id, evidencePath, file } : undefined);
-    return () => onReviewContext?.(undefined);
-  }, [onReviewContext, reviewVisible, result?.id, evidencePath, file]);
   const ready = current && canComplete(task);
   const feedbackDraft = ready && draft?.resultId === result?.id ? draft : undefined;
   const feedbackReferences = feedbackDraft?.references.length ? `\n\nReview references\n${feedbackDraft.references.map(reference => `- ${reference}`).join('\n')}` : '';
@@ -178,8 +170,9 @@ export function TaskDetail(props: Props) {
         {latestRevision && <button className="secondary-button small" onClick={() => setSelectedId(latestRevision.id)}>View latest retained revision</button>}
       </section>}
       {current && <IntegrationSummary task={task} project={project} now={props.now ?? Date.now()}/>}
-      <ResultPanel key={result?.id ?? 'empty'} onFileCount={setFileCount} evidencePath={evidencePath} onSelectEvidence={path => result && setInspection({resultId:result.id, evidencePath:path})}
-        onDiscuss={ref => { setInspection(ref); props.onAskBoss(); }} task={task} project={project} selected={result} active={activeTab === 'result' && !showConfiguration}
+      <ResultPanel key={result?.id ?? 'empty'} onFileCount={setFileCount} evidencePath={chosen?.evidencePath} inspectionFile={chosen?.file} onReviewContext={props.onReviewContext}
+        onSelectEvidence={path => result && setInspection({resultId:result.id, evidencePath:path})}
+        onDiscuss={ref => { setInspection(ref); props.onAskBoss(); }} task={task} project={project} selected={result} active={reviewVisible}
         onSelect={id => setSelectedId(id === task.result?.id ? null : id)} onPreview={onPreview} onOpenTask={onOpenTask} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact}
         busy={busy} onReference={ready ? openFeedback : undefined} onPrepareReview={ready && result ? async () => {
         if (await onFeedback('Prepare a user-facing review of this completed outcome. Preserve the application behavior and keep review-only scaffolding in its separate preview snapshot. Provide the most appropriate deliverable: screenshots or a short video of the actual changed UI, a runnable focused preview/example, or the actual written result. Include concrete instructions for what to review. Use labeled fixture data if needed; do not concatenate technical verification reports. If visual evidence is unavailable, explain the specific limitation.', result.id)) {

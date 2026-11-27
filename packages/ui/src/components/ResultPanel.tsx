@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { CheckResult, ProjectView, ResultManifest, Task } from '../../../contracts/src/index';
 import { Icon } from './primitives';
-import { EvidenceGallery, artifactName, inlineArtifact, type ReviewMedia } from './ResultArtifact';
+import { EvidenceGallery, artifactName, inlineArtifact, orderReviewMedia, type ReviewMedia } from './ResultArtifact';
 import { ReviewChecklist } from './ReviewChecklist';
 import { ReviewChanges } from './ReviewChanges';
 import { LiveReviewPreview } from './LiveReviewPreview';
@@ -28,6 +28,7 @@ interface Props {
   onOpenArtifact: (resultId: string, path: string) => void; onSaveArtifact: (resultId: string, path: string) => void;
   onFileCount?: React.ComponentProps<typeof ReviewChanges>['onFileCount'];
   evidencePath?: string; onSelectEvidence?: (path: string) => void; onDiscuss?: (ref: ReviewReference) => void;
+  inspectionFile?: string; onReviewContext?: (context?: ReviewReference) => void;
   onReference?: (reference: string) => void; onPrepareReview?: () => void; busy?: boolean; active?: boolean;
 }
 
@@ -36,6 +37,16 @@ function resultMedia(revision: ResultManifest) {
     const description = revision.presentation?.artifacts.find(entry => entry.path === artifact.path);
     return { artifact, label: description?.label || artifactName(artifact), caption: description?.caption, capture: description?.capture };
   });
+}
+
+function ReviewContext({ resultId, evidencePath, file, active, onChange }: ReviewReference & {
+  active: boolean; onChange: NonNullable<Props['onReviewContext']>;
+}) {
+  useEffect(() => {
+    onChange(active ? { resultId, evidencePath, file } : undefined);
+    return () => onChange(undefined);
+  }, [onChange, active, resultId, evidencePath, file]);
+  return null;
 }
 
 function FeedbackHistory({ task, revisions }: { task: Task; revisions: ResultManifest[] }) {
@@ -65,8 +76,8 @@ function RevisionComparison({ prior, selected, revisions, projectId, taskId, onS
   const priorFiles = useMemo(() => resultMedia(prior), [prior]);
   const currentFiles = useMemo(() => resultMedia(selected), [selected]);
   const priorMedia = useMemo(() => priorFiles.filter(({ artifact }) => inlineArtifact(artifact.mediaType)), [priorFiles]);
-  const currentMedia = useMemo(() => currentFiles.filter(({ artifact }) => inlineArtifact(artifact.mediaType)), [currentFiles]);
-  const firstMatch = currentMedia.find(item => priorMedia.some(previous => previous.label === item.label));
+  const currentMedia = useMemo(() => orderReviewMedia(currentFiles.filter(({ artifact }) => inlineArtifact(artifact.mediaType)), selected.id), [currentFiles, selected.id]);
+  const firstMatch = currentMedia[0]?.baseline ? currentMedia[0] : currentMedia.find(item => priorMedia.some(previous => previous.label === item.label));
   const [selectedPath, setSelectedPath] = useState(firstMatch?.artifact.path);
   const selectedMedia = currentMedia.find(item => item.artifact.path === selectedPath) ?? currentMedia[0];
   const previous = selectedMedia && priorMedia.find(item => item.label === selectedMedia.label || artifactName(item.artifact) === artifactName(selectedMedia.artifact));
@@ -131,7 +142,7 @@ function DeliveryReport({ text }: { text: string }) {
   </details>;
 }
 
-export function ResultPanel({ task, project, selected, onSelect, onPreview, onOpenTask, onOpenArtifact, onSaveArtifact, onReference, onPrepareReview, busy, active = true, evidencePath, onSelectEvidence, onDiscuss, onFileCount }: Props) {
+export function ResultPanel({ task, project, selected, onSelect, onPreview, onOpenTask, onOpenArtifact, onSaveArtifact, onReference, onPrepareReview, busy, active = true, evidencePath, onSelectEvidence, inspectionFile, onReviewContext, onDiscuss, onFileCount }: Props) {
   const revisions = resultRevisions(task);
   if (!selected) return <FeedbackHistory task={task} revisions={revisions}/>;
   const current = selected.id === task.result?.id;
@@ -154,13 +165,16 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
     ?? revisions.find(revision => revision.id === selected.supersedesResultId) ?? priorRevisions.at(-1);
   const reference = current ? onReference : undefined;
   const scope = { projectId: project.id, taskId: task.id, resultId: selected.id };
-  const visual = media.filter(({artifact}) => inlineArtifact(artifact.mediaType));
+  const visual = orderReviewMedia(media.filter(({ artifact }) => inlineArtifact(artifact.mediaType)), selected.id,
+    prior ? { resultId: prior.id, label: revisionLabel(revisions, prior.id), media: resultMedia(prior) } : undefined);
+  const activeEvidencePath = visual.find(item => item.artifact.path === evidencePath)?.artifact.path ?? visual[0]?.artifact.path;
   const label = revisionLabel(revisions, selected.id);
   const previewLabel = recordedPreview ? 'Open recorded preview' : selected.preview?.status === 'starting' ? 'Starting preview…' :
     selected.preview?.status === 'failed' ? 'Retry live preview' : 'Open live preview';
   const previewAction = availablePreview && <LiveReviewPreview key={selected.id} scope={scope} label={previewLabel} active={active}
     title={task.title} disabled={busy || selected.preview?.status === 'starting'} onExternal={() => onPreview(selected.id)}/>;
   return <section className="detail-section result-panel">
+    {onReviewContext && <ReviewContext resultId={selected.id} evidencePath={activeEvidencePath} file={inspectionFile} active={active} onChange={onReviewContext}/>}
     <div className="delivery-card">
       <div className="review-revision">
         <div className="delivery-heading"><span className="delivery-icon"><Icon name="spark" size={21}/></span><h2>Agent delivery</h2></div>
@@ -189,8 +203,7 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
 
     <div className={`review-workspace${visual.length ? ' with-evidence' : ''}`}>
       {visual.length > 0 && <section className="review-gallery" aria-label="Visual evidence">
-        <EvidenceGallery key={selected.id} scope={scope} media={visual} selectedPath={evidencePath} onSelect={onSelectEvidence} active={active}
-          previous={prior ? { resultId:prior.id, label:revisionLabel(revisions, prior.id), media:resultMedia(prior) } : undefined}
+        <EvidenceGallery key={selected.id} scope={scope} media={visual} selectedPath={activeEvidencePath} onSelect={onSelectEvidence} active={active}
           actions={{onOpen:path => onOpenArtifact(selected.id, path), onSave:path => onSaveArtifact(selected.id, path), onReference:reference,
             onDiscuss:onDiscuss && (path => onDiscuss({resultId:selected.id, evidencePath:path}))}}/>
       </section>}

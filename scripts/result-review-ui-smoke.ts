@@ -14,9 +14,10 @@ await mkdir(evidence,{recursive:true});
 class Presenter extends FakeAdapter {
   override async run(request:AgentRunRequest) {
     const present = request.role === 'worker' && !/written report|without review media/i.test(String(request.context?.description));
+    const revised = !!request.context?.feedback;
     if (present) {
       // Earlier test captures remain as untracked files in the reusable workspace.
-      await Promise.all(['signup.png', 'signup-mobile.png'].map(path => rm(join(request.cwd, path), { force: true })));
+      await Promise.all(['signup.png', 'signup-mobile.png', 'signup-tablet.png'].map(path => rm(join(request.cwd, path), { force: true })));
     }
     const response = await super.run(request);
     if (request.role === 'reviewer' && request.context?.description === 'Add an email newsletter signup.') {
@@ -27,6 +28,7 @@ class Presenter extends FakeAdapter {
       response.structured = {...response.structured as object, presentation:{
         kind:'visual', instructions:['Check the layout and readable email field in Mobile signup.','Enter an email address, select Subscribe, and look for the confirmation.'],
         artifacts:[
+          ...(revised ? [{path:'signup-tablet.png',label:'Tablet signup',caption:'The new tablet capture.',capture:{view:'Newsletter signup',device:'tablet',width:768,version:'after',annotations:[]}}] : []),
           {path:'signup.png',label:'Newsletter signup',caption:'The completed signup form, captured from this result. Sample data only.',capture:{view:'Newsletter signup',device:'desktop',width:1000,version:'after',annotations:[{x:45,y:50,note:'Email signup field'}]}},
           {path:'signup-mobile.png',label:'Mobile signup',caption:'The signup form at a narrow viewport.',capture:{view:'Newsletter signup',device:'mobile',width:390,version:'after',annotations:[]}},
         ],
@@ -35,7 +37,7 @@ class Presenter extends FakeAdapter {
           import {chromium} from ${JSON.stringify(import.meta.resolve('@playwright/test'))};
           const browser = await chromium.launch({channel:'chrome'});
           try {
-            for (const [width, path] of [[1000,'signup.png'],[390,'signup-mobile.png']]) {
+            for (const [width, path] of ${JSON.stringify([[1000, 'signup.png'], [390, 'signup-mobile.png'], ...(revised ? [[768, 'signup-tablet.png']] : [])])}) {
               const page = await browser.newPage({viewport:{width,height:720}});
               await page.goto(process.env.BOSSBENCH_PREVIEW_URL);
               await page.locator('section[data-bossbench-result]').screenshot({path});
@@ -67,6 +69,7 @@ try {
   const revised = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
   assert.equal(revised.stage,'results',revised.intervention?.prompt ?? 'Revision did not finish');
   assert.notEqual(revised.result!.id,original.result!.id);
+  assert.equal(revised.result!.presentation?.artifacts[0]?.label,'Tablet signup');
   await assert.rejects(send({
     type:'requestChanges',projectId:project.id,taskId:visual.id,resultId:original.result!.id,
     feedback:'This feedback was drafted before the current revision arrived.',
@@ -96,10 +99,27 @@ try {
   await expect(drawer.locator('.result-technical')).not.toHaveAttribute('open');
   await expect(drawer.locator('.written-result')).not.toBeVisible();
   const gallery = drawer.getByRole('region',{name:'Visual evidence',exact:true});
+  const thumbnails = gallery.getByRole('group',{name:'Choose visual evidence'});
+  const compare = gallery.getByRole('button',{name:'Compare',exact:true});
+  const slider = gallery.getByRole('slider',{name:'Before and after comparison'});
+  await expect(thumbnails.getByRole('button')).toHaveText(['Newsletter signup','Mobile signup','Tablet signup']);
+  await expect(compare).toHaveAttribute('aria-pressed','true');
+  await expect(slider).toBeVisible();
+  await slider.fill('73');
+  const imageTools = gallery.locator('figure > figcaption > .inspection-tools:first-child');
+  await expect(imageTools.getByRole('button',{name:'Compare',exact:true}).locator('svg')).toBeVisible();
+  await expect(imageTools.getByRole('button',{name:'Pin feedback',exact:true}).locator('svg')).toBeVisible();
+  await thumbnails.getByRole('button',{name:'Tablet signup',exact:true}).click();
+  await expect(gallery.getByRole('img',{name:'Tablet signup',exact:true})).toBeVisible();
+  await expect(compare).toHaveCount(0);
   await gallery.getByRole('button',{name:'Mobile signup',exact:true}).click();
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await expect(gallery.getByRole('button',{name:'Mobile signup',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(compare).toHaveAttribute('aria-pressed','true');
   await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();
+  await expect(compare).toHaveAttribute('aria-pressed','true');
+  await compare.click();
+  await expect(slider).toHaveCount(0);
   const agentPin = gallery.getByRole('button',{name:'Agent note 1: Email signup field'});
   await agentPin.scrollIntoViewIfNeeded();
   const pinCenter = await agentPin.evaluate(pin => {
@@ -110,10 +130,6 @@ try {
   });
   await page.mouse.click(pinCenter.x,pinCenter.y);
   await expect(gallery.locator('.agent-callout')).toContainText('Email signup field');
-  await gallery.getByRole('button',{name:'Compare',exact:true}).click();
-  await expect(gallery.getByRole('slider',{name:'Before and after comparison'})).toBeVisible();
-  await gallery.getByRole('slider').fill('73');
-  await gallery.getByRole('button',{name:'Compare',exact:true}).click();
   await gallery.getByLabel('Filter captures by device').selectOption('mobile');
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await gallery.getByRole('button',{name:'Pin feedback',exact:true}).click();
@@ -154,6 +170,7 @@ try {
   await feedback.locator('summary').click();
   await expect(feedback.locator('p')).toHaveText('Preserve the mobile evidence and repeat the verification.');
   await drawer.locator('.review-history > summary').click();
+  await compare.click();
   await drawer.getByRole('button',{name:'Enlarge Newsletter signup'}).click();
   await expect.poll(()=>app!.evaluate(({webContents})=>webContents.getAllWebContents().some(contents=>contents.getURL().startsWith('data:text/html')))).toBe(true);
   const imageInspection = await app.evaluate(async ({ webContents }) => {

@@ -63,7 +63,7 @@
 .result-panel .result-visual figcaption strong { font-size: 15px; letter-spacing: -.015em; }
 .review-provenance, .studio-card-heading > span { background: var(--surface-muted); color: var(--muted); border-radius: 4px; padding: 2px 5px; font-size: 10px; margin-left: 6px; }
 .inspection-tools { gap: 6px 12px; flex-wrap: wrap; }
-.inspection-tools button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
+.inspection-tools button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .media-file-menu { font-size: 11px; color: var(--muted); }
 .media-file-menu summary, .review-steps summary, .criteria-rows details summary, .review-checks summary, .integration-summary summary { cursor: pointer; }
 .media-file-menu .result-file-actions { margin-top: 6px; }
@@ -77,7 +77,7 @@
 .agent-callout { padding: 7px; background: var(--accent-soft); border-radius: 5px; }
 .image-compare { width: 100%; }
 .compare-images { position: relative; touch-action: none; cursor: ew-resize; user-select: none; }
-.result-panel .compare-images img { width: 100%; max-height: 43vh; object-fit: contain; }
+.result-panel .image-compare img { width: 100%; max-height: 43vh; object-fit: contain; }
 .compare-images img + img { position: absolute; inset: 0; height: 100%; background: var(--surface-muted); }
 .compare-images i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events:none; }
 .compare-images i::after { content: '↔'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--accent); color: var(--on-accent); border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; }

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse' | 'cost';
+export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse' | 'cost' | 'pin' | 'compare';
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
@@ -22,6 +22,8 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     retry: <path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/>,
     expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>,
     collapse: <path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"/>,
+    pin: <path d="M12 22s6-7 6-13a6 6 0 1 0-12 0c0 6 6 13 6 13Z M12 9h.01"/>,
+    compare: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 3v18M7 9v6"/></>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
