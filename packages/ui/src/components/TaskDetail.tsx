@@ -19,7 +19,7 @@ import { QuestionActions } from './QuestionActions';
 import { taskConfiguration } from '../operations';
 
 interface Props {
-  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
+  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now?: number; initialResultId?: string; initialTab?: TaskDetailTab; initialActivityRunId?: string; lastSnapshotAt?: number; onAnalyze?: () => void;
   embedded?: boolean; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   onReviewContext?: (context?: ReviewReference) => void; onAskBoss: () => void; onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
@@ -27,18 +27,17 @@ interface Props {
   onAnswer: (answer: string) => Promise<boolean>; onFeedback: (feedback: string, resultId: string) => Promise<boolean>;
   onScheduling: (dependsOn: string[], resources: string[]) => Promise<boolean>;
   onConfiguration: (configuration?: AgentConfig) => Promise<boolean>;
-  onArchive: () => void; onCombined: () => void; onOpenTask: (id: string, resultId?: string) => void;
+  onArchive: () => void; onCombined: () => void; onOpenTask: (id: string, resultId?: string, tab?: TaskDetailTab, runId?: string) => void;
   onOpenArtifact: (resultId: string, path: string) => void; onSaveArtifact: (resultId: string, path: string) => void;
 }
 const taskTabs = [
   ['overview', 'Brief'],
   ['result', 'Review'],
   ['activity', 'Activity'],
-  ['usage', 'Usage'],
+  ['usage', 'Intelligence'],
 ] as const;
 export type TaskDetailTab = typeof taskTabs[number][0];
 
-const configLabel = (config: AgentConfig) => [providerNames[config.provider], config.model || 'Provider default model', config.effort].filter(Boolean).join(' · ');
 export function TaskDetail(props: Props) {
   const { task, project, providers, busy, expanded, onExpandedChange, onClose, onComplete, onPreview, onStart, onMoveToBacklog, onCancel, onApprove, onAnswer, onFeedback, onScheduling, onConfiguration, onArchive, onCombined, onOpenTask, onOpenArtifact, onSaveArtifact } = props;
   const attention = needsAttention(task);
@@ -48,6 +47,7 @@ export function TaskDetail(props: Props) {
   const [selectedTab, setSelectedTab] = useState<TaskDetailTab | undefined>(
     props.initialTab ?? (props.initialResultId ? 'result' : undefined),
   );
+  const [activityTarget, setActivityTarget] = useState({ runId: props.initialActivityRunId, visit: 0 });
   const defaultTab = attention || childNeedingAttention ? 'overview' :
     (hasRunningTickets(task, project.tasks) ||
       (!['backlog', 'cancelled', 'complete', 'applying'].includes(task.stage) && ['running', 'queued', 'waiting'].includes(task.execution))) ? 'activity' :
@@ -92,6 +92,16 @@ export function TaskDetail(props: Props) {
     setSelectedTab(tab);
     if (showConfiguration) requestAnimationFrame(() => document.getElementById(tabId(tab))?.focus());
     else document.getElementById(tabId(tab))?.focus();
+  }
+
+  function openRun(runId: string) {
+    const ticket = children.find(child => child.runs.some(run => run.id === runId));
+    if (ticket && !task.runs.some(run => run.id === runId)) {
+      onOpenTask(ticket.id, undefined, 'activity', runId);
+      return;
+    }
+    setActivityTarget(previous => ({ runId, visit: previous.visit + 1 }));
+    focusTab('activity');
   }
 
   function openFeedback(reference?: string) {
@@ -180,14 +190,17 @@ export function TaskDetail(props: Props) {
       {selectedId && !result && <div className="revision-notice" role="alert">This retained revision is unavailable. Return to the current result to inspect it or make a new decision.</div>}
     </>,
     activity: <>
-      <TaskActivityPanel task={task} tasks={project.tasks} active={activeTab === 'activity' && !showConfiguration}
-        activity={current ? project.taskActivity?.[task.id] : undefined}
+      <TaskActivityPanel key={activityTarget.visit} initialRunId={activityTarget.runId} task={task} tasks={project.tasks} active={activeTab === 'activity' && !showConfiguration}
+        activity={current || activityTarget.runId ? project.taskActivity?.[task.id] : undefined}
         checks={checks}/>
     </>,
-    usage: <>
-      <UsagePanel title={children.length ? 'Feature usage' : 'Usage'} task={task} family={[task,...children]} runs={[...task.runs, ...children.flatMap(child => child.runs)]}/>
+    usage: activeTab === 'usage' && !showConfiguration && <>
+      <UsagePanel title={children.length ? 'Feature intelligence' : 'Task intelligence'} task={task} family={[task, ...children]}
+        runs={[...task.runs, ...children.flatMap(child => child.runs)]} peers={project.tasks}
+        now={props.lastSnapshotAt ?? props.now} stale={props.lastSnapshotAt !== undefined}
+        incompleteReason={children.length < (task.childTaskIds?.length ?? 0) ? 'Some delegated tickets are unavailable.' : undefined}
+        activityByTask={project.taskActivity} onOpenRun={openRun} onAnalyze={props.onAnalyze}/>
       <details className="technical-details"><summary>Technical details</summary><dl><dt>Task</dt><dd>{task.id}</dd><dt>Ticket</dt><dd>{task.ticketId}</dd><dt>Evidence</dt><dd>{task.evidence}</dd><dt>Execution</dt><dd>{task.execution}</dd>{result && <><dt>Source revision</dt><dd>{result.sourceCommit}</dd></>}{task.operation?.appliedCommit && <><dt>Applied commit</dt><dd>{task.operation.appliedCommit}</dd></>}</dl>
-        <h3>Runs and actual configuration</h3>{task.runs.map(run => <div className="technical-run" key={run.id}><strong>{run.role} · {run.status}</strong><span>Requested: {configLabel(run.requestedConfiguration || run.configuration)}</span><span>Launched: {configLabel(run.configuration)}</span><span>Actual: {run.actualConfiguration ? configLabel(run.actualConfiguration) : run.usage?.model || 'Not reported'}</span>{run.providerVersion && <span>Provider version: {run.providerVersion}</span>}<span>{run.usage?.totalTokens !== undefined ? `${run.usage.totalTokens.toLocaleString()} tokens · ${run.usage.status}` : 'Token usage unavailable'}</span>{run.usage?.source && <span>Usage source: {run.usage.source}</span>}{run.usage?.models?.map(model => <div key={model.model} className="model-usage"><strong>{model.model}</strong><span>Input {model.inputTokens?.toLocaleString() ?? 'unavailable'} · output {model.outputTokens?.toLocaleString() ?? 'unavailable'}</span>{model.cachedInputTokens !== undefined && <span>Cached input: {model.cachedInputTokens.toLocaleString()}</span>}{model.reasoningOutputTokens !== undefined && <span>Reasoning output: {model.reasoningOutputTokens.toLocaleString()}</span>}</div>)}{run.summary && <p>{run.summary}</p>}</div>)}
         {!!task.acceptanceHistory?.length && <><h3>Acceptance history</h3>{task.acceptanceHistory.map((acceptance, index) => <p key={index}>{acceptance.action === 'approve' ? 'Approved' : 'Completion requested'} · {acceptance.resultId} · {timeLabel(acceptance.at)}</p>)}</>}
       </details>
     </>,

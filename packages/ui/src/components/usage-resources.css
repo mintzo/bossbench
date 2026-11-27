@@ -1,0 +1,312 @@
+.usage-resources {
+  container: usage-resources / inline-size;
+}
+
+.usage-resources-grid {
+  display: grid;
+  gap: 14px;
+}
+
+.usage-resource-card {
+  container: allocation / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px;
+  color: var(--ink);
+  border: 1px solid var(--palette-border, #dce4eb);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.usage-resource-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 28px;
+}
+
+.usage-resource-card .usage-resource-heading h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 17px;
+  line-height: 1.25;
+  letter-spacing: -.035em;
+  font-weight: 650;
+}
+
+.usage-resource-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--palette-canvas, #f4f6f8);
+}
+
+.usage-resource-toggle button {
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: 550 11px/1.25 var(--font);
+  white-space: nowrap;
+}
+
+.usage-resource-toggle button[aria-pressed='true'] {
+  border-color: var(--palette-border, #dbe2ea);
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.allocation-content {
+  display: grid;
+  grid-template-columns: minmax(90px, .85fr) minmax(120px, 1fr);
+  flex: 1;
+  align-items: center;
+  gap: clamp(8px, 4cqi, 24px);
+  padding: 16px 0;
+}
+
+.allocation-dial {
+  position: relative;
+  width: min(100%, 165px);
+  aspect-ratio: 1;
+  justify-self: center;
+}
+
+.allocation-dial svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.allocation-dial-guides,
+.allocation-dial-track {
+  fill: none;
+  stroke: var(--palette-border, #dce5e9);
+}
+
+.allocation-dial-guides {
+  stroke-width: 3.5;
+}
+
+.allocation-dial-track {
+  stroke-width: 18;
+}
+
+.allocation-dial-center {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  inset: 22% 11%;
+  gap: 3px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.allocation-dial-center strong {
+  color: var(--ink);
+  font: 650 clamp(14px, 6cqi, 26px)/1.1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.065em;
+}
+
+.allocation-dial-center small {
+  color: var(--muted);
+  font: 550 9px/1.35 var(--mono);
+  letter-spacing: .055em;
+  text-transform: uppercase;
+}
+
+.allocation-legend,
+.execution-bars {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.allocation-legend {
+  max-height: 174px;
+  margin: 0;
+  padding: 0;
+}
+
+.allocation-legend > li + li {
+  border-top: 1px solid var(--palette-border, #e8edf2);
+}
+
+.allocation-item {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 7px minmax(0,1fr) auto;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+}
+
+.allocation-item:hover,
+.allocation-item[aria-pressed='true'] {
+  background: var(--palette-canvas, #f4f7fa);
+}
+
+.allocation-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.allocation-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.allocation-name {
+  display: grid;
+  gap: 2px;
+}
+
+.allocation-name strong,
+.execution-bar-label strong {
+  color: var(--ink);
+  font: 600 12px/1.35 var(--font);
+}
+
+.allocation-name small {
+  color: var(--muted);
+  font: 11px/1.3 var(--font);
+}
+
+.allocation-item b,
+.execution-bar-label b,
+.usage-resource-footer strong {
+  color: var(--ink);
+  font: 550 11px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-resource-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 29px;
+  padding-top: 10px;
+  border-top: 1px solid var(--palette-border, #e4eaf0);
+  color: var(--muted);
+  font: 11px/1.4 var(--font);
+}
+
+.allocation-group {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+}
+
+.allocation-group select {
+  -webkit-appearance: none;
+  appearance: none;
+  width: auto;
+  height: auto;
+  padding: 0 16px 0 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 11px/1.5 var(--font);
+  cursor: pointer;
+}
+
+.allocation-group svg {
+  position: absolute;
+  right: 0;
+  color: var(--muted);
+  transform: rotate(90deg);
+  pointer-events: none;
+}
+
+.execution-count {
+  color: var(--muted);
+  font: 11px/1.4 var(--mono);
+}
+
+.execution-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 194px;
+  margin: 12px 0 14px;
+  padding: 0 2px 0 0;
+}
+
+.execution-bar-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.execution-bar-label b {
+  margin-left: auto;
+}
+
+.execution-role-icon {
+  display: inline-flex;
+}
+
+.execution-bar-label small {
+  color: var(--muted);
+  font: 10px/1.3 var(--font);
+}
+
+.execution-bar-track {
+  height: 5px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--palette-surface-muted, #edf1f4);
+}
+
+.execution-bar-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.execution-bars + .usage-resource-footer {
+  margin-top: auto;
+}
+
+.usage-resources-empty {
+  margin: 16px 0 6px;
+  color: var(--muted);
+  font: 12px/1.5 var(--font);
+}
+
+@container usage-resources (min-width: 720px) {
+  .usage-resources-grid { grid-template-columns: 1.17fr 1fr; }
+}
+
+@container allocation (max-width: 245px) {
+  .allocation-content { grid-template-columns: 1fr; gap: 7px; }
+  .allocation-dial { width: 130px; }
+  .allocation-legend { width: 100%; }
+  .allocation-dial-center strong { font-size: 20px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .allocation-dial-segment { transition: stroke-dasharray 220ms, stroke-dashoffset 220ms, opacity 160ms; }
+  .execution-bar-track span { transition: width 220ms; }
+}

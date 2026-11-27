@@ -247,15 +247,18 @@ export class BossbenchRuntime {
     if (this.closed || this.activityTimer) return;
     this.activityTimer = setTimeout(() => { this.activityTimer = undefined; if (!this.closed) this.emit(); }, 500);
   };
-  private async observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }, kind?: 'check' | 'capture') {
+  private async observeCommand(lease: ResourceLease, label: string, command: { command: string; args: string[] }, kind?: 'check' | 'capture', commandId = id('command')) {
     const key = [...this.activeLeases].find(([, active]) => active.id === lease.id)?.[0];
     if (!key) return;
     const [projectId,taskId] = key.split('/');
     const ctx = this.context(projectId!), task = this.task(ctx,taskId!);
     const activity = this.activity.get(key);
-    const text = [command.command,...command.args].join(' ');
-    const entry = activity?.start(label,text,undefined,kind ?? 'tool');
-    const timing: NonNullable<Task['timing']>['commands'][number] = {id:id('command'),command:text,category:label==='Preparing workspace'?'setup':label==='Starting browser-check preview'?'preview':'check',startedAt:now(),status:'running'};
+    const text = [command.command, ...command.args].map(arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' ');
+    const entry = activity?.start(label, text, undefined, kind ?? 'tool', commandId);
+    const timing: NonNullable<Task['timing']>['commands'][number] = {
+      id: commandId, command: text, category: label === 'Preparing workspace' ? 'setup' : label === 'Starting browser-check preview' ? 'preview' : 'check',
+      startedAt: now(), status: 'running', environment: { platform: process.platform, arch: process.arch },
+    };
     // Save with the next existing workflow checkpoint. Telemetry must not add
     // two whole-project Git writes to every npm probe, setup or test command.
     await this.mutate(ctx,async()=>{recordTiming(task,now());task.timing!.commands.push(timing);this.emit();});
@@ -1620,7 +1623,7 @@ export class BossbenchRuntime {
       }
     } else this.scheduler.changeProvider(key, requested.provider);
     const resolved = await adapter.resolveConfiguration?.(requested) ?? {configuration: requested};
-    const run: RunRecord = { id: id('run'), role: request.role, status: 'running', configuration: structuredClone(resolved.configuration), requestedConfiguration: requested, providerVersion: resolved.providerVersion, startedAt: now() };
+    const run: RunRecord = { id: id('run'), role: request.role, repairExecution: !!request.context?.repair && (request.role === 'worker' || request.role === 'integrator'), status: 'running', configuration: structuredClone(resolved.configuration), requestedConfiguration: requested, providerVersion: resolved.providerVersion, startedAt: now() };
     await this.mutate(ctx, async () => { this.checkActive(task, request.signal!); task.runs.push(run); task.execution = 'running'; this.history(task, `${request.role === 'boss' ? 'Boss' : request.role} started.`); await this.persist(ctx, `Start ${request.role} run`); });
     const lease = this.lease(ctx, taskId);
     let usageSaveQueued=false;
@@ -2074,9 +2077,11 @@ export class BossbenchRuntime {
     await this.mutate(ctx, async () => { await this.completeReceipt(ctx,task,candidateCommit); });
   }
   private async runCommand(command: { command: string; args: string[] }, cwd: string, signal: AbortSignal, lease: ResourceLease, timeoutMs=PROJECT_COMMAND_TIMEOUT_MS, env?:NodeJS.ProcessEnv, kind: 'check' | 'capture' = 'check'): Promise<CheckResult> {
-    const finish = await this.observeCommand(lease, 'Running project command', command, kind);
-    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); await finish?.('complete',output); return { command: [command.command, ...command.args].join(' '), status: 'passed', output, exitCode: 0 }; }
-    catch (error) { await finish?.(signal.aborted ? 'interrupted' : 'failed',String(error)); return { command: [command.command, ...command.args].join(' '), status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
+    const commandTimingId = id('command');
+    const finish = await this.observeCommand(lease, 'Running project command', command, kind, commandTimingId);
+    const recorded = { command: [command.command, ...command.args].join(' '), ...(finish ? { commandTimingId } : {}) };
+    try { const output = await this.processes.run({ command, cwd, signal, lease, timeoutMs, env }); await finish?.('complete',output); return { ...recorded, status: 'passed', output, exitCode: 0 }; }
+    catch (error) { await finish?.(signal.aborted ? 'interrupted' : 'failed',String(error)); return { ...recorded, status: 'failed', output: String(error),...(error instanceof CommandTimeoutError?{timeoutMs:error.timeoutMs}:{}) }; }
   }
   private async startPreview(ctx: ProjectContext, task: Task, workspace: string, signal?: AbortSignal, manifest = task.result!): Promise<string> {
     if (task.archiveState === 'archiving') throw new Error('This task is being archived.');

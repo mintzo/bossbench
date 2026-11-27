@@ -52,7 +52,7 @@ export interface TaskQuestion { prompt: string; choices: string[]; choiceDetails
 export interface Intervention extends TaskQuestion { id: string; kind: 'question' | 'recovery' | 'permission'; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }
 export interface PlannedTicket { key: string; title: string; description: string; acceptanceCriteria: string[]; steps: string[]; dependsOn: string[]; resources?: string[] }
 export interface BossPlan { title: string; summary: string; acceptanceCriteria: string[]; steps: string[]; question?: TaskQuestion; tickets?: PlannedTicket[]; delegationReason?: string }
-export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number }
+export interface CheckResult { command: string; status: 'passed' | 'failed' | 'not-run'; output: string; exitCode?: number; timeoutMs?: number; commandTimingId?: string }
 export interface Artifact { path: string; sha256: string; mediaType: string; size: number; objectId?: string }
 /** A user-facing handoff, separate from implementation and verification notes. */
 export interface ResultPresentation {
@@ -72,7 +72,7 @@ export interface ResultManifest {
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
   kind?: 'ticket' | 'combined' | 'reconciliation'; includedResults?: {taskId:string;resultId:string;sourceCommit:string;baseCommit:string}[]; supersedesResultId?: string; primaryBaseCommit?: string;
 }
-export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
+export interface RunRecord { id: string; role: RunRole; repairExecution?: boolean; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
 export interface BossChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; inReplyTo?: string; taskIds?: string[] }
 /** An absent conversationId on an older turn identifies the original project conversation. */
 export interface BossChatTurn { review?: ReviewReference; id: string; conversationId?: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
@@ -106,7 +106,7 @@ export type TimingState = 'backlog' | 'working' | 'waiting' | 'blocked' | 'revie
 export interface TaskTiming {
   partial?: boolean;
   transitions: { at: string; state: TimingState; stage: Stage }[];
-  commands: { id: string; command: string; category: 'setup' | 'check' | 'preview'; startedAt: string; finishedAt?: string; status: 'running' | 'complete' | 'failed' | 'interrupted' }[];
+  commands: { id: string; command: string; category: 'setup' | 'check' | 'preview'; startedAt: string; finishedAt?: string; status: 'running' | 'complete' | 'failed' | 'interrupted'; environment?: { platform: string; arch: string } }[];
 }
 export interface SchedulingSettings { globalLimit: number; projectLimit: number; providerLimits: Partial<Record<ProviderId, number>> }
 export interface SchedulingStatus { globalLimit: number; providerLimits: Partial<Record<ProviderId, number>>; activeJobs: number; queuedJobs: number }

@@ -20,6 +20,7 @@ export function useAppearance() {
     const root = document.documentElement;
     root.toggleAttribute('data-classic-colors', usesClassicColors(scheme, active.colors));
     root.style.colorScheme = scheme;
+    root.dataset.colorScheme = scheme;
     for (const [key, value] of Object.entries(active.colors)) root.style.setProperty(`--${key}`, value);
   }, [active, scheme]);
 

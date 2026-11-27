@@ -133,8 +133,18 @@ test('the signup keeps native email validation and submission feedback', async (
   const measured = (await state(taskId)).timing;
   assert.equal(measured?.partial, false);
   for (const category of ['setup', 'check']) assert.ok(measured.commands.some(command => command.category === category && command.status === 'complete'));
-  await drawer.getByRole('tab', { name: 'Usage', exact: true }).click();
+  await drawer.getByRole('tab', { name: 'Intelligence', exact: true }).click();
   await expect(drawer.getByRole('heading', { name: 'Time diagnostics', exact: true })).toBeVisible();
+  const command = measured.commands.find(entry => entry.category === 'check')!;
+  const trace = drawer.getByRole('group', { name: 'Runtime commands', exact: true });
+  const commandBlock = trace.locator(`button[aria-controls="usage-command-${command.id}"]`);
+  await commandBlock.focus();
+  await expect(page.getByRole('tooltip')).toContainText('Runtime');
+  await commandBlock.press('Enter');
+  const invocation = drawer.locator(`[id="usage-command-${command.id}"][open]`);
+  await expect(invocation).toHaveCount(1);
+  await expect(invocation.locator(':scope > summary')).toBeFocused();
+  await expect(drawer.locator('.uw-group[open]')).toHaveCount(1);
 
   await drawer.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Board', exact: true }).click();
@@ -142,7 +152,7 @@ test('the signup keeps native email validation and submission feedback', async (
   await expect(drawer.getByRole('tab', { name: 'Activity', exact: true })).toHaveAttribute('aria-selected', 'false');
   await drawer.locator('.result-technical > summary').click();
   await drawer.locator('.changed-files > summary').click();
-  await expect(drawer.locator('.changed-files code')).toHaveText('index.html');
+  await expect(drawer.locator('.changed-files > ul > li > code')).toHaveText('index.html');
   console.log(JSON.stringify({ status: 'passed', screenshots, taskId }));
 } finally {
   await app?.close();

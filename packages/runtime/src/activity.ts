@@ -12,8 +12,7 @@ export class ActivityLog {
   snapshot(): TaskActivity { return structuredClone(this.value); }
   touch(): void { this.value.lastEventAt = now(); this.changed(); }
   heartbeat(): void { this.value.heartbeatAt = now(); }
-  start(label: string, detail?: string, role?: RunRole, kind?: ActivityEntry['kind']): string {
-    const id = randomUUID();
+  start(label: string, detail?: string, role?: RunRole, kind?: ActivityEntry['kind'], id: string = randomUUID()): string {
     this.update({ id, label, detail, role, kind, source: role ? 'agent' : 'runtime', status: 'running' });
     return id;
   }

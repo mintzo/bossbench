@@ -111,7 +111,7 @@ export function TaskCard({ task, project, children, providers, busy, archiving: 
       <strong>{providerNames[configuration.provider]}</strong>
     </div>}
     {action && <>
-      <OperationIdentity configuration={configuration} providers={providers} custom={focus.configurationMode === 'override'} onOpen={onOpen}/>
+      <OperationIdentity configuration={configuration} providers={providers} custom={focus.configurationMode === 'override'} role={focus.runs.findLast(run => run.status === 'running')?.role} onOpen={onOpen}/>
       <LiveOperationDetails task={focus} activity={activity} action={action} now={now} live={live} connected={connected} delegated={focus !== task} onOpenActivity={() => onOpenActivity(focus.id)}/>
     </>}
     {children.length > 0 && <button className="ticket-progress" onClick={onOpenOverview}><span>{children.filter(isTicketComplete).length}/{children.length} tickets verified</span><Icon name="chevron" size={13}/></button>}

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 
-export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse';
+export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse' | 'cost';
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
@@ -10,6 +10,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     settings: <><path d="m10 3-.8 3-2.6 1L4 6l-2 4 2 2v3l-1 2 3 3 3-1 2 1 1 2 4-1 1-3 2-1 3 1 1-4-2-2v-2l1-3-4-2-2 2-2-1-1-3Z"/><circle cx="12" cy="12" r="3"/></>,
     activity: <path d="M3 12h4l3-8 4 16 3-8h4"/>, close: <path d="m6 6 12 12M18 6 6 18"/>,
     external: <><path d="M13 4h7v7m-9 2 9-9M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></>,
+    cost: <><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-6 5h3"/></>,
     clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>, chevron: <path d="m9 5 7 7-7 7"/>,
     alert: <><path d="m12 3 10 18H2Z"/><path d="M12 9v5m0 3v1"/></>,
     spark: <><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></>,

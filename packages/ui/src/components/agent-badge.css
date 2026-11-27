@@ -5,3 +5,7 @@
 .agent-tooltip strong{font-weight:600}
 .agent-tooltip small{font-size:11px;color:var(--palette-sidebar-text, #d0d9e7)}
 .active-configuration .agent-badge{margin-top:7px}
+.agent-badge[data-agent-role] {
+  background: color-mix(in srgb, currentColor 9%, var(--surface));
+  border-color: color-mix(in srgb, currentColor 19%, var(--surface));
+}

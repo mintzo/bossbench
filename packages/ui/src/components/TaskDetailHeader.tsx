@@ -5,9 +5,8 @@ import { taskConfiguration } from '../operations';
 import { readableEvent } from '../task-timeline';
 import { duration, summarizeRuns } from '../usage';
 import { AgentBadge } from './AgentBadge';
+import { roleName, UsageRoleAvatar } from './UsageRole';
 import { Icon } from './primitives';
-
-const roles = { boss: 'Boss', worker: 'Worker', reviewer: 'Reviewer', integrator: 'Integration worker' };
 
 export function TaskDetailHeader({ compact, fileCount, task, project, providers, children, parent, result, revision, current, reviewable, now, onAttention, onOpenTask }: {
   fileCount?: {count:number; truncated:boolean}; compact?: boolean; task: Task; project: ProjectView; providers: ProviderStatus[]; children: Task[]; parent?: Task;
@@ -59,14 +58,15 @@ export function TaskDetailHeader({ compact, fileCount, task, project, providers,
     </div>
     <h1 title={task.title}>{task.title}</h1>
     <div className="task-header-meta">
-      <AgentBadge configuration={configuration} providers={providers} custom={task.configurationMode === 'override'}/>
+      <AgentBadge configuration={configuration} providers={providers} custom={task.configurationMode === 'override'}
+        role={activeTask?.id === task.id ? activeRun?.role : undefined}/>
       <span>{providerNames[configuration.provider]}</span>
       {revision !== undefined && <span className="task-revision-marker">{current ? 'Current revision' : 'Earlier revision'} · {revision}</span>}
       {parent && <button className="parent-link" onClick={() => onOpenTask(parent.id)}>Part of {parent.title} <Icon name="arrow" size={12}/></button>}
     </div>
     {current && activeTask && task.stage !== 'cancelled' ? <div className="task-header-live">
-      <span className="status-dot blue"/>
-      <div><strong>{activeRun ? roles[activeRun.role] : stageNames[activeTask.stage]}{activeAgent && ` · ${providerNames[activeAgent.provider]}`}</strong>
+      {activeRun ? <UsageRoleAvatar role={activeRun.role} size={22} active/> : <span className="status-dot blue"/>}
+      <div><strong>{activeRun ? roleName(activeRun.role) : stageNames[activeTask.stage]}{activeAgent && ` · ${providerNames[activeAgent.provider]}`}</strong>
         {liveAction && <span className="task-live-action" title={liveAction}>{liveAction}</span>}
       </div>
       <span className="task-live-phase">{stageNames[activeTask.stage]}{lastUpdateAt && <> · <time dateTime={lastUpdateAt}>{timeLabel(lastUpdateAt)}</time></>}</span>

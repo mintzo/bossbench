@@ -1,4 +1,4 @@
-import type { ActivityEntry, ProjectRecipe, ProjectView, Task, TaskActivity } from '../../contracts/src/index';
+import type { ActivityEntry, ProjectRecipe, ProjectView, RunRole, Task, TaskActivity } from '../../contracts/src/index';
 import { nextTaskAgentRole, taskAgentConfiguration } from '../../contracts/src/agents';
 import { hasRunningTickets, needsAnswer, needsAttention } from './model';
 
@@ -99,6 +99,7 @@ export interface FeedEvent {
   at: string;
   label: string;
   detail?: string;
+  role?: RunRole;
   category: 'activity' | 'active' | 'errors' | 'decisions' | 'completions';
   tone: 'blue' | 'green' | 'amber' | 'red' | 'slate' | 'violet';
   icon: 'activity' | 'check' | 'alert' | 'clock' | 'code' | 'branch' | 'flask' | 'chat' | 'retry' | 'spark';
@@ -117,7 +118,7 @@ export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
       const running = entry.status === 'running';
       const milestone = entry.status === 'complete' && (entry.kind === 'check' || entry.kind === 'capture' || !!entry.role && !entry.kind && !entry.parentId);
       events.push({
-        id: entry.id, project, task, at: entry.updatedAt, label: activityLabel(entry),
+        id: entry.id, project, task, at: entry.updatedAt, label: activityLabel(entry), role: entry.role,
         detail: entry.kind === 'check' || /^(Editing|Writing) file/.test(entry.label) ? entry.detail : undefined,
         category: failed ? 'errors' : running ? 'active' : milestone ? 'completions' : 'activity',
         tone: failed ? 'red' : running ? 'blue' : milestone ? 'green' : 'slate',
@@ -129,7 +130,7 @@ export function projectFeed(projects: readonly ProjectView[]): FeedEvent[] {
       const run = task.runs.findLast(candidate => candidate.status === 'running');
       const at = activity?.lastEventAt ?? run?.startedAt ?? (transition?.state === 'working' ? transition.at : undefined);
       if (at) {
-        events.push({ id: `${task.id}-working`, project, task, at, label: currentAction(task, activity, project.recipe).label, category: 'active', tone: 'blue', icon: 'activity' });
+        events.push({ id: `${task.id}-working`, project, task, at, label: currentAction(task, activity, project.recipe).label, role: run?.role, category: 'active', tone: 'blue', icon: 'activity' });
       }
     }
     let awaitingResume = false;

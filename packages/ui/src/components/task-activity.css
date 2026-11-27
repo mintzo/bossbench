@@ -184,3 +184,20 @@
 .task-activity .raw-logs > section + section {
   margin-block-start: 18px;
 }
+
+.activity-role-icon {
+  display: inline-flex;
+  margin-inline-end: 5px;
+  vertical-align: -2px;
+}
+
+.activity-group[data-selected] {
+  border-color: var(--palette-accent-border, #b4c7ed);
+  background: var(--palette-accent-soft, #f5f8ff);
+}
+
+.activity-group > summary:focus-visible {
+  outline: 2px solid var(--palette-accent, #3156dc);
+  outline-offset: 2px;
+  border-radius: 6px;
+}

@@ -1,5 +1,5 @@
 import React, { useId } from 'react';
-import type { AgentConfig, ProjectView, ProviderStatus, Task, TaskActivity } from '../../../contracts/src/index';
+import type { AgentConfig, ProjectView, ProviderStatus, RunRole, Task, TaskActivity } from '../../../contracts/src/index';
 import { inProgressSince, providerNames } from '../model';
 import { currentAction, heartbeatMissing, relativeTime, taskConfiguration } from '../operations';
 import { summarizeRuns } from '../usage';
@@ -12,10 +12,11 @@ import './active-operation.css';
 
 const tokenFormat = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 
-export function OperationIdentity({ configuration, providers = [], custom, onOpen }: {
+export function OperationIdentity({ configuration, providers = [], custom, role, onOpen }: {
   configuration: AgentConfig;
   providers?: ProviderStatus[];
   custom?: boolean;
+  role?: RunRole;
   onOpen: () => void;
 }) {
   const provider = providers.find(item => item.id === configuration.provider);
@@ -24,7 +25,7 @@ export function OperationIdentity({ configuration, providers = [], custom, onOpe
   const modelName = model?.name || modelId;
 
   return <div className="operation-identity">
-    <AgentBadge configuration={configuration} providers={providers} custom={custom} onClick={onOpen}/>
+    <AgentBadge configuration={configuration} providers={providers} custom={custom} role={role} onClick={onOpen}/>
     <strong>{providerNames[configuration.provider]}</strong>
     {modelName && <span className="operation-model" title={modelName}>{modelName}</span>}
   </div>;
@@ -88,7 +89,7 @@ export function ActiveOperation({ task, project, providers, now, connected, onOp
     </div>
     <h3 id={titleId}><button type="button" className="card-title" onClick={onOpen}>{task.title}</button></h3>
     <div className="active-operation-meta">
-      <OperationIdentity configuration={configuration} providers={providers} custom={task.configurationMode === 'override'} onOpen={onOpen}/>
+      <OperationIdentity configuration={configuration} providers={providers} custom={task.configurationMode === 'override'} role={task.runs.findLast(run => run.status === 'running')?.role} onOpen={onOpen}/>
       <span className="active-operation-project" title={project.name}><Icon name="folder" size={13}/>{project.name}</span>
     </div>
     <LiveOperationDetails task={task} activity={activity} action={action} now={now} live={live} connected={connected} onOpenActivity={onOpenActivity}/>

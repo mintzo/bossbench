@@ -97,8 +97,8 @@ try {
   await page.getByRole('tab', { name: 'Review', exact: true }).click();
   await page.getByText(/^Included ticket revisions/).click();
   await expect(page.getByText('Approving and applying this result accepts these exact ticket revisions.', { exact: true })).toBeVisible();
-  await page.getByRole('tab', { name: 'Usage', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Feature usage', exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Intelligence', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Feature intelligence', exact: true })).toBeVisible();
   await capture('05-combined-evidence');
   await page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Changes applied', exact: true })).toBeVisible({timeout:120000});

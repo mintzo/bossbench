@@ -1,0 +1,32 @@
+:root {
+  --role-boss: #5380e3;
+  --role-worker: #168c89;
+  --role-reviewer: #9262cd;
+  --role-integrator: #b77615;
+}
+
+:root[data-color-scheme='dark'] {
+  --role-boss: #8dafff;
+  --role-worker: #59c9bc;
+  --role-reviewer: #bc99ef;
+  --role-integrator: #e4b364;
+}
+
+.usage-role-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: color-mix(in srgb, currentColor 9%, var(--surface));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .usage-role-avatar[data-active='true'] {
+    animation: role-active-pulse 2.6s ease-out infinite;
+  }
+  @keyframes role-active-pulse {
+    0%, 22% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 24%, transparent); }
+    80%, 100% { box-shadow: 0 0 0 5px transparent; }
+  }
+}

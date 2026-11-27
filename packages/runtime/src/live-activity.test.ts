@@ -8,7 +8,8 @@ import { BossbenchRuntime } from './index.js';
 
 class ObservedProvider extends FakeAdapter {
   requests: AgentRunRequest[] = [];
-  paused?: AgentRunRequest;
+  private workerDidStart!: (request: AgentRunRequest) => void;
+  readonly workerStarted = new Promise<AgentRunRequest>(resolve => { this.workerDidStart = resolve; });
   release?: () => void;
   override async run(request: AgentRunRequest) {
     this.requests.push(request);
@@ -17,7 +18,8 @@ class ObservedProvider extends FakeAdapter {
         const abort = () => { request.signal?.removeEventListener('abort', abort); reject(new Error('Interrupted')); };
         this.release = () => { request.signal?.removeEventListener('abort', abort); resolve(); };
         request.signal?.addEventListener('abort', abort, { once: true });
-        this.paused = request;
+        if (request.signal?.aborted) abort();
+        else this.workerDidStart(request);
       });
     }
     return super.run(request);
@@ -36,15 +38,14 @@ describe('live ticket observations', () => {
   afterEach(async () => { await runtime.shutdown(); await rm(root, { recursive: true, force: true }); });
   async function start() {
     const taskId = (await send({ type: 'createTask', projectId, description: 'Prepare a nonvisual written report.', start: true })).projects[0].tasks.at(-1)!.id;
-    await vi.waitFor(() => expect(provider.paused).toBeDefined(), { timeout: 10000 });
-    return taskId;
+    return { taskId, request: await provider.workerStarted };
   }
   it('streams observations without extra provider calls, saved revisions, or prompt content', async () => {
-    const taskId = await start();
+    const { taskId, request } = await start();
     const before = (await runtime.snapshot()).projects[0];
     const notifications: unknown[] = []; const unsubscribe = runtime.subscribe(snapshot => notifications.push(snapshot));
-    for (let i = 0; i < 200; i++) provider.paused!.onEvent!({ type: 'progress', text: 'Private response text' });
-    provider.paused!.onEvent!({ type: 'tool', activity: { id: 'shell', label: 'Running command', detail: 'npm test', status: 'running' } });
+    for (let i = 0; i < 200; i++) request.onEvent!({ type: 'progress', text: 'Private response text' });
+    request.onEvent!({ type: 'tool', activity: { id: 'shell', label: 'Running command', detail: 'npm test', status: 'running' } });
     await vi.waitFor(() => expect(notifications.length).toBeGreaterThan(0), { timeout: 2000 });
     const during = (await runtime.snapshot()).projects[0]; unsubscribe();
     expect(during.revision).toBe(before.revision);
@@ -58,16 +59,21 @@ describe('live ticket observations', () => {
     const done = (await runtime.snapshot()).projects[0];
     expect(done.tasks[0].stage).toBe('results');
     expect(done.taskActivity![taskId].entries.some(entry => entry.status === 'running')).toBe(false);
-    expect(done.taskActivity![taskId].entries.some(entry => entry.label === 'Running project command' && entry.status === 'complete')).toBe(true);
+    const task = done.tasks[0];
+    const check = task.result!.checks[0];
+    const command = task.timing!.commands.find(item => item.id === check.commandTimingId);
+    expect(command).toMatchObject({ category: 'check', status: 'complete', environment: { platform: process.platform, arch: process.arch } });
+    expect(done.taskActivity![taskId].entries.find(entry => entry.id === command?.id)).toMatchObject({ label: 'Running project command', status: 'complete', output: check.output });
+    const setup = task.timing!.commands.find(item => item.category === 'setup' && item.command.startsWith('node '));
+    expect(done.taskActivity![taskId].entries.find(entry => entry.id === setup?.id)?.output).toContain('setup');
     expect(provider.requests.map(request => request.role)).toEqual(['boss', 'worker', 'reviewer']);
     expect(provider.requests.some(request => JSON.stringify(request.context).includes('taskActivity'))).toBe(false);
     await runtime.shutdown();
     runtime = new BossbenchRuntime({ dataDirectory: join(root, 'data'), adapters: [provider] }); await runtime.initialize();
     expect((await runtime.snapshot()).projects[0].taskActivity).toEqual({});
-  });
+  }, 60_000);
   it('stops activity on cancellation and ignores late events', async () => {
-    const taskId = await start();
-    const request = provider.paused!;
+    const { taskId, request } = await start();
     request.onEvent!({ type: 'tool', activity: { id: 'read', label: 'Reading file', status: 'running' } });
     await send({ type: 'cancelTask', projectId, taskId }); await runtime.waitForIdle();
     request.onEvent!({ type: 'tool', activity: { id: 'late', label: 'Late update', status: 'running' } });

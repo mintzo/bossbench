@@ -2,6 +2,7 @@ import React from 'react';
 import { relativeTime, type FeedEvent } from '../operations';
 import { motionTiming, reducedMotionQuery } from '../motion';
 import { Icon } from './primitives';
+import { roleName, UsageRoleAvatar } from './UsageRole';
 import type { OpenProjectTask } from './Operations';
 
 const eventKey = (event: FeedEvent) => `${event.project.id}/${event.task.id}/${event.id}`;
@@ -110,7 +111,9 @@ export class LiveFeedList extends React.Component<Props, Record<string, never>, 
         return <li key={eventKey(event)} data-event-key={eventKey(event)} data-group-start={groupStart}>
           {groupStart && <span className="feed-group-title" title={context}>{context}</span>}
           <button type="button" className="feed-event" data-recent={recent} onClick={() => onOpen(event.project.id, event.task.id, true)}>
-            <span className="feed-event-mark" data-tone={event.tone}><Icon name={event.icon} size={15}/></span>
+            {event.role && event.category !== 'errors'
+              ? <span className="feed-event-role" title={roleName(event.role)}><UsageRoleAvatar role={event.role} size={26}/><span className="sr-only">{roleName(event.role)}</span></span>
+              : <span className="feed-event-mark" data-tone={event.tone}><Icon name={event.icon} size={15}/></span>}
             <span className="feed-copy">
               <strong>{event.label}</strong><span className="sr-only">{context}</span>
               {event.detail && <code title={event.detail}>{event.detail}</code>}

@@ -20,7 +20,7 @@ export class PreparationFailure extends Error {
 /** Setup is owned by the runtime, before implementation and verification. */
 export class WorkspacePreparation {
   private customPrepared = new Map<string, string>();
-  constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => Promise<((status: 'complete' | 'failed' | 'interrupted') => Promise<void>) | undefined>) {}
+  constructor(private directory: string, private processes: ProcessResources, private observe?: (lease: ResourceLease, command: CommandSpec) => Promise<((status: 'complete' | 'failed' | 'interrupted', output?: string) => Promise<void>) | undefined>) {}
 
   async refreshNpmLockfile(workspace: string, lease: ResourceLease, signal: AbortSignal, timeoutMs: number): Promise<void> {
     // Resolve within the existing manifest constraints; lifecycle scripts and
@@ -56,11 +56,17 @@ export class WorkspacePreparation {
 
   async prepare(workspace: string, recipe: ProjectRecipe, lease: ResourceLease, signal?: AbortSignal, timeoutMs = recipe.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS): Promise<void> {
     let failedCommand:CommandSpec|undefined;let automaticInstall=false;
-    const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv) => {
+    const run = async (command: CommandSpec, env?: NodeJS.ProcessEnv, configured = false) => {
       failedCommand=command;
       const finish = await this.observe?.(lease, command);
-      try { const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs }); await finish?.('complete'); return output; }
-      catch (error) { await finish?.(signal?.aborted ? 'interrupted' : 'failed'); throw error; }
+      try {
+        const output = await this.processes.run({ command, cwd: workspace, lease, signal, env, timeoutMs });
+        await finish?.('complete', configured ? output : undefined);
+        return output;
+      } catch (error) {
+        await finish?.(signal?.aborted ? 'interrupted' : 'failed', configured ? String(error) : undefined);
+        throw error;
+      }
     };
     try {
       const packageText = await optionalFile(join(workspace, 'package.json'));
@@ -97,7 +103,7 @@ export class WorkspacePreparation {
         const location = `${lease.id}:${workspace}`;
         if (this.customPrepared.get(location) !== key) {
           this.customPrepared.delete(location);
-          for (const command of recipe.prepare) await run(command);
+          for (const command of recipe.prepare) await run(command, undefined, true);
           this.customPrepared.set(location, key);
         }
       }

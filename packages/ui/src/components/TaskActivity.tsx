@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { CheckResult, Task, TaskActivity } from '../../../contracts/src/index';
 import { hasRunningTickets, providerNames, taskStatus } from '../model';
 import { heartbeatMissing } from '../operations';
 import { groupTaskEvents, implementationRetries, readableEvent, runRoles, runStatuses, taskTimeline, type TimelineEvent } from '../task-timeline';
+import { UsageRoleIcon, roleColor } from './UsageRole';
 import './task-activity.css';
 
 export function elapsedActivity(at: string, now: number): string {
@@ -102,7 +103,7 @@ function Highlights({ events }: { events: readonly TimelineEvent[] }) {
   </section>;
 }
 
-function AllEvents({ events }: { events: readonly TimelineEvent[] }) {
+function AllEvents({ events, selectedRunId }: { events: readonly TimelineEvent[]; selectedRunId?: string }) {
   const groups = groupTaskEvents(events);
   return <section className="activity-history">
     <h3>Task history</h3>
@@ -110,8 +111,12 @@ function AllEvents({ events }: { events: readonly TimelineEvent[] }) {
     {groups.map(group => {
       const run = group.run;
       const config = run?.actualConfiguration ?? run?.configuration;
-      return <details className="activity-group" key={group.id} open={!run || run.status === 'running' ? true : undefined}>
-        <summary>{run ? `${runRoles[run.role]} run` : 'Task events'}
+      const selected = run !== undefined && run.id === selectedRunId;
+      return <details className="activity-group" key={group.id} data-selected={selected || undefined}
+        open={selected || !run || run.status === 'running' ? true : undefined}>
+        <summary data-run-start={selected && group.events.some(event => event.id === `start-${run.id}`) || undefined}>
+          {run && <i className="activity-role-icon" style={{ color: roleColor(run.role) }}><UsageRoleIcon role={run.role} size={14}/></i>}
+          {run ? `${runRoles[run.role]} run` : 'Task events'}
           {config && <span>{[providerNames[config.provider], config.model, config.effort].filter(Boolean).join(' · ')}</span>}
           {run && <span className="activity-event-status" data-status={runStatuses[run.status]}>{runStatuses[run.status]}</span>}
           <EventTime at={group.events[0]!.at}/>
@@ -143,13 +148,26 @@ function RawLogs({ checks, events }: { checks: CheckResult[]; events: readonly T
 
 const views = ['Highlights', 'All events', 'Raw logs'] as const;
 
-export function TaskActivityPanel({ task, tasks, activity, checks = [], active }: {
-  task: Task; tasks?: readonly Task[]; activity?: TaskActivity; checks?: CheckResult[]; active: boolean;
+export function TaskActivityPanel({ task, tasks, activity, checks = [], active, initialRunId }: {
+  task: Task; tasks?: readonly Task[]; activity?: TaskActivity; checks?: CheckResult[]; active: boolean; initialRunId?: string;
 }) {
-  const [view, setView] = useState<typeof views[number]>('Highlights');
+  const [view, setView] = useState<typeof views[number]>(initialRunId ? 'All events' : 'Highlights');
+  const panel = useRef<HTMLElement>(null);
+  const shouldFocus = useRef(!!initialRunId);
+  useEffect(() => {
+    if (!active || view !== 'All events' || !shouldFocus.current) return;
+    const frame = requestAnimationFrame(() => {
+      const summary = panel.current?.querySelector<HTMLElement>('summary[data-run-start]');
+      if (!summary) return;
+      shouldFocus.current = false;
+      summary.focus({ preventScroll: true });
+      summary.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, view]);
   if (!active) return null;
   const events = taskTimeline(task, activity);
-  return <section className="task-activity">
+  return <section ref={panel} className="task-activity">
     <div className="activity-switch" role="group" aria-label="Activity view">
       {views.map(label => <button type="button" key={label} aria-pressed={view === label} onClick={() => setView(label)}>{label}</button>)}
     </div>
@@ -157,7 +175,7 @@ export function TaskActivityPanel({ task, tasks, activity, checks = [], active }
       <ActivityContents task={task} tasks={tasks} activity={activity}/>
       <Highlights events={events}/>
     </>}
-    {view === 'All events' && <AllEvents events={events}/>}
+    {view === 'All events' && <AllEvents events={events} selectedRunId={initialRunId}/>}
     {view === 'Raw logs' && <RawLogs checks={checks} events={events}/>}
   </section>;
 }

@@ -164,6 +164,11 @@
   color: var(--palette-muted, #556881);
   background: var(--palette-surface-muted, #edf1f7);
 }
+.feed-event-role {
+  display: inline-flex;
+  position: relative;
+  z-index: 2;
+}
 .feed-event-mark[data-tone='blue'] { color: var(--palette-accent, #284fcd); background: var(--palette-accent-soft, #e5edff); }
 .feed-event-mark[data-tone='green'] { color: var(--palette-success, #24734f); background: var(--palette-success-soft, #e8f5ee); }
 .feed-event-mark[data-tone='amber'] { color: var(--palette-warning, #855419); background: var(--palette-warning-soft, #fff1db); }
