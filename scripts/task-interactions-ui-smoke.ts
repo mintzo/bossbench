@@ -97,6 +97,14 @@ try {
   const usageTab = drawer.getByRole('tab', { name: 'Intelligence', exact: true });
   const settings = drawer.getByRole('button', { name: 'Task configuration', exact: true });
   await expect(resultTab).toHaveAttribute('aria-selected', 'true');
+  const header = drawer.locator('.task-drawer-header');
+  for (const tab of [briefTab, activityTab, usageTab, resultTab]) {
+    await tab.click();
+    await expect(header.getByRole('heading', { name: finishedTask!.title, exact: true })).toBeVisible();
+    await expect(header.getByRole('img', { name: /^Demo agent · / })).toBeVisible();
+    await expect(header.getByText('Demo agent', { exact: true })).toBeVisible();
+    await expect(header.getByRole('list', { name: 'Task lifecycle' })).toBeVisible();
+  }
   await resultTab.focus();
   await page.keyboard.press('ArrowRight');
   await expect(activityTab).toBeFocused();
@@ -156,13 +164,28 @@ try {
   await expect(selectedRun).toBeFocused();
   await expect(selectedRun).toContainText('Implementation run');
   await usageTab.click();
+  const settleHeader = () => header.evaluate(async element => {
+    const transitions = element.getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition);
+    await Promise.all(transitions.map(transition => transition.finished));
+  });
+  await usagePanel.evaluate(panel => { panel.scrollTop = 0; });
+  await expect(drawer).not.toHaveClass(/studio-scrolled/);
+  await settleHeader();
   const tabListPosition = await tabList.boundingBox();
   const completePosition = await completeButton.boundingBox();
   assert(tabListPosition && completePosition);
   await usagePanel.evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
-  assert(await usagePanel.evaluate(panel => panel.scrollTop) > 0);
-  assert.deepEqual(await tabList.boundingBox(), tabListPosition);
+  await expect(drawer).toHaveClass(/studio-scrolled/);
+  await settleHeader();
+  const compactTabs = await tabList.boundingBox();
+  assert(compactTabs && compactTabs.y < tabListPosition.y);
+  await usagePanel.evaluate(panel => { panel.scrollTop = 160; });
+  assert.deepEqual(await tabList.boundingBox(), compactTabs);
   assert.deepEqual(await completeButton.boundingBox(), completePosition);
+  await usagePanel.evaluate(panel => { panel.scrollTop = 0; });
+  await expect(drawer).not.toHaveClass(/studio-scrolled/);
+  await settleHeader();
+  assert.deepEqual(await tabList.boundingBox(), tabListPosition);
   await closeDrawer();
 
   const menu = card.locator('.card-menu');

@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentConfig, ProjectView, ProviderStatus, RecoveryAction, Task } from '../../../contracts/src/index';
 import { canComplete, canMoveToBacklog, canStartTask, hasRunningTickets, isTicketComplete, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { TaskSchedulingSection } from '../scheduling';
@@ -10,7 +10,7 @@ import { RecoveryPanel } from './RecoveryPanel';
 import { TaskActivityPanel } from './TaskActivity';
 import { attentionType, reassessingRepair, repairProgress } from '../recovery';
 import { TaskBrief } from './TaskBrief';
-import { ReviewLifecycle, IntegrationSummary } from './ReviewLifecycle';
+import { IntegrationSummary } from './ReviewLifecycle';
 import type { ReviewReference } from '../../../contracts/src/presentation';
 import { TaskDetailHeader } from './TaskDetailHeader';
 import { AttentionBadge } from './AttentionBadge';
@@ -53,11 +53,29 @@ export function TaskDetail(props: Props) {
       task.result || task.stage === 'complete' ? 'result' : 'overview';
   const activeTab = selectedTab ?? defaultTab;
   const tabsId = useId();
-  const [reviewScrolled, setReviewScrolled] = useState(false);
+  const [scrolledPanels, setScrolledPanels] = useState<Partial<Record<TaskDetailTab | 'configuration', boolean>>>({});
+  const visiblePanel = useRef<HTMLDivElement>(null);
   const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackTrigger = useRef<HTMLButtonElement>(null);
-  const briefBody = useRef<HTMLDivElement>(null);
   const [showConfiguration, setShowConfiguration] = useState(false);
+  const section = showConfiguration ? 'configuration' : activeTab;
+  const headerCollapsed = !!scrolledPanels[section];
+
+  function syncHeaderWithScroll() {
+    const panel = visiblePanel.current;
+    if (!panel) return;
+    const top = panel.scrollTop;
+    const collapsed = top > 2;
+    if (headerCollapsed === collapsed) return;
+    if (collapsed) {
+      // A short panel must have enough scroll left after the extra header rows fold away.
+      const details = panel.parentElement?.querySelector('.studio-header-details');
+      if (top < Math.max(100, (details?.clientHeight ?? 0) + 36)) return;
+    }
+    setScrolledPanels(previous => ({ ...previous, [section]: collapsed }));
+  }
+  useLayoutEffect(syncHeaderWithScroll, [section]);
+
   const tabId = (tab: TaskDetailTab) => `${tabsId}-tab-${tab}`;
   const [draft, setDraft] = useState<{ resultId: string; text: string; references: string[] }>();
   const [selectedId, setSelectedId] = useState<string | null>(props.initialResultId ?? null);
@@ -113,7 +131,7 @@ export function TaskDetail(props: Props) {
       return;
     }
     focusTab('overview');
-    requestAnimationFrame(() => { if (briefBody.current) briefBody.current.scrollTop = 0; });
+    requestAnimationFrame(() => { if (visiblePanel.current) visiblePanel.current.scrollTop = 0; });
   }
 
   const decisions = task.answers.length > 0 && <section className="detail-section"><h2>Decisions</h2>
@@ -263,7 +281,9 @@ export function TaskDetail(props: Props) {
     {current && task.stage === 'complete' && archiveButton}
   </>;
   const configurationId = `${tabsId}-configuration`;
-  return <Modal drawer embedded={props.embedded} title="Task details" heading={reviewVisible && result ? <span className="studio-breadcrumb"><Icon name="grid" size={14}/>{project.name}<span>/</span>Review Studio</span> : undefined} onClose={onClose} className={`task-workspace${reviewVisible && result ? ' studio-workspace' : ''}${reviewVisible && reviewScrolled ? ' studio-scrolled' : ''}${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
+  return <Modal drawer embedded={props.embedded} title="Task details" onClose={onClose}
+    heading={<span className="studio-breadcrumb"><Icon name="grid" size={14}/>{project.name}<span aria-hidden="true">/</span>Task details</span>}
+    className={`task-workspace studio-workspace${headerCollapsed ? ' studio-scrolled' : ''}${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
     <div className="task-window-actions">
       <button type="button" className="secondary-button small" onClick={props.onAskBoss}><Icon name="chat" size={15}/>Ask Boss</button>
       <button type="button" className="icon-button" title="Task configuration" aria-label="Task configuration" aria-expanded={showConfiguration}
@@ -274,10 +294,9 @@ export function TaskDetail(props: Props) {
   }>
     {archiving && (task.parentTaskId || !['cancelled', 'complete'].includes(task.stage)) && <p role="status">Archiving…</p>}
     {props.archiveError && <p className="detail-error" role="alert">{props.archiveError}</p>}
-    <TaskDetailHeader fileCount={fileCount && fileCount.resultId === result?.id ? fileCount : undefined} compact={!!result && reviewVisible} task={task} project={project} providers={providers} children={children} parent={parent} result={result}
+    <TaskDetailHeader fileCount={fileCount && fileCount.resultId === result?.id ? fileCount : undefined} collapsed={headerCollapsed} task={task} project={project} providers={providers} children={children} parent={parent} result={result}
       revision={result ? revisions.findIndex(revision => revision.id === result.id) + 1 : undefined}
       current={current} reviewable={ready} now={props.now ?? Date.now()} onAttention={openIssue} onOpenTask={onOpenTask}/>
-    {reviewVisible && current && result && <ReviewLifecycle task={task}/>}
     <div className="task-drawer-tabs" role="tablist" aria-label="Task sections" hidden={showConfiguration}>
       {taskTabs.map(([tab, label], index) => <button key={tab} type="button" role="tab"
         id={tabId(tab)} aria-controls={`${tabsId}-panel-${tab}`} aria-selected={activeTab === tab}
@@ -298,15 +317,12 @@ export function TaskDetail(props: Props) {
     </div>
     {taskTabs.map(([tab]) => <div key={tab} className="drawer-body task-drawer-body"
       role="tabpanel" id={`${tabsId}-panel-${tab}`} aria-labelledby={tabId(tab)}
-      onScroll={tab === 'result' ? event => {
-        const top = event.currentTarget.scrollTop;
-        if (top > 100) setReviewScrolled(true);
-        else if (top === 0) setReviewScrolled(false);
-      } : undefined}
-      ref={tab === 'overview' ? briefBody : undefined} tabIndex={0} hidden={activeTab !== tab || showConfiguration}>
+      onScroll={section === tab ? syncHeaderWithScroll : undefined}
+      ref={section === tab ? visiblePanel : undefined} tabIndex={0} hidden={activeTab !== tab || showConfiguration}>
       {panels[tab]}
     </div>)}
-    <div className="drawer-body task-drawer-body task-settings-panel" role="region" aria-label="Task configuration" tabIndex={0} id={configurationId} hidden={!showConfiguration}>
+    <div className="drawer-body task-drawer-body task-settings-panel" role="region" aria-label="Task configuration" tabIndex={0} id={configurationId}
+      ref={showConfiguration ? visiblePanel : undefined} onScroll={showConfiguration ? syncHeaderWithScroll : undefined} hidden={!showConfiguration}>
       <h2>Task configuration</h2>
       <TaskConfiguration task={task} project={project} providers={providers} busy={busy} onSave={onConfiguration}/>
       <TaskSchedulingSection task={task} project={project} busy={busy} onSave={onScheduling}/>

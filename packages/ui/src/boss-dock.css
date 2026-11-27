@@ -61,5 +61,4 @@
 @container task-space (max-width: 510px) {
   .task-drawer-footer { flex-wrap: wrap; }
   .task-drawer-tabs { overflow-x: auto; }
-  .task-header-metrics { gap: 5px; }
 }

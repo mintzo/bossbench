@@ -3,8 +3,10 @@ import type { RunRecord, RunRole, TaskTiming } from '../../../contracts/src/inde
 import { providerNames } from '../model';
 import { runRoles, runStatuses } from '../task-timeline';
 import { distinctRuns, duration } from '../usage';
-import { Icon } from './primitives';
-import { roleColor, roleName, UsageRoleIcon } from './UsageRole';
+import { traceResult } from '../trace-result';
+import { AgentIcon } from './AgentIcon';
+import { Icon, type IconName } from './primitives';
+import { roleColor, roleName, UsageRoleAvatar, UsageRoleIcon } from './UsageRole';
 import { useAnchoredTooltip } from './useAnchoredTooltip';
 import './usage-timeline.css';
 
@@ -60,6 +62,55 @@ function openCommand(record: RuntimeCommand) {
   execution.scrollIntoView({ block: 'center' });
 }
 
+const statusIcons: Record<RunRecord['status'], IconName> = { running: 'play', complete: 'check', failed: 'alert', interrupted: 'stop' };
+const dateTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+
+function TraceMetric({ label, value, icon }: { label: string; value: string; icon: IconName }) {
+  return <div><dt><Icon name={icon} size={12}/>{label}</dt><dd>{value}</dd></div>;
+}
+
+function TraceDetails({ interval, time }: { interval: Interval; time: string }) {
+  const { record, start, end, timed } = interval;
+  const run = 'role' in record ? record : undefined;
+  const command = 'command' in record ? record : undefined;
+  const config = run?.actualConfiguration ?? run?.configuration;
+  const model = run?.actualConfiguration?.model ?? run?.usage?.model ?? run?.configuration.model;
+  const result = traceResult(run?.summary);
+  const tokens = run?.usage?.totalTokens;
+  const range = record.finishedAt && timed ? dateTime.formatRange(start, end) : dateTime.format(start);
+  return <div className="trace-detail-card">
+    <div className="trace-detail-heading">
+      {run ? <UsageRoleAvatar role={run.role} size={34}/> : <i className="trace-runtime-icon"><Icon name="terminal" size={17}/></i>}
+      <div className="trace-detail-identity">
+        <span>{run ? roleName(run.role) : 'Runtime'}</span>
+        <strong>{run ? runRoles[run.role] : command?.command}</strong>
+      </div>
+      <span className="trace-detail-status" data-status={record.status}><Icon name={statusIcons[record.status]} size={11}/>{runStatuses[record.status]}</span>
+    </div>
+    {config && <div className="trace-detail-provider">
+      <AgentIcon provider={config.provider} size={16}/><strong>{providerNames[config.provider]}</strong>
+      <span>{model || 'Provider default model'}</span>
+    </div>}
+    <dl className="trace-detail-metrics">
+      <TraceMetric icon="clock" label="Duration" value={time}/>
+      {run && <>
+        <TraceMetric icon="grid" label={run.usage?.status === 'partial' ? 'Partial tokens' : 'Tokens'} value={tokens === undefined ? 'Unreported' : tokens.toLocaleString()}/>
+        <TraceMetric icon="spark" label="Effort" value={config?.effort === 'xhigh' ? 'XHigh' : config?.effort || 'Unreported'}/>
+      </>}
+      {command && <TraceMetric icon="terminal" label="Stage" value={command.category}/>}
+      {command?.environment && <TraceMetric icon="settings" label="Environment" value={`${command.environment.platform} · ${command.environment.arch}`}/>}
+    </dl>
+    {result && <div className="trace-detail-result">
+      <span className="trace-result-label"><Icon name="chat" size={12}/>Run result</span>
+      {result.title && <strong>{result.title}</strong>}
+      {result.text && <p>{result.text}</p>}
+      {result.facts && result.facts.length > 0 && <ul>{result.facts.map(fact => <li key={fact}>{fact}</li>)}</ul>}
+      {result.question && <p className="trace-result-question"><Icon name="chat" size={12}/>{result.question}</p>}
+    </div>}
+    <div className="trace-detail-time"><Icon name="clock" size={12}/><time dateTime={record.startedAt}>{range}{record.status === 'running' && !record.finishedAt && ' – now'}</time></div>
+  </div>;
+}
+
 function TraceBlock({ interval, from, span, onOpenRun }: {
   interval: Interval; from: number; span: number; onOpenRun?: (id: string) => void;
 }) {
@@ -69,7 +120,6 @@ function TraceBlock({ interval, from, span, onOpenRun }: {
   const label = 'command' in record ? record.command : runRoles[record.role];
   const time = timed ? duration(end - start) : 'Finish unavailable';
   const status = runStatuses[record.status];
-  const config = 'configuration' in record ? record.actualConfiguration ?? record.configuration : undefined;
   const offset = span ? (start - from) / span * 100 : 0;
   const width = span ? (end - start) / span * 100 : 0;
   const style = {
@@ -84,17 +134,7 @@ function TraceBlock({ interval, from, span, onOpenRun }: {
       onClick={() => { dismiss(); if ('command' in record) openCommand(record); else onOpenRun?.(record.id); }}>
       <span className="usage-trace-bar-label">{time}</span>
     </button>
-    {tooltip(<>
-      <strong>{label}</strong>
-      <span>{status} · {time}</span>
-      <time dateTime={record.startedAt}>{new Date(start).toLocaleString()} {record.finishedAt && timed && <>– {new Date(end).toLocaleTimeString()}</>}</time>
-      {'role' in record && config && <>
-        <span>{providerNames[config.provider]} · {record.actualConfiguration?.model || record.usage?.model || config.model || 'Provider default model'}</span>
-        <span>{config.effort ? `${config.effort} effort` : 'Effort unreported'} · {record.usage?.totalTokens !== undefined ? `${record.usage.totalTokens.toLocaleString()} tokens${record.usage.status === 'partial' ? ' (partial)' : ''}` : 'Tokens unreported'}</span>
-        {record.summary && <p>{record.summary}</p>}
-      </>}
-      {'command' in record && <span>Runtime {record.category}</span>}
-    </>, 'usage-trace-tooltip')}
+    {tooltip(<TraceDetails interval={interval} time={time}/>, 'usage-trace-tooltip')}
   </>;
 }
 
