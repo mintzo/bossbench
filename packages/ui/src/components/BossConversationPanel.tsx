@@ -6,6 +6,7 @@ import { providerNames, timeLabel } from '../model';
 import { agentConfigurationIssue } from './AgentFields';
 import { BossActivity } from './BossActivity';
 import { BossComposer } from './BossComposer';
+import { BossMessageContent } from './BossMessageContent';
 import { BossCore, bossStateLabels, bossCoreState, conversationState } from './BossCore';
 import { BossExecution, BossTaskLinks, type BossActionControls } from './BossExecution';
 import { BossHome } from './BossHome';
@@ -60,19 +61,6 @@ function ThreadHistory({ project, current, onSelect }: { project: ProjectView; c
 }
 function threadLabel(thread?: BossThread) {
   return thread?.kind === 'task' ? 'Task conversation' : thread?.kind === 'decision' ? 'Decision conversation' : 'Project conversation';
-}
-
-function MessageText({ content, project, onOpenTask }: { content: string; project: ProjectView; onOpenTask: (id: string) => void }) {
-  const parts: React.ReactNode[] = [];
-  let start = 0;
-  for (const match of content.matchAll(/(?:^|(?<=[\s([{,]))[@#](?:task:)?([\w-]+)\b/gi)) {
-    const value = match[1].toLowerCase();
-    const task = project.tasks.find(item => item.id.toLowerCase() === value || item.ticketId.toLowerCase() === value);
-    if (!task) continue;
-    parts.push(content.slice(start, match.index), <button className="boss-inline-ref" key={match.index} onClick={() => onOpenTask(task.id)} title={task.id}>@{task.title}</button>);
-    start = match.index + match[0].length;
-  }
-  return <div className="chat-message-content">{parts}{content.slice(start)}</div>;
 }
 
 interface Props extends BossActionControls {
@@ -186,7 +174,7 @@ function BossWorkspace({ project, providers, busy, conversationId, onClose, onSe
         {messages.map(entry => <React.Fragment key={entry.id}>
           <article className={`chat-message chat-${entry.role}`} data-message-id={entry.id} aria-label={entry.role === 'user' ? 'Your message' : 'Boss reply'}>
             <div className="chat-message-heading">{entry.role === 'assistant' && <BossCore size={20} state="online"/>}<strong>{entry.role === 'user' ? 'You' : 'Boss'}</strong><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
-            <MessageText content={entry.content} project={project} onOpenTask={onOpenTask}/>
+            <BossMessageContent message={entry} tasks={project.tasks} onOpenTask={onOpenTask}/>
             {entry.taskIds && <BossTaskLinks ids={entry.taskIds} project={project} onOpenTask={onOpenTask}/>}
           </article>
           {entry.role === 'user' && turnsByMessage.get(entry.id)?.map(turn => {

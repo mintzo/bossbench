@@ -1,10 +1,11 @@
-import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, session, utilityProcess, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, session, shell, utilityProcess, WebContentsView } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import type { ArtifactContent } from '../../../packages/contracts/src/index';
+import { externalWebLink } from '../../../packages/contracts/src/web-link';
 import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
 
 app.setName('Bossbench');
@@ -65,7 +66,11 @@ function startRuntime() {
 async function createWindow() {
   window = new BrowserWindow({ width: 1440, height: 940, minWidth: 1040, minHeight: 700, title: 'Bossbench', show: false, titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 }, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
   window.once('ready-to-show', () => window?.show());
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.setWindowOpenHandler(({ frameName, url }) => {
+    const webLink = frameName === 'bossbench-web-link' && externalWebLink(url);
+    if (webLink) void shell.openExternal(webLink).catch(() => dialog.showErrorBox('Could not open link', webLink));
+    return { action: 'deny' };
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   window.on('closed', () => { window = null; });

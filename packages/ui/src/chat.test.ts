@@ -32,6 +32,24 @@ describe('persistent project conversation presentation', () => {
     expect(conversationState(conversation([turn('active', 'queued'), turn('new', 'failed')])).retryable).toBeUndefined();
     expect(conversationState(conversation([turn('stopped', 'cancelled')])).retryable).toBeUndefined();
   });
+  it('formats saved Boss replies and keeps task mentions interactive only in prose', () => {
+    const task = { id: 'task-42', ticketId: 'T-42', title: 'Ship it', runs: [], answers: [] } as unknown as Task;
+    const content = [
+      '## Next steps', '', '1. See **@T-42** and *verify* the result.', '2. Type `@T-42` literally.',
+      '', '> Keep the current scope.', '', '```js', 'const task = "@T-42";', '```',
+      '', '| Status |', '| --- |', '| Ready |', '', '[@T-42](https://example.org/guide)',
+      '', '[Local file](file:///tmp/example) ![Diagram](https://example.org/image.png) @unknown',
+    ].join('\n');
+    const html = render({ ...project, tasks: [task], conversation: { ...conversation(), messages: [
+      { id:'user', role:'user', content:'Keep **this** literal.', createdAt:at },
+      { id:'reply', role:'assistant', content, createdAt:at },
+    ] } });
+    for (const fragment of ['Keep **this** literal.', '<h2>Next steps</h2>', '<ol>', '<em>verify</em>', '<blockquote>', '<pre><code', '<code>@T-42</code>', '<table>', '<td>Ready</td>', 'href="https://example.org/guide"', '>@T-42</a>', 'Diagram', '@unknown']) expect(html).toContain(fragment);
+    expect(html).toMatch(/<strong><button[^>]*>@Ship it<\/button><\/strong>/);
+    expect(html.match(/class="boss-inline-ref"/g)).toHaveLength(1);
+    expect(html).not.toContain('file:///tmp/example');
+    expect(html).not.toContain('src="https://example.org/image.png"');
+  });
   it('distinguishes queued from thinking and routes Stop and Retry to their exact turn', () => {
     const onRetry = vi.fn(), onCancel = vi.fn();
     const props = { busy: false, onRetry, onCancel };

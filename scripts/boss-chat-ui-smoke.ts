@@ -77,7 +77,7 @@ try {
   await expect(page.locator('#boss-dock')).toHaveAttribute('data-layout', 'expanded');
   await dock().getByRole('button', { name: 'Restore docked panel' }).click();
   await capture('01-project-conversation');
-  const preference = 'I prefer a calm blue accent.';
+  const preference = 'I prefer a calm **blue** accent.\n\n- Keep `npm start` simple.\n\n[Style guide](https://example.org/guide)';
   await send(preference);
   assert.equal((await project()).tasks.length, 0, 'Ordinary conversation must not create work');
   await capture('02-conversation-without-tasks');
@@ -95,6 +95,18 @@ try {
   await expect(dock().getByRole('article', { name: 'Your message' }).getByText(preference, { exact: true })).toBeVisible();
   const recalled = await send('What color did I mention?');
   assert.match(recalled.content, /blue/i, 'Follow-up must use the conversation saved before restart');
+  const formatted = dock().locator(`[data-message-id="${recalled.id}"]`);
+  await expect(formatted.locator('.chat-markdown strong')).toHaveText('blue');
+  await expect(formatted.locator('li code')).toHaveText('npm start');
+  const webLink = formatted.getByRole('link', {name:'Style guide'});
+  await expect(webLink).toHaveAttribute('href','https://example.org/guide');
+  // Observe the native handoff without launching a real browser during the smoke.
+  await app.evaluate(({ shell }) => {
+    const open = shell.openExternal;
+    shell.openExternal = async url => { shell.openExternal = open; process.env.BOSSBENCH_SMOKE_OPENED_LINK = url; };
+  });
+  await webLink.click();
+  await expect.poll(() => app!.evaluate(() => process.env.BOSSBENCH_SMOKE_OPENED_LINK)).toBe('https://example.org/guide');
   assert.equal((await project()).tasks.length, 0);
   await capture('03-context-after-restart');
 
