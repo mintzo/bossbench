@@ -5,7 +5,10 @@ const port = process.parentPort;
 if (!port) throw new Error('Bossbench runtime must be started by the desktop host.');
 const dataDirectory = process.argv[2];
 if (!dataDirectory) throw new Error('Missing runtime data directory.');
-const runtime = new BossbenchRuntime({ dataDirectory });
+const runtime = new BossbenchRuntime({
+  dataDirectory,
+  onJobsActiveChange: active => port.postMessage({ type: 'jobs-active', active }),
+});
 const initialized = runtime.initialize();
 runtime.subscribe(snapshot => port.postMessage({ type: 'snapshot', snapshot }));
 

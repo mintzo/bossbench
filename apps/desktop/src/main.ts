@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, session, shell, utilityProcess, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, session, shell, utilityProcess, WebContentsView } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +15,7 @@ let window: BrowserWindow | null = null;
 let runtime: UtilityProcess | undefined;
 let quitting = false;
 let runtimeError: string | undefined;
+let sleepBlockerId: number | undefined;
 const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
 const previewWindows = new Map<string, BaseWindow>();
 const uiFile = path.resolve(__dirname, '../ui/index.html');
@@ -39,10 +40,21 @@ function assertTrusted(event: IpcMainInvokeEvent) {
   if (!allowed) throw new Error('Untrusted application origin.');
 }
 
+function preventIdleSleep(active: boolean): void {
+  if (active) {
+    sleepBlockerId ??= powerSaveBlocker.start('prevent-app-suspension');
+  } else if (sleepBlockerId !== undefined) {
+    powerSaveBlocker.stop(sleepBlockerId);
+    sleepBlockerId = undefined;
+  }
+}
+
 function startRuntime() {
   runtime = utilityProcess.fork(path.join(__dirname, 'runtime-host.cjs'), [process.env.BOSSBENCH_DATA_DIR || path.join(app.getPath('userData'), 'runtime')], { serviceName: 'Bossbench local runtime', stdio: 'inherit' });
   runtime.on('message', message => {
-    if (message.type === 'snapshot') {
+    if (message.type === 'jobs-active') {
+      preventIdleSleep(message.active === true && !runtimeError);
+    } else if (message.type === 'snapshot') {
       if (window && !window.isDestroyed()) window.webContents.send('bossbench:snapshot-changed', message.snapshot);
     } else if (message.type === 'reply') {
       const call = pending.get(message.id);
@@ -51,11 +63,13 @@ function startRuntime() {
       if (message.error) call.reject(new Error(message.error)); else call.resolve(message.result);
     } else if (message.type === 'startup-error') {
       runtimeError = message.error;
+      preventIdleSleep(false);
       for (const call of pending.values()) { clearTimeout(call.timer); call.reject(new Error(runtimeError)); }
       pending.clear();
     }
   });
   runtime.on('exit', code => {
+    preventIdleSleep(false);
     runtime = undefined;
     runtimeError ||= `The local runtime stopped (exit ${code}). Restart Bossbench to recover your work.`;
     for (const call of pending.values()) { clearTimeout(call.timer); call.reject(new Error(runtimeError)); }
@@ -370,6 +384,7 @@ if (hasInstanceLock) app.whenReady().then(async () => {
 app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } else void createWindow(); });
 app.on('activate', () => { if (!window) void createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('will-quit', () => preventIdleSleep(false));
 app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault(); quitting = true;

@@ -30,10 +30,36 @@ describe('persistent Boss project conversation',()=>{
   let directory:string,runtime:BossbenchRuntime,project:ProjectView,adapter:ObservedChat;const instances=new Set<BossbenchRuntime>();
   const send=(command:Input<AppCommand>)=>runtime.command({...command,commandId:randomUUID()} as AppCommand);
   const view=async()=>(await runtime.snapshot()).projects.find(item=>item.id===project.id)!;
-  async function start(){const instance=new BossbenchRuntime({dataDirectory:directory,adapters:[adapter]});instances.add(instance);await instance.initialize();return instance;}
+  const jobsActiveChanges = vi.fn<(active: boolean) => void>();
+  async function start() {
+    jobsActiveChanges.mockClear();
+    const instance = new BossbenchRuntime({ dataDirectory: directory, adapters: [adapter], onJobsActiveChange: jobsActiveChanges });
+    instances.add(instance);
+    await instance.initialize();
+    return instance;
+  }
   async function chat(message:string){await send({type:'sendBossMessage',projectId:project.id,message});await runtime.waitForIdle();return view();}
   beforeEach(async()=>{directory=await mkdtemp('/private/tmp/bossbench-chat-');adapter=new ObservedChat();runtime=await start();project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});});
   afterEach(async()=>{adapter.release();vi.restoreAllMocks();for(const instance of instances)await instance.shutdown();instances.clear();await rm(directory,{recursive:true,force:true});});
+  it('stays active until the last overlapping task or chat settles', async () => {
+    adapter.holdWorker = true;
+    const { projects } = await send({type:'createTask', projectId:project.id, description:'Prepare a nonvisual written report.', start:true});
+    const taskId = projects[0].tasks[0].id;
+    await eventually(() => adapter.requests.some(request => request.role === 'worker'));
+    expect(jobsActiveChanges.mock.calls).toEqual([[true]]);
+
+    adapter.holdChat = true;
+    await send({type:'sendBossMessage', projectId:project.id, message:'Hello'});
+    await eventually(() => adapter.requests.some(request => request.context?.mode === 'project-chat'));
+    await send({type:'cancelTask', projectId:project.id, taskId});
+    await eventually(async () => (await runtime.snapshot()).scheduling?.activeJobs === 1);
+    expect(jobsActiveChanges.mock.calls).toEqual([[true]]);
+
+    const turnId = (await view()).conversation!.turns[0].id;
+    await send({type:'cancelBossMessage', projectId:project.id, turnId});
+    await runtime.waitForIdle();
+    expect(jobsActiveChanges.mock.calls).toEqual([[true], [false]]);
+  }, 90000);
   it('sends the selected retained revision to Boss after another revision is delivered', async () => {
     const task = (await send({type:'createTask',projectId:project.id,description:'Add a newsletter signup',start:true})).projects[0].tasks[0];
     await runtime.waitForIdle();

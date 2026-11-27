@@ -77,7 +77,13 @@ const canStartFromChat = (task: Task) => task.stage === 'backlog' && task.execut
 const canEditTaskBrief = (task: Task) => canStartFromChat(task) &&
   !task.parentTaskId && !task.childTaskIds?.length && !task.plan && !task.runs.length && !task.answers.length;
 interface Preview extends ManagedPreview { taskId: string; projectId: string }
-export interface RuntimeOptions { dataDirectory: string; adapters?: AgentAdapter[]; afterPublish?: () => Promise<void>; providerTimeoutMs?: number }
+export interface RuntimeOptions {
+  dataDirectory: string;
+  adapters?: AgentAdapter[];
+  afterPublish?: () => Promise<void>;
+  providerTimeoutMs?: number;
+  onJobsActiveChange?: (active: boolean) => void;
+}
 
 /** The sole task-state writer. Agents receive detached Git worktrees and return proposals/results. */
 export class BossbenchRuntime {
@@ -783,8 +789,8 @@ export class BossbenchRuntime {
         for(const run of this.conversation(ctx).runs.filter(run=>turn.runIds.includes(run.id)&&run.status==='running')){run.status=cancelled||abort.signal.aborted?'interrupted':'failed';run.finishedAt=now();if(run.usage&&run.usage.status!=='unavailable')run.usage.status='partial';}
         await this.persist(ctx,'Record Boss turn outcome without task side effects');
       });
-    }).finally(()=>{if(this.jobs.get(job.key)?.abort===abort)this.jobs.delete(job.key);if(releaseSlot)this.scheduler.finish(job.key);this.emit();if(!this.closed)this.kickPump();});
-    this.jobs.set(job.key,{promise:observed,abort});
+    });
+    this.trackJob(job.key, abort, observed, () => releaseSlot);
   }
   private async executeChat(ctx:ProjectContext,turnId:string,lease:ResourceLease,signal:AbortSignal):Promise<{response:BossChatResponse;observed:BossObservation}> {
     const turn=this.chatTurn(ctx,turnId);this.checkChatActive(ctx,turnId,signal);
@@ -1320,6 +1326,20 @@ export class BossbenchRuntime {
     return true;
   }
   private kickPump(): void { void this.pump().catch(error => console.error(`Scheduling failed: ${String(error)}`)); }
+  private trackJob(key: string, abort: AbortController, work: Promise<void>, shouldReleaseSlot: () => boolean): void {
+    const wasIdle = this.jobs.size === 0;
+    const promise = work.finally(() => {
+      if (this.jobs.get(key)?.abort === abort) {
+        this.jobs.delete(key);
+        if (!this.jobs.size) this.options.onJobsActiveChange?.(false);
+      }
+      if (shouldReleaseSlot()) this.scheduler.finish(key);
+      this.emit();
+      if (!this.closed) this.kickPump();
+    });
+    this.jobs.set(key, { promise, abort });
+    if (wasIdle) this.options.onJobsActiveChange?.(true);
+  }
   private pump(): Promise<void> {
     if (this.closed) return Promise.resolve();
     this.pumpAgain = true;
@@ -1436,10 +1456,8 @@ export class BossbenchRuntime {
     }).finally(() => {
       clearInterval(heartbeat);
       activity.stop();
-      if (this.jobs.get(key)?.abort === abort) this.jobs.delete(key);
-      if (releaseSlot) this.scheduler.finish(key); this.emit(); if (!this.closed) this.kickPump();
     });
-    this.jobs.set(key, { promise: observed, abort });
+    this.trackJob(key, abort, observed, () => releaseSlot);
   }
   private previousFindings(task: Task, revision: ReviewRevision) {
     const state = task.automaticRepair;
