@@ -16,7 +16,7 @@ import { QuestionActions } from './QuestionActions';
 import { taskConfiguration } from '../operations';
 
 interface Props {
-  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
+  task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
   embedded?: boolean; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   onAskBoss: () => void; onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
@@ -175,8 +175,9 @@ export function TaskDetail(props: Props) {
       </details>
     </>,
   };
-  const archiveButton = !task.parentTaskId && <button className="secondary-button" disabled={busy || task.archiveState === 'archiving'} onClick={onArchive}>
-    {task.archiveState === 'archiving' ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task'}
+  const archiving = props.archiving || task.archiveState === 'archiving';
+  const archiveButton = !task.parentTaskId && <button className="secondary-button" disabled={busy || archiving} onClick={onArchive}>
+    {archiving ? 'Archiving…' : (props.archiveError || task.archiveState === 'failed') ? 'Retry archive' : 'Archive task'}
   </button>;
 
   function footerActions() {
@@ -250,6 +251,8 @@ export function TaskDetail(props: Props) {
         title={expanded ? 'Restore quick view' : 'Expand task view'} onClick={() => onExpandedChange(!expanded)}><Icon name={expanded ? 'collapse' : 'expand'} size={18}/></button>}
     </div>
   }>
+    {archiving && (task.parentTaskId || !['cancelled', 'complete'].includes(task.stage)) && <p role="status">Archiving…</p>}
+    {props.archiveError && <p className="detail-error" role="alert">{props.archiveError}</p>}
     <TaskDetailHeader task={task} project={project} providers={providers} children={children} parent={parent} result={result}
       revision={result ? revisions.findIndex(revision => revision.id === result.id) + 1 : undefined}
       current={current} reviewable={ready} now={props.now ?? Date.now()} onAttention={openIssue} onOpenTask={onOpenTask}/>

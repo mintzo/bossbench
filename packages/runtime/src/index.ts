@@ -67,7 +67,7 @@ const commandSchema = z.discriminatedUnion('type', [
 const SETUP_REPAIR_SCHEMA = {type:'object',additionalProperties:false,required:['status','summary','question'],properties:{status:{type:'string',enum:['repaired','needs-input']},summary:{type:'string'},question:{type:['string','null']}}};
 const INTEGRATION_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'commit', 'status', 'writtenResult', 'question', 'presentation', 'applicationCommit'], properties: { applicationCommit: RESULT_SCHEMA.properties.applicationCommit, presentation: {anyOf:[{type:'null'}, RESULT_SCHEMA.properties.presentation]}, summary: { type: 'string' }, commit: { type: ['string', 'null'] }, status: { type: 'string', enum: ['integrated', 'revised', 'needs-decision'] }, writtenResult: { type: ['string', 'null'] }, question: { anyOf: [{type:'null'}, QUESTION_SCHEMA] } } };
 const integrationOutput = z.object({ applicationCommit: resultOutput.shape.applicationCommit, presentation: resultOutput.shape.presentation.unwrap().nullable().optional(), summary: z.string().min(1), commit: z.string().nullable().optional(), status: z.enum(['integrated', 'revised', 'needs-decision']).optional(), writtenResult: z.string().nullable().optional(), question: taskQuestionSchema.nullable().optional() });
-interface ProjectContext { path: string; repositoryKey: string; sample: boolean; dirty: boolean; record: ProjectRecord; store: RecordsStore; queue: Promise<void> }
+interface ProjectContext { path: string; repositoryKey: string; sample: boolean; dirty: boolean; record: ProjectRecord; store: RecordsStore; queue: Promise<void>; cleanup?: Promise<void> }
 type BossObservation = { tasks: Map<string, number>; requirements: string | undefined };
 type TaskDispatch = { taskId: string; integration: boolean };
 const editInPlace = (task: Task) => task;
@@ -88,9 +88,11 @@ export class BossbenchRuntime {
   private readonly projects = new Map<string, ProjectContext>();
   private projectOrder: string[] = [];
   private readonly listeners = new Set<(snapshot: Snapshot) => void>();
+  private pendingSnapshot?: Promise<Snapshot>;
+  private pendingBroadcast?: Promise<Snapshot>;
   private readonly jobs = new Map<string, { promise: Promise<void>; abort: AbortController }>();
   private readonly previews = new Map<string, Preview>();
-  private readonly startingPreviews = new Map<string, number>();
+  private readonly startingPreviews = new Map<string, Map<AbortController, Promise<string>>>();
   private readonly processes: ProcessResources;
   private readonly activeLeases = new Map<string, ResourceLease>();
   private readonly activity = new Map<string, ActivityLog>();
@@ -140,6 +142,7 @@ export class BossbenchRuntime {
         let changed = this.reconcileConversation(ctx);
         for (const task of record.tasks) changed = await this.reconcileTask(ctx,task,true) || changed;
         if (changed) await this.persist(ctx, 'Reconcile runtime after restart');
+        this.scheduleArchiveCleanup(ctx, record.archives ?? []);
       } catch (error) {
         // Keep a broken connection visible rather than silently losing its existence.
         console.error(`Could not recover project ${row.path}: ${String(error)}`);
@@ -185,20 +188,33 @@ export class BossbenchRuntime {
     }
     return changed;
   }
-  async snapshot(): Promise<Snapshot> {
-    const projects=await Promise.all([...this.projects.values()].map(async ctx=>{
-      let archivedUsageError:string|undefined;
-      const archivedRuns=(await Promise.all((ctx.record.archives ?? []).map(async archived=>{try{return (await ctx.store.readArchived(archived.id)).runs;}catch(error){archivedUsageError=`Archived usage is incomplete because retained records could not be read: ${String(error)}`;return [];}}))).flat();
-      const taskActivity = Object.fromEntries(ctx.record.tasks.flatMap(task => {
-        const activity = this.activity.get(this.key(ctx.record.id, task.id));
-        return activity ? [[task.id, activity.snapshot()]] : [];
-      }));
-      return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,archivedRuns,taskActivity,...(archivedUsageError?{archivedUsageError}:{})};
-    }));
-    // Apply the latest order after asynchronous archive reads, including for in-flight snapshots.
-    const positions = new Map(this.projectOrder.map((projectId, index) => [projectId, index]));
-    projects.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
-    return {projects,providers:structuredClone(this.statuses),updatedAt:now(),scheduling:this.scheduler.status(),allowances:structuredClone(this.allowances),readiness:{git:{...this.gitReadiness}}};
+  snapshot(): Promise<Snapshot> {
+    return this.pendingSnapshot ??= this.buildSnapshot();
+  }
+  private async buildSnapshot(): Promise<Snapshot> {
+    try {
+      for (;;) {
+        // Assemble the live view after archive I/O. A restore or project connection
+        // during a cold read must also be reflected in this shared reply.
+        const contexts = [...this.projects.values()];
+        const archives = contexts.map(ctx => ctx.record.archives);
+        const usage = await Promise.all(contexts.map((ctx, index) => ctx.store.archivedUsage(archives[index])));
+        if (contexts.length !== this.projects.size || contexts.some((ctx, i) => ctx.record.archives !== archives[i])) {
+          continue;
+        }
+        const projects = contexts.map((ctx, i) => {
+          const taskActivity = Object.fromEntries(ctx.record.tasks.flatMap(task => {
+            const activity = this.activity.get(this.key(ctx.record.id, task.id));
+            return activity ? [[task.id, activity.snapshot()]] : [];
+          }));
+          return {...structuredClone(ctx.record),repositoryPath:ctx.path,dirty:ctx.dirty,...structuredClone(usage[i]),taskActivity};
+        });
+        // Apply the latest order after asynchronous archive reads, including for in-flight snapshots.
+        const positions = new Map(this.projectOrder.map((projectId, index) => [projectId, index]));
+        projects.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
+        return {projects,providers:structuredClone(this.statuses),updatedAt:now(),scheduling:this.scheduler.status(),allowances:structuredClone(this.allowances),readiness:{git:{...this.gitReadiness}}};
+      }
+    } finally { this.pendingSnapshot = undefined; }
   }
   private async providerDeadline<T>(provider:string,operation:string,pending:Promise<T>):Promise<T> {
     const timeout=this.options.providerTimeoutMs ?? 10000;
@@ -218,8 +234,12 @@ export class BossbenchRuntime {
   subscribe(listener: (snapshot: Snapshot) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private emit(): void {
     // Provider discovery and project reconciliation can emit while the project list is still incomplete.
-    if (!this.initialized) return;
-    void this.snapshot().then(snapshot => { for (const listener of this.listeners) listener(snapshot); });
+    if (!this.initialized || !this.listeners.size) return;
+    const pending = this.snapshot();
+    if (this.pendingBroadcast === pending) return;
+    this.pendingBroadcast = pending;
+    void pending.then(snapshot => { for (const listener of this.listeners) listener(snapshot); })
+      .finally(() => { if (this.pendingBroadcast === pending) this.pendingBroadcast = undefined; });
   }
   private activityChanged = (): void => {
     // Text/token bursts must not cause a snapshot (and archive reads) for every delta.
@@ -339,6 +359,7 @@ export class BossbenchRuntime {
           this.db.exec('COMMIT');
         } catch(error) {this.db.exec('ROLLBACK');throw error;}
         this.projects.set(record.id, ctx);
+        this.scheduleArchiveCleanup(ctx, record.archives ?? []);
         this.scheduler.setProjectLimit(record.id, record.scheduling?.concurrency ?? 2);this.emit();
       });
       this.globalQueue = connection.catch(() => undefined); await connection; return this.snapshot();
@@ -639,6 +660,14 @@ export class BossbenchRuntime {
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of ctx.record.tasks.filter(item=>ids.has(item.id))) if(['backlog','cancelled'].includes(item.stage)) this.block(item,`Stopping this task needs process recovery: ${String(error)}`);await this.persist(ctx,'Record unconfirmed preview shutdown');});throw error;}
   }
   private async stopTaskPreviews(ctx: ProjectContext, taskIds: Set<string>): Promise<void> {
+    const starts: Promise<string>[] = [];
+    for (const id of taskIds) {
+      for (const [abort, pending] of this.startingPreviews.get(this.key(ctx.record.id, id)) ?? []) {
+        abort.abort();
+        starts.push(pending);
+      }
+    }
+    await Promise.allSettled(starts);
     for (const [key, preview] of this.previews) {
       if (preview.projectId !== ctx.record.id || !taskIds.has(preview.taskId)) continue;
       await this.processes.stopPreview(key);
@@ -1018,7 +1047,7 @@ export class BossbenchRuntime {
         moved.push(...staged.moved);
         cancelled.push(...staged.cancelled);
         this.emit();
-        for (const taskId of archived) await this.archiveTaskWorkspace(ctx, taskId);
+        this.scheduleArchiveCleanup(ctx, ctx.record.archives?.filter(item => archived.has(item.id)) ?? []);
       } catch (error) {
         if (ctx.record.commandIds.includes(review?.commandId ?? '') || (!review && this.chatTurn(ctx, turnId).status === 'complete')) throw error;
         for (const event of events) {
@@ -2052,24 +2081,35 @@ export class BossbenchRuntime {
   }
   async getPreviewUrl(projectId: string, taskId: string, resultId?: string, signal?: AbortSignal): Promise<string> {
     const ctx = this.context(projectId); const task = this.task(ctx, taskId);
+    if (task.archiveState === 'archiving') throw new Error('This task is being archived.');
     const manifest = resultId ? task.result?.id === resultId ? task.result : task.resultHistory?.find(result=>result.id===resultId) : task.result;
     if (!manifest) throw new Error('This result revision is unavailable.');
     const key=`${this.key(projectId,taskId)}/${manifest.id}`; const existing=this.previews.get(key); if(existing) return existing.url;
     const taskKey = this.key(projectId, taskId);
-    await this.mutate(ctx, async () => {
+    const { pending } = await this.mutate(ctx, async () => {
       if (this.task(ctx, taskId) !== task || task.archiveState === 'archiving') throw new Error('This task is being archived.');
-      this.startingPreviews.set(taskKey, (this.startingPreviews.get(taskKey) ?? 0) + 1);
+      const starts = this.startingPreviews.get(taskKey) ?? new Map<AbortController, Promise<string>>();
+      this.startingPreviews.set(taskKey, starts);
+      const abort = new AbortController();
+      const pending = this.openResultPreview(ctx, task, manifest, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal)
+        .finally(() => {
+          starts.delete(abort);
+          if (!starts.size) this.startingPreviews.delete(taskKey);
+        });
+      starts.set(abort, pending);
+      // Only registration belongs in the mutation queue. Shutdown can wait for
+      // preparation and its lease to settle without blocking other task writes.
+      return { pending };
     });
-    try {
-      const previewRevision = manifest.reviewSourceCommit ?? manifest.sourceCommit;
-      let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,previewRevision,{});
-      if (await this.git.head(managed.path) !== previewRevision) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`preview-${manifest.id}`,previewRevision,{},previewRevision,true);
-      return await this.startPreview(ctx, task, managed.path,signal,manifest);
-    } finally {
-      const pending = this.startingPreviews.get(taskKey)! - 1;
-      if (pending) this.startingPreviews.set(taskKey, pending);
-      else this.startingPreviews.delete(taskKey);
-    }
+    return pending;
+  }
+  private async openResultPreview(ctx: ProjectContext, task: Task, manifest: ResultManifest, signal: AbortSignal): Promise<string> {
+    const previewRevision = manifest.reviewSourceCommit ?? manifest.sourceCommit;
+    const directory = this.workspace(ctx, task.id, '');
+    let managed = await this.worktrees.acquire(ctx.path, directory, `preview-${manifest.id}`, previewRevision, {});
+    if (await this.git.head(managed.path) !== previewRevision) managed = await this.worktrees.acquire(ctx.path, directory, `preview-${manifest.id}`, previewRevision, {}, previewRevision, true);
+    signal.throwIfAborted();
+    return this.startPreview(ctx, task, managed.path, signal, manifest);
   }
   async findProjectFiles(projectId: string, query: string): Promise<string[]> {
     const ctx = this.context(projectId);
@@ -2138,13 +2178,18 @@ export class BossbenchRuntime {
       if (task.parentTaskId && ctx.record.tasks.some(parent => parent.id === task.parentTaskId)) throw new Error('Archive the parent outcome to retain its delegated family together.');
       const items = [task, ...(task.childTaskIds ?? []).map(childId => this.task(ctx, childId))];
       if (items.some(item => item.archiveState === 'archiving')) throw new Error('This outcome is already being archived.');
+      for (const item of items) item.archiveState = 'archiving';
+      try { await this.persist(ctx, 'Begin explicit archive and revoke execution intent'); }
+      catch (error) {
+        for (const item of items) item.archiveState = 'failed';
+        this.emit();
+        throw error;
+      }
       for (const item of items) {
-        item.archiveState = 'archiving';
         const key = this.key(ctx.record.id, item.id);
         this.scheduler.remove(key);
         this.jobs.get(key)?.abort.abort();
       }
-      await this.persist(ctx, 'Begin explicit archive and revoke execution intent');
       return items;
     });
     if (!family.length) return;
@@ -2205,19 +2250,29 @@ export class BossbenchRuntime {
           conversation: ctx.record.conversation,
         };
         this.emit();
-        for (const item of family) await this.archiveTaskWorkspace(ctx, item.id);
+        this.scheduleArchiveCleanup(ctx, archived.archives!.filter(item => ids.has(item.id)));
       });
     } catch(error) {await this.mutate(ctx,async()=>{for(const item of family) if(ctx.record.tasks.includes(item)) {item.archiveState='failed';this.block(item,`Archive could not finish; retained records remain available. ${String(error)}`);}await this.persist(ctx,'Record incomplete archive');});throw error;}
   }
-  private async archiveTaskWorkspace(ctx: ProjectContext, taskId: string): Promise<void> {
-    this.activity.delete(this.key(ctx.record.id, taskId));
-    await this.worktrees.archive(ctx.path, this.workspace(ctx, taskId, ''));
+  private scheduleArchiveCleanup(ctx: ProjectContext, archives: NonNullable<ProjectRecord['archives']>): void {
+    if (!archives.length) return;
+    for (const { id } of archives) this.activity.delete(this.key(ctx.record.id, id));
+    // The durable archive index also serves as the retry list on restart.
+    // A restore invalidates this job even if the same task is archived again.
+    ctx.cleanup = (ctx.cleanup ?? Promise.resolve()).then(async () => {
+      for (const { id, restoreCommit } of archives) {
+        const stillArchived = () => !this.closed && !!ctx.record.archives?.some(item => item.id === id && item.restoreCommit === restoreCommit);
+        if (!stillArchived()) continue;
+        try { await this.worktrees.archive(ctx.path, this.workspace(ctx, id, ''), stillArchived); }
+        catch (error) { console.error(`Archive cleanup for ${id} will retry on restart: ${String(error)}`); }
+      }
+    });
   }
   async waitForIdle(): Promise<void> {
     for (;;) {
       await this.pump();
       const active = [...this.jobs.values()].map(job => job.promise);
-      if (!active.length) { await Promise.all([...this.projects.values()].map(ctx => ctx.queue)); await this.pump(); if (!this.jobs.size) return; }
+      if (!active.length) { await Promise.all([...this.projects.values()].map(async ctx => { await ctx.queue; await ctx.cleanup; })); await this.pump(); if (!this.jobs.size) return; }
       else await Promise.all(active);
     }
   }

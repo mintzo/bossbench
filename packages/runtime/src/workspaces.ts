@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, readFile, rename, readdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, readdir, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { RepositoryService } from '../../git/src/index.js';
+import { git, RepositoryService } from '../../git/src/index.js';
 import type { ResultOutput } from './presentation.js';
 import type { BossPlan, CheckResult, ResultManifest } from '../../contracts/src/index.js';
 
@@ -44,6 +44,7 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 
 /** Machine-local associations; Git owns the worktrees and all source history. */
 export class TaskWorkspaces {
+  private readonly retiring = new Map<string, string>();
   constructor(private gitService: RepositoryService) {}
 
   /** Continue saved execution on its original base; integration handles newer primary commits. */
@@ -60,11 +61,27 @@ export class TaskWorkspaces {
       return undefined;
     }
     if (!repair && record.execution?.key !== executionKey) return undefined;
+    const unavailable = new Error('The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.');
+    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name)) throw unavailable;
     const savedHead = record.result?.reviewSourceCommit ?? record.result?.sourceCommit;
-    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name) || !await this.gitService.reusableWorktree(repo,join(directory,record.name),record.baseCommit,true,savedHead)) {
-      throw new Error('The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.');
+    let path = join(directory, record.name);
+    let retained = this.retiring.get(path);
+    if (!retained && !await this.gitService.reusableWorktree(repo, path, record.baseCommit, true, savedHead)) {
+      // A busy or externally changed checkout still needs manual recovery.
+      const exists = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (exists) throw unavailable;
+      retained = await git(repo, ['rev-parse', '--verify', `refs/bossbench/worktrees/${record.name}^{commit}`]).catch(() => undefined);
+      if (!retained) throw unavailable;
     }
-    return {path:join(directory,record.name),record,reused:true,save:()=>writeJson(file,record)};
+    if (retained) {
+      // Resume from the pinned commit at a new path. Cleanup exclusively owns
+      // the old path and can finish after the restored worker starts.
+      await git(repo, ['merge-base', '--is-ancestor', '--', record.baseCommit, retained]).catch(() => { throw unavailable; });
+      record.name = `worktree-${randomUUID()}`;
+      path = await this.gitService.createWorktree(repo, join(directory, record.name), retained);
+      await writeJson(file, record);
+    }
+    return {path,record,reused:true,save:()=>writeJson(file,record)};
   }
 
   async acquire(repo: string, directory: string, purpose: string, baseCommit: string, inputs: unknown, startingCommit = baseCommit, forceFresh = false, executionKey?: string): Promise<ManagedWorkspace> {
@@ -74,7 +91,7 @@ export class TaskWorkspaces {
     // A retry may continue the worker's partial edits, but only for the same
     // saved task scope. Other callers still require a clean checkout.
     const resume = !!executionKey && record?.execution?.key === executionKey;
-    const reused = !forceFresh && !!record && record.version === 1 && /^worktree-[a-f0-9-]+$/.test(record.name) && record.key === key && await this.gitService.reusableWorktree(repo, join(directory, record.name), baseCommit, resume);
+    const reused = !forceFresh && !!record && record.version === 1 && /^worktree-[a-f0-9-]+$/.test(record.name) && record.key === key && !this.retiring.has(join(directory, record.name)) && await this.gitService.reusableWorktree(repo, join(directory, record.name), baseCommit, resume);
     if (!reused) {
       // Changed inputs, an unrecognized dirty checkout, a missing worktree, or
       // a Git operation needs a fresh worktree. Never reset or clean the old one.
@@ -86,18 +103,25 @@ export class TaskWorkspaces {
     return { path: join(directory, current.name), record: current, reused, save: () => writeJson(file, current) };
   }
 
-  async archive(repo: string, directory: string): Promise<void> {
-    for (const name of await readdir(directory).catch(() => [] as string[])) {
+  async archive(repo: string, directory: string, stillArchived = () => true): Promise<void> {
+    const names = await readdir(directory).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    for (const name of names) {
+      if (!stillArchived()) return;
       if (!/^worktree-[a-f0-9-]+$/.test(name)) continue;
       const workspace = join(directory, name);
       try {
         await this.gitService.registerWorktree(repo, workspace);
         if (await this.gitService.changed(workspace)) continue;
         const head = await this.gitService.head(workspace);
+        if (!stillArchived()) return;
+        // Claim this exact checkout before the first asynchronous retention or
+        // removal step. Restore can immediately acquire a different checkout.
+        this.retiring.set(workspace, head);
         // Retain even a committed attempt that never produced a result manifest.
         await this.gitService.retainCommit(repo, head, `refs/bossbench/worktrees/${name}`);
         await this.gitService.removeWorktree(repo, workspace);
       } catch { /* Preserve a dirty, busy, or externally changed worktree. */ }
+      finally { this.retiring.delete(workspace); }
     }
   }
 }

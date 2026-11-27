@@ -215,7 +215,7 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
     </div>
     {availablePreview && <div className="preview-row result-preview">
       <div><Icon name="external" size={19}/><span>Explore the result<small>{recordedPreview ? 'Starts from this recorded revision' : selected.preview?.status === 'ready' ? 'Ready to open' : selected.preview?.message || 'Opens this exact result revision'}</small></span></div>
-      <button className="primary-button small" disabled={selected.preview?.status === 'starting'} onClick={() => onPreview(selected.id)}>
+      <button className="primary-button small" disabled={busy || selected.preview?.status === 'starting'} onClick={() => onPreview(selected.id)}>
         {recordedPreview ? 'Open recorded preview' : selected.preview?.status === 'stopped' ? 'Restart preview' : selected.preview?.status === 'failed' ? 'Retry preview' : selected.preview?.status === 'starting' ? 'Starting preview…' : 'Open preview'} <Icon name="external" size={13}/>
       </button>
     </div>}

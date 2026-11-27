@@ -3,6 +3,7 @@ import path from 'node:path';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
 import { git, RepositoryService } from '../../git/src/index.js';
+import * as gitModule from '../../git/src/index.js';
 import { RecordsStore } from './index.js';
 import { ARTIFACT_FILE_LIMIT } from './artifacts.js';
 
@@ -36,6 +37,25 @@ describe('portable evidence and archival',()=>{
     expect(await git(repo,['diff','--cached'])).toBe(staged);expect(await readFile(path.join(repo,'app.txt'),'utf8')).toBe('User draft\n');
     expect((await store.load())!.tasks[0]!.result!.id).toBe('result_with_artifact');
   },60000);
+  it('shares cold usage reads and performs no Git I/O for unchanged archives', async () => {
+    record = await store.archive(record, [task.id]);
+    const reader = new RecordsStore(repo, path.join(directory, 'cold'));
+    const reads = vi.spyOn(gitModule, 'git');
+    const [first, concurrent] = await Promise.all([reader.archivedUsage(record.archives), reader.archivedUsage(record.archives)]);
+    expect(first.archivedRuns).toEqual(task.runs);
+    expect(concurrent).toEqual(first);
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockClear();
+    expect(await reader.archivedUsage(record.archives)).toEqual(first);
+    expect(await store.archivedUsage(record.archives)).toEqual(first);
+    expect(reads).not.toHaveBeenCalled();
+    const restored = await store.restore(record, task.id);
+    expect((await reader.archivedUsage(restored.archives)).archivedRuns).toEqual([]);
+    restored.tasks[0]!.runs[0]!.usage!.totalTokens = 456;
+    restored.revision++;
+    const again = await store.archive(restored, [task.id]);
+    expect((await reader.archivedUsage(again.archives)).archivedRuns[0]!.usage!.totalTokens).toBe(456);
+  });
   it('restores an archived project and artifacts from a self-contained bundle after the original repository is gone',async()=>{
     record=await store.archive(record,[task.id]);const bundle=path.join(directory,'transfer.bossbench.bundle');await store.exportBundle(bundle);
     await expect(store.exportBundle(bundle)).rejects.toMatchObject({code:'EXPORT_EXISTS'});

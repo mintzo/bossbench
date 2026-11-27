@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AgentConfig, AppCommand, BossbenchAPI, ProjectView, ProviderId, ProviderStatus, RecoveryAction, SchedulingSettings, SchedulingStatus, Snapshot, Task } from '../../contracts/src/index';
 import { canComplete, columnDropAction, columnDropLabels, columnFor, columns, latestUpdate, needsAnswer, needsRecovery, parseResourceKeys, providerNames, stageNames, timeLabel, type ColumnId } from './model';
@@ -45,7 +45,11 @@ function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [pendingRequests, setPendingRequests] = useState(0);
+  const busy = pendingRequests > 0;
+  const taskRequests = useRef(new Map<string, AppCommand['type']>());
+  const [pendingTasks, setPendingTasks] = useState(() => new Map(taskRequests.current));
+  const [archiveErrors, setArchiveErrors] = useState<Record<string, string>>({});
   const [projectId, setProjectId] = useState('');
   const [panel, setPanel] = useState<'task' | 'settings' | 'connect' | 'status' | 'appearance' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
@@ -115,10 +119,26 @@ function App() {
   }, [snapshot, selectedProjectId, projectId]);
   const selectedTask = project?.tasks.find(t => t.id === taskId);
   const dragged = project?.tasks.find(task => task.id === draggedTask);
+  const taskKey = (taskId: string) => `${selectedProjectId}/${taskId}`;
+  const taskBusy = (task: Task) => busy || pendingTasks.has(taskKey(task.id)) || task.childTaskIds?.some(id => pendingTasks.has(taskKey(id))) || task.archiveState === 'archiving';
   useEffect(() => { setDraggedTask(null); }, [projectId]);
   async function send(command: AppCommand): Promise<boolean> {
     if (!api) return false;
-    setBusy(true); setError('');
+    const keys: string[] = [];
+    if ('taskId' in command && command.taskId && command.type !== 'openBossConversation') {
+      const targetProject = snapshot?.projects.find(item => item.id === command.projectId);
+      const family = targetProject?.tasks.find(task => task.id === command.taskId)?.childTaskIds ?? [];
+      const ids = [command.taskId];
+      if (['archiveTask', 'cancelTask', 'moveToBacklog', 'startTask'].includes(command.type)) ids.push(...family);
+      if (command.type === 'restoreTask') ids.push(...(targetProject?.archives ?? []).filter(item => item.parentTaskId === command.taskId).map(item => item.id));
+      keys.push(...ids.map(taskId => `${command.projectId}/${taskId}`));
+      if (keys.some(key => taskRequests.current.has(key))) return false;
+      for (const key of keys) taskRequests.current.set(key, command.type);
+      setPendingTasks(new Map(taskRequests.current));
+    } else setPendingRequests(count => count + 1);
+    const archiveKey = command.type === 'archiveTask' ? keys[0] : undefined;
+    if (archiveKey) setArchiveErrors(previous => { const next = { ...previous }; delete next[archiveKey]; return next; });
+    setError('');
     try {
       const next = await api.command(command);
       if (command.type === 'connectProject' || command.type === 'createSample') {
@@ -127,8 +147,18 @@ function App() {
       }
       acceptSnapshot(next); return true;
     }
-    catch (error) { setError(error instanceof Error ? error.message : String(error)); return false; }
-    finally { setBusy(false); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (archiveKey) setArchiveErrors(previous => ({ ...previous, [archiveKey]: message }));
+      else setError(message);
+      return false;
+    }
+    finally {
+      if (keys.length) {
+        for (const key of keys) taskRequests.current.delete(key);
+        setPendingTasks(new Map(taskRequests.current));
+      } else setPendingRequests(count => count - 1);
+    }
   }
   const findProjectFiles = useCallback((query: string) => api?.findProjectFiles?.(selectedProjectId, query) ?? Promise.resolve([]), [api, selectedProjectId]);
   const boss = useBossDock(project, send);
@@ -147,7 +177,7 @@ function App() {
     const update = { projectId: command.projectId, taskId: command.taskId, kind };
     setAttentionUpdate(update);
     const accepted = await send(command);
-    setAttentionUpdate(accepted ? { ...update, acceptedAt: Date.now() } : undefined);
+    setAttentionUpdate(current => current === update ? (accepted ? { ...update, acceptedAt: Date.now() } : undefined) : current);
     return accepted;
   }
   async function answerTask(task: Task, answer: string): Promise<boolean> {
@@ -164,7 +194,7 @@ function App() {
   };
   const dropTask = (column: ColumnId) => {
     setDraggedTask(null);
-    if (busy || !dragged) return;
+    if (!dragged || taskBusy(dragged)) return;
     const action = columnDropAction(dragged, column);
     if (action === 'complete') complete(dragged);
     else if (action) void taskCommand(action, dragged);
@@ -175,9 +205,9 @@ function App() {
   };
   const refreshProviders = () => { void send({ type: 'refreshProviders', commandId: id() }); };
   async function nativeAction(action: () => Promise<unknown>) {
-    setBusy(true); setError('');
+    setPendingRequests(count => count + 1); setError('');
     try { await action(); } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    finally { setPendingRequests(count => count - 1); }
   }
   const importProject = () => void nativeAction(async () => {
     const next = await api?.importProject?.();
@@ -221,7 +251,7 @@ function App() {
   const ticketRecoveries = recoveries.filter(task => task.parentTaskId);
   const lanes = columns.map(column => ({
     ...column, tasks: rootTasks.filter(task => columnFor(task, project?.tasks) === column.id),
-    action: !busy && dragged ? columnDropAction(dragged, column.id) : undefined,
+    action: dragged && !taskBusy(dragged) ? columnDropAction(dragged, column.id) : undefined,
   }));
   const populated = lanes.filter(lane => lane.tasks.length);
   const empty = lanes.filter(lane => !lane.tasks.length);
@@ -233,7 +263,7 @@ function App() {
   }).join(' ');
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
-    children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={busy} now={now} connected={connected}
+    children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={taskBusy(task)} archiving={pendingTasks.get(taskKey(task.id)) === 'archiveTask'} archiveError={archiveErrors[taskKey(task.id)]} now={now} connected={connected}
     onAskBoss={() => askAboutTask(task.id)} onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onOpenActivity={taskId => openTask(taskId, undefined, 'activity')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onAnswer={answer => answerTask(task, answer)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onRecover={action => recoverTask(task, action)}
@@ -303,7 +333,7 @@ function App() {
         </div>
       </>}
       </div>
-    {selectedTask && project && <TaskDetail embedded={embeddedTask} onAskBoss={() => askAboutTask(selectedTask.id)} key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={busy} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
+    {selectedTask && project && <TaskDetail embedded={embeddedTask} onAskBoss={() => askAboutTask(selectedTask.id)} key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={taskBusy(selectedTask)} archiving={pendingTasks.get(taskKey(selectedTask.id)) === 'archiveTask'} archiveError={archiveErrors[taskKey(selectedTask.id)]} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
       {project && boss.mode !== 'unopened' && <BossDock mode={boss.mode}>
         <React.Suspense fallback={<div className="boss-loading" role="status">Opening Boss…</div>}>
         <BossConversationPanel key={project.id} project={project} providers={snapshot!.providers} busy={busy} connected={connected} now={now}
@@ -311,7 +341,7 @@ function App() {
           focusEventId={boss.focusEventId} navigationVersion={boss.navigationVersion} conversationId={boss.conversationId} onSelectConversation={boss.select} onNewConversation={() => void boss.openThread('project')}
           notifications={<BossNotices {...noticeProps}/>} expanded={boss.mode === 'expanded'} onToggleExpanded={() => { if (embeddedTask) setTaskId(null); boss.toggleExpanded(); }}
           decisionControls={bossThread?.kind === 'decision' && <BossDecision key={bossThread.id} thread={bossThread} task={decisionTask}
-            project={project} busy={busy} onAnswer={answerTask} onRecover={recoverTask} onActivity={taskId => openTask(taskId, undefined, 'activity')}/>}
+            project={project} busy={decisionTask ? taskBusy(decisionTask) : busy} onAnswer={answerTask} onRecover={recoverTask} onActivity={taskId => openTask(taskId, undefined, 'activity')}/>}
           onClose={boss.close} onSettings={() => setPanel('settings')} onOpenTask={openTask} onOpenArchives={() => setPanel('archive')} onOpenTaskThread={askAboutTask}
           onOpenDecision={(taskId, interventionId) => void boss.openThread('decision', taskId, interventionId)}
           onSend={message => send({ type: 'sendBossMessage', commandId: id(), projectId: project.id, conversationId: boss.conversationId, message })}
@@ -331,8 +361,8 @@ function App() {
       onRename={name => send({ type: 'renameProject', commandId: id(), projectId: project.id, name })}
       onSave={async (configuration, agentOverrides, scheduling, recipe) => { if (await send({ type: 'updateDefaults', commandId: id(), projectId: project.id, configuration, agentOverrides }) && await send({ type: 'updateScheduling', commandId: id(), projectId: project.id, ...scheduling }) && await send({ type: 'updateRecipe', commandId: id(), projectId: project.id, recipe })) setPanel(null); }}/>}
     {panel === 'status' && project && <Modal title="Project status" onClose={() => setPanel(null)}><div className="modal-body"><p className="intro-copy">Recorded activity for {project.name}. Updated {timeLabel(snapshot!.updatedAt)}.</p><div className="status-grid">{[['In progress', active.length], ['Results ready', results.length], ['Needs your answer', questions.length], ['Complete', done.length]].map(([label, value]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div><h3>Latest updates</h3><div className="activity-list">{project.tasks.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6).map(task => <button key={task.id} onClick={() => { setPanel(null); openTask(task.id); }}><span><strong>{task.title}</strong><small>{latestUpdate(task)}</small></span><span>{timeLabel(task.updatedAt)}</span></button>)}{!project.tasks.length && <p className="muted">There’s no recorded work yet. Add a task to get started.</p>}</div><UsagePanel title="Project usage" runs={projectRuns(project)} incompleteReason={project.archivedUsageError}/></div></Modal>}
-    {panel === 'archive' && project && <ArchivePanel project={project} busy={busy} onClose={() => setPanel(null)} onRestore={taskId => send({ type: 'restoreTask', commandId: id(), projectId: project.id, taskId })} onExport={api?.exportProject ? exportProject : undefined}/>}
-    {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={busy} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
+    {panel === 'archive' && project && <ArchivePanel project={project} busy={busy} isRestoring={taskId => pendingTasks.get(taskKey(taskId)) === 'restoreTask'} onClose={() => setPanel(null)} onRestore={taskId => send({ type: 'restoreTask', commandId: id(), projectId: project.id, taskId })} onExport={api?.exportProject ? exportProject : undefined}/>}
+    {feedbackTask && project && <FeedbackDialog title={feedbackTask.title} busy={taskBusy(feedbackTask)} onClose={() => setFeedbackTaskId(null)} onSubmit={feedback => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: feedbackTask.id, feedback })}/>}
 
     {error && (bossOpen || panel || selectedTask || feedbackTask) && <div className="error-toast" role="alert"><Icon name="alert" size={17}/><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><Icon name="close" size={15}/></button></div>}
     <div className={attentionStatus ? 'saving-indicator attention-update' : 'sr-only'} role="status" aria-atomic="true">

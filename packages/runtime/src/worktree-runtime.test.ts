@@ -62,6 +62,7 @@ describe('runtime worktree lifecycle',()=>{
       expect(await git(request.cwd,['rev-parse','--abbrev-ref','HEAD'])).toBe('HEAD');
     }
     await send({type:'archiveTask',projectId:project.id,taskId:task.id});
+    await runtime.waitForIdle();
     expect(await git(project.repositoryPath,['worktree','list','--porcelain'])).not.toContain(cwd);
   },120000);
 

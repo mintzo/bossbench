@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { Artifact, ArchivedTask, ProjectRecord, Task } from '../../contracts/src/index.js';
+import type { Artifact, ArchivedTask, ProjectRecord, RunRecord, Task } from '../../contracts/src/index.js';
 import { git, RepositoryError } from '../../git/src/index.js';
 import { digest, prepareArtifacts, readArtifact } from './artifacts.js';
 import { exportBundle, importBundle } from './portability.js';
@@ -22,6 +22,7 @@ const archiveTaskData = ({ result, resultHistory, ...task }: Task) => ({
 export class RecordsStore {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly legacyDecisions = new Map<string, Task['answers']>();
+  private readonly archivedRuns = new Map<string, { commit: string; runs: Promise<RunRecord[]> }>();
   constructor(private readonly repo:string,private readonly localDirectory:string) {}
   private sequence<T>(operation:()=>Promise<T>):Promise<T> { const next=this.queue.then(operation); this.queue=next.catch(()=>undefined); return next; }
   private async stateHead():Promise<string|null> {
@@ -132,6 +133,32 @@ export class RecordsStore {
     const restored=await this.readAt(oid(archive.restoreCommit));const task=restored.tasks.find(item=>item.id===taskId);
     if(!task)throw new RepositoryError('ARCHIVE_MISSING','The retained task record is missing.');return task;
   }
+  async archivedUsage(archives: ArchivedTask[] = []) {
+    const active = new Set(archives.map(archive => archive.id));
+    for (const id of this.archivedRuns.keys()) if (!active.has(id)) this.archivedRuns.delete(id);
+    let archivedUsageError: string | undefined;
+    const groups = await Promise.all(archives.map(async ({ id, restoreCommit }) => {
+      let entry = this.archivedRuns.get(id);
+      try {
+        if (!entry || entry.commit !== restoreCommit) {
+          const path = `${oid(restoreCommit)}:.boss/tasks/${safeId(id)}/task.json`;
+          const runs = git(this.repo, ['show', path]).then(source => {
+            const task: Task = JSON.parse(source);
+            if (task.id !== id || !Array.isArray(task.runs)) throw new Error('Invalid retained task history.');
+            return task.runs;
+          });
+          entry = { commit: restoreCommit, runs };
+          this.archivedRuns.set(id, entry);
+        }
+        return await entry.runs;
+      } catch (error) {
+        if (this.archivedRuns.get(id) === entry) this.archivedRuns.delete(id);
+        archivedUsageError = `Archived usage is incomplete because retained records could not be read: ${String(error)}`;
+        return [];
+      }
+    }));
+    return { archivedRuns: groups.flat(), ...(archivedUsageError ? { archivedUsageError } : {}) };
+  }
   archive(record:ProjectRecord,taskIds:string[],options?:{useSavedRestorePoint:true}):Promise<ProjectRecord>{
     const snapshot=portableRecord(record);
     return this.sequence(async()=>{
@@ -162,7 +189,9 @@ export class RecordsStore {
       }
       const next=structuredClone(snapshot);next.revision++;next.tasks=next.tasks.filter(task=>!ids.has(task.id));next.archives??=[];
       for(const task of selected)next.archives.push({id:task.id,title:task.title,archivedAt:new Date().toISOString(),restoreCommit,...(task.parentTaskId?{parentTaskId:task.parentTaskId}:{}),answers:structuredClone(task.answers)});
-      await this.write(next,'Archive task records and retain restore references',true);return next;
+      await this.write(next,'Archive task records and retain restore references',true);
+      for (const task of selected) this.archivedRuns.set(task.id, { commit: restoreCommit, runs: Promise.resolve(task.runs) });
+      return next;
     });
   }
   restore(record:ProjectRecord,taskId:string):Promise<ProjectRecord>{

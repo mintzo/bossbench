@@ -3,9 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunRequest, AppCommand, ProjectView, Task } from '../../contracts/src/index.js';
-import { git } from '../../git/src/index.js';
+import { git, RepositoryService } from '../../git/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
+import { RecordsStore } from '../../records/src/index.js';
 import { BossbenchRuntime } from './index.js';
+import { TaskWorkspaces } from './workspaces.js';
+import { WorkspacePreparation } from './preparation.js';
 
 type Input<T> = T extends unknown ? Omit<T, 'commandId'> : never;
 class PausableProvider extends FakeAdapter {
@@ -164,6 +167,97 @@ describe('stopping and restarting retained tasks', () => {
     expect(settled.projects[0]!.archives?.map(item => item.id)).toEqual([task.id]);
     expect(settled.projects[0]!.archivedRuns?.at(-1)).toMatchObject({ role: 'worker', status: 'interrupted', usage: { status: 'partial', totalTokens: 42 } });
   }, 60000);
+
+  it('leaves a task available for another archive attempt if the initial save fails', async () => {
+    const task = await create(undefined, false);
+    vi.spyOn(RecordsStore.prototype, 'save').mockRejectedValueOnce(new Error('Archive checkpoint unavailable'));
+    const archive = () => send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+    await expect(archive()).rejects.toThrow('Archive checkpoint unavailable');
+    expect(await current(task.id)).toMatchObject({ archiveState: 'failed', stage: 'backlog' });
+    expect((await archive()).projects[0]!.archives?.map(item => item.id)).toContain(task.id);
+  });
+
+  it('retries unfinished cleanup after restart without losing the restore point', async () => {
+    const task = await create(undefined, false);
+    const repo = project.repositoryPath;
+    const service = new RepositoryService();
+    const workspace = await new TaskWorkspaces(service).acquire(repo, join(directory, 'projects', project.id, 'workspaces', task.id), 'worker', await service.head(repo), {});
+    vi.spyOn(RepositoryService.prototype, 'removeWorktree').mockRejectedValueOnce(new Error('Worktree is busy'));
+    const archived = await send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+    const restorePoint = archived.projects[0]!.archives![0]!.restoreCommit;
+    await runtime.waitForIdle();
+    expect(await git(repo, ['worktree', 'list', '--porcelain'])).toContain(workspace.path);
+    await restart();
+    await runtime.waitForIdle();
+    expect(await git(repo, ['worktree', 'list', '--porcelain'])).not.toContain(workspace.path);
+    expect((await runtime.snapshot()).projects[0]!.archives![0]!.restoreCommit).toBe(restorePoint);
+    await send({ type: 'restoreTask', projectId: project.id, taskId: task.id });
+    expect(await current(task.id)).toMatchObject({ stage: 'backlog', description: task.description });
+  });
+
+  it('drains a starting result preview before committing its task archive', async () => {
+    const task = await create();
+    await runtime.waitForIdle();
+    await send({ type: 'updateRecipe', projectId: project.id, recipe: { check: [], preview: { command: 'node', args: ['server.mjs'] } } });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prepare = vi.spyOn(WorkspacePreparation.prototype, 'prepare').mockImplementationOnce(async (_workspace, _recipe, _lease, signal) => {
+      await gate;
+      signal!.throwIfAborted();
+    });
+    const preview = runtime.getPreviewUrl(project.id, task.id).catch(error => error);
+    try {
+      await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), { timeout: 10000 });
+      const archive = send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+      await vi.waitFor(() => expect(prepare.mock.calls[0]![3]?.aborted).toBe(true), { timeout: 10000 });
+      expect(await current(task.id)).toMatchObject({ archiveState: 'archiving' });
+      release();
+      expect(await preview).toMatchObject({ name: 'AbortError' });
+      expect((await archive).projects[0]!.archives?.map(item => item.id)).toContain(task.id);
+    } finally { release(); }
+  }, 60000);
+
+  it('edits another task and resumes a restored worker while its archived checkout is still being removed', async () => {
+    const other = await create('Independent backlog task', false);
+    provider.holdRole = 'worker';
+    const task = await create();
+    await vi.waitFor(() => expect(provider.requests.some(request => request.role === 'worker')).toBe(true), { timeout: 15000 });
+    const original = provider.requests.find(request => request.role === 'worker')!.cwd;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const remove = RepositoryService.prototype.removeWorktree;
+    const cleanup = vi.spyOn(RepositoryService.prototype, 'removeWorktree').mockImplementation(async function (this: RepositoryService, repo, path) {
+      await gate;
+      await remove.call(this, repo, path);
+    });
+    const work = async () => {
+      const archived = await send({ type: 'archiveTask', projectId: project.id, taskId: task.id });
+      expect(archived.projects[0]!.archives?.map(item => item.id)).toContain(task.id);
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalledWith(project.repositoryPath, original), { timeout: 10000 });
+      const edit = await send({ type: 'updateTaskScheduling', projectId: project.id, taskId: other.id, dependsOn: [], resources: ['independent'] });
+      expect(edit.projects[0]!.tasks.find(item => item.id === other.id)?.resources).toEqual(['independent']);
+      const restored = await send({ type: 'restoreTask', projectId: project.id, taskId: task.id });
+      expect(restored.projects[0]!.archivedRuns).toEqual([]);
+      expect(restored.projects[0]!.tasks.find(item => item.id === task.id)?.runs.at(-1)?.status).toBe('interrupted');
+      provider.holdRole = undefined;
+      await send({ type: 'retryTask', projectId: project.id, taskId: task.id });
+      await vi.waitFor(async () => expect((await current(task.id)).stage).toBe('results'), { timeout: 20000 });
+    };
+    // Bound the gate so a regression that queues a command behind cleanup fails
+    // the test and still lets the runtime shut down.
+    const timer = setTimeout(release, 45000);
+    try {
+      await work();
+      const replacement = provider.requests.filter(request => request.role === 'worker').at(-1)!.cwd;
+      expect(replacement).not.toBe(original);
+      expect(await git(project.repositoryPath, ['worktree', 'list', '--porcelain'])).toContain(original);
+      release();
+      await runtime.waitForIdle();
+      const remaining = await git(project.repositoryPath, ['worktree', 'list', '--porcelain']);
+      expect(remaining).not.toContain(original);
+      expect(remaining).toContain(replacement);
+    } finally { clearTimeout(timer); release(); }
+  }, 90000);
 
   it.each(['backlog', 'cancelled'] as const)('archives a %s task, restores its records, and starts it exactly once', async stage => {
     const task = await create(undefined, false);

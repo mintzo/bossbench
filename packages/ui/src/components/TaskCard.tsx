@@ -11,14 +11,14 @@ import { AnimatedTaskCard } from './AnimatedTaskCard';
 import { reassessingRepair } from '../recovery';
 
 interface TaskCardProps {
-  task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
+  task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now: number; connected?: boolean;
   onAskBoss: () => void; onOpen: () => void; onOpenOverview?: () => void; onOpenActivity?: (taskId: string) => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
   onAnswer: (answer: string) => Promise<boolean>;
   onRecover: (action: RecoveryAction) => Promise<boolean>;
   onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void;
 }
 
-export function TaskCard({ task, project, children, providers, busy, now, connected = true, onAskBoss, onOpen, onOpenOverview = onOpen, onOpenActivity = onOpen, onComplete, onStart, onMoveToBacklog, onAnswer, onRecover, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
+export function TaskCard({ task, project, children, providers, busy, archiving: pendingArchive, archiveError, now, connected = true, onAskBoss, onOpen, onOpenOverview = onOpen, onOpenActivity = onOpen, onComplete, onStart, onMoveToBacklog, onAnswer, onRecover, onDrag, onDragEnd, onApprove, onRequestChanges, onArchive }: TaskCardProps) {
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismissOutside = (event: Event) => {
@@ -66,9 +66,9 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const checks = task.operation?.checks.length ? task.operation.checks : task.result?.checks;
   const passed = checks?.filter(check => check.status === 'passed').length ?? 0;
   const archivable = !task.parentTaskId;
-  const archiving = task.archiveState === 'archiving';
+  const archiving = pendingArchive || task.archiveState === 'archiving';
   const archiveDisabled = busy || archiving;
-  const archiveLabel = archiving ? 'Archiving…' : task.archiveState === 'failed' ? 'Retry archive' : 'Archive task';
+  const archiveLabel = archiving ? 'Archiving…' : (archiveError || task.archiveState === 'failed') ? 'Retry archive' : 'Archive task';
   const stopAndArchive = !archiving && (task.execution === 'running' || children.some(child => child.execution === 'running'));
   const archiveButton = archivable && <button type="button" className="secondary-button small" disabled={archiveDisabled} onClick={onArchive}>
     <Icon name="folder" size={14}/>{archiveLabel}
@@ -92,6 +92,8 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   return <AnimatedTaskCard data-task-id={task.id} className={`task-card ${issue ? 'attention-card' : ''} ${issue || stale || childrenNeedingAttention ? 'needs-attention' : ''} ${finished ? 'completed-card' : ''} ${ready ? 'review-card' : ''} ${working ? 'operation-card' : ''} ${live ? 'working-card' : ''}`} onClick={event => {
     if (!(event.target as Element).closest('button, a, input, select, textarea, summary, .card-menu, .attention-reply')) onOpen();
   }} draggable={draggable} onDragStart={event => { if (!draggable) { event.preventDefault(); return; } event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; onDrag(); }} onDragEnd={onDragEnd}>
+    {archiving && !['cancelled', 'complete'].includes(task.stage) && <span className="task-stage" role="status">Archiving…</span>}
+    {archiveError && <p className="detail-error" role="alert">{archiveError}</p>}
     {issue ? <AttentionDecision task={task} providerId={configuration.provider} now={now} busy={busy} menu={menu} onOpen={onOpen} onAnswer={onAnswer} onRecover={onRecover}/> : <>
       <div className="card-topline">
         <span className={`task-stage ${tone}`} data-working={live}>{live ? <span className="working-dot"/> : (working || finished || ready) && <Icon name={ready ? 'spark' : finished ? 'check' : 'alert'} size={13}/>} {status}</span>

@@ -79,6 +79,25 @@ describe('managed worktree environments',()=>{
     expect(await git(repo,['worktree','list','--porcelain'])).not.toContain(advanced.path);
   });
 
+  it('resumes an archived clean worker from its exact commit after cleanup and restart', async () => {
+    const directory = join(root, 'restored-task');
+    const manager = new TaskWorkspaces(service);
+    const worker = await manager.acquire(repo, directory, 'worker', base, {});
+    await writeFile(join(worker.path, 'saved.txt'), 'Worker checkpoint');
+    await git(worker.path, ['add', 'saved.txt']);
+    await git(worker.path, ['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-m','Checkpoint']);
+    const head = await service.head(worker.path);
+    worker.record.execution = { key: 'worker-attempt' };
+    await worker.save();
+    await manager.archive(repo, directory);
+    const restarted = new TaskWorkspaces(new RepositoryService());
+    const resumed = await restarted.resumeWorker(repo, directory, {}, 'worker-attempt', true);
+    expect(resumed!.path).not.toBe(worker.path);
+    expect(await service.head(resumed!.path)).toBe(head);
+    expect(await readFile(join(resumed!.path, 'saved.txt'), 'utf8')).toBe('Worker checkpoint');
+    expect((await restarted.resumeWorker(repo, directory, {}, 'worker-attempt'))!.path).toBe(resumed!.path);
+  });
+
   it('resumes a saved review snapshot after an already-applied single cherry-pick',async()=>{
     const directory=join(root,'review-task'),manager=new TaskWorkspaces(service);
     const worker=await manager.acquire(repo,directory,'worker',base,{},base,false,'execution');

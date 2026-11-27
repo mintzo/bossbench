@@ -12,7 +12,21 @@ await mkdir(evidence, { recursive: true });
 const profile = join(directory, 'electron');
 await mkdir(profile);
 const entry = join(directory, 'launch.cjs');
-await writeFile(entry, `const { app } = require('electron');\napp.setPath('userData', ${JSON.stringify(profile)});\nrequire(${JSON.stringify(resolve('dist/desktop/main.cjs'))});\n`);
+const archiveGate = join(directory, 'hold-archive');
+await writeFile(entry, `
+const { app, ipcMain } = require('electron');
+const { existsSync } = require('node:fs');
+const { setTimeout: delay } = require('node:timers/promises');
+app.setPath('userData', ${JSON.stringify(profile)});
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => handle(channel, async (event, ...args) => {
+  if (channel === 'bossbench:command' && args[0].type === 'archiveTask') {
+    while (existsSync(${JSON.stringify(archiveGate)})) await delay(25);
+  }
+  return listener(event, ...args);
+});
+require(${JSON.stringify(resolve('dist/desktop/main.cjs'))});
+`);
 const launch = () => _electron.launch({ args: [entry], env: { ...process.env, BOSSBENCH_DATA_DIR: join(directory, 'runtime') }, timeout: 60_000 });
 
 let app: ElectronApplication | undefined;
@@ -222,11 +236,24 @@ try {
   await noDialog();
   await expect(other.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
   await cancelSecond();
-  await other.locator('.card-actions').getByRole('button', { name: 'Archive task', exact: true }).click();
+  const independent = (await send({ type: 'createTask', commandId: randomUUID(), projectId: project.id, description: 'Prepare an independent written report.', start: false })).projects[0].tasks.at(-1)!;
+  const independentCard = page.locator(`[data-task-id="${independent.id}"]`);
+  await writeFile(archiveGate, '');
+  try {
+    await other.locator('.card-actions').getByRole('button', { name: 'Archive task', exact: true }).click();
+    await expect(other.locator('.card-actions').getByRole('button', { name: 'Archiving…', exact: true })).toBeDisabled();
+    await expect(other.getByRole('button', { name: 'Restart task', exact: true })).toBeDisabled();
+    await independentCard.getByRole('button', { name: 'Start task', exact: true }).click();
+    await expect(independentCard.getByRole('button', { name: 'View result', exact: true })).toBeVisible({ timeout: 60_000 });
+  } finally { await rm(archiveGate, { force: true }); }
   await expect(other).toHaveCount(0, { timeout: 30_000 });
   await noDialog();
   assert((await snapshot()).projects[0].archives?.some(task => task.id === second.id));
-  await send({ type: 'restoreTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
+  await page.getByRole('button', { name: /^Archived \(/ }).click();
+  const archives = page.getByRole('dialog', { name: 'Archived tasks' });
+  await archives.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(archives.getByText('No archived tasks', { exact: true })).toBeVisible();
+  await archives.getByRole('button', { name: 'Close', exact: true }).click();
   await other.locator('.card-title').click();
   await drawer.getByRole('button', { name: 'Archive task', exact: true }).click();
   await expect(other).toHaveCount(0, { timeout: 30_000 });
@@ -279,7 +306,7 @@ try {
   await reopenedCard.click();
   await expect(reopenedDrawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
 
-  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained', 'Archive tasks that need attention and stop and archive running tasks from the card menu'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained', 'Start an unrelated same-project task while an archive request is pending', 'Restore the task through the Archived panel', 'Archive tasks that need attention and stop and archive running tasks from the card menu'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {
