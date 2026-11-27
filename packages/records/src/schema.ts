@@ -65,6 +65,9 @@ export function validate(record: ProjectRecord): void {
     for (const result of resultVersions(task)) {
       safeId(result.id);
       if (result.reviewSourceCommit) oid(result.reviewSourceCommit);
+      if (result.acceptance !== undefined && (!Array.isArray(result.acceptance) || result.acceptance.some(item =>
+        !item || typeof item.criterion !== 'string' || (item.evidence !== undefined && typeof item.evidence !== 'string'))))
+        throw new RepositoryError('INVALID_RECORD', 'Invalid revision acceptance criteria.');
       if (result.presentation) {
         const parsed = presentationSchema.safeParse(result.presentation);
         if (!parsed.success || parsed.data.artifacts.some(item => !result.artifacts.some(artifact => artifact.path === item.path))) throw new RepositoryError('INVALID_RECORD', 'Result presentation must reference its own retained artifacts and a local preview.');

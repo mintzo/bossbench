@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import type { AgentConfig, ProjectView, ProviderStatus, RecoveryAction, Task } from '../../../contracts/src/index';
 import { canComplete, canMoveToBacklog, canStartTask, hasRunningTickets, isTicketComplete, needsAttention, needsRecovery, providerNames, taskStatus, timeLabel } from '../model';
 import { TaskSchedulingSection } from '../scheduling';
@@ -10,6 +10,9 @@ import { RecoveryPanel } from './RecoveryPanel';
 import { TaskActivityPanel } from './TaskActivity';
 import { attentionType, reassessingRepair, repairProgress } from '../recovery';
 import { TaskBrief } from './TaskBrief';
+import { ReviewLifecycle, IntegrationSummary } from './ReviewLifecycle';
+import type { ReviewReference } from '../../../contracts/src/presentation';
+import { inlineArtifact } from './ResultArtifact';
 import { TaskDetailHeader } from './TaskDetailHeader';
 import { AttentionBadge } from './AttentionBadge';
 import { QuestionActions } from './QuestionActions';
@@ -18,7 +21,7 @@ import { taskConfiguration } from '../operations';
 interface Props {
   task: Task; project: ProjectView; providers: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now?: number; initialResultId?: string; initialTab?: TaskDetailTab;
   embedded?: boolean; expanded: boolean; onExpandedChange: (expanded: boolean) => void;
-  onAskBoss: () => void; onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
+  onReviewContext?: (context?: ReviewReference) => void; onAskBoss: () => void; onClose: () => void; onComplete: () => void; onPreview: (resultId: string) => void;
   onStart: () => void; onMoveToBacklog: () => void; onCancel: () => void; onApprove: () => void;
   onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>; onProjectSettings: () => void;
   onAnswer: (answer: string) => Promise<boolean>; onFeedback: (feedback: string, resultId: string) => Promise<boolean>;
@@ -46,11 +49,12 @@ export function TaskDetail(props: Props) {
     props.initialTab ?? (props.initialResultId ? 'result' : undefined),
   );
   const defaultTab = attention || childNeedingAttention ? 'overview' :
-    (task.stage === 'applying' || hasRunningTickets(task, project.tasks) ||
-      (!['backlog', 'cancelled', 'complete'].includes(task.stage) && ['running', 'queued', 'waiting'].includes(task.execution))) ? 'activity' :
+    (hasRunningTickets(task, project.tasks) ||
+      (!['backlog', 'cancelled', 'complete', 'applying'].includes(task.stage) && ['running', 'queued', 'waiting'].includes(task.execution))) ? 'activity' :
       task.result || task.stage === 'complete' ? 'result' : 'overview';
   const activeTab = selectedTab ?? defaultTab;
   const tabsId = useId();
+  const [reviewScrolled, setReviewScrolled] = useState(false);
   const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackTrigger = useRef<HTMLButtonElement>(null);
   const briefBody = useRef<HTMLDivElement>(null);
@@ -62,6 +66,17 @@ export function TaskDetail(props: Props) {
   const latestRevision = revisions.at(-1);
   const result = selectedId ? revisions.find(revision => revision.id === selectedId) : task.result;
   const current = !selectedId || selectedId === task.result?.id;
+  const [fileCount, setFileCount] = useState<{resultId:string; count:number; truncated:boolean}>();
+  const [inspection, setInspection] = useState<ReviewReference>();
+  const chosen = inspection?.resultId === result?.id ? inspection : undefined;
+  const evidencePath = chosen?.evidencePath || result?.artifacts.find(item => inlineArtifact(item.mediaType))?.path;
+  const file = chosen?.file;
+  const reviewVisible = activeTab === 'result' && !showConfiguration;
+  const onReviewContext = props.onReviewContext;
+  useEffect(() => {
+    onReviewContext?.(reviewVisible && result ? { resultId: result.id, evidencePath, file } : undefined);
+    return () => onReviewContext?.(undefined);
+  }, [onReviewContext, reviewVisible, result?.id, evidencePath, file]);
   const ready = current && canComplete(task);
   const feedbackDraft = ready && draft?.resultId === result?.id ? draft : undefined;
   const feedbackReferences = feedbackDraft?.references.length ? `\n\nReview references\n${feedbackDraft.references.map(reference => `- ${reference}`).join('\n')}` : '';
@@ -152,7 +167,9 @@ export function TaskDetail(props: Props) {
         <p className="detail-description">No result is available yet.</p>
         {latestRevision && <button className="secondary-button small" onClick={() => setSelectedId(latestRevision.id)}>View latest retained revision</button>}
       </section>}
-      <ResultPanel task={task} project={project} selected={result} active={activeTab === 'result' && !showConfiguration}
+      {current && <IntegrationSummary task={task} project={project} now={props.now ?? Date.now()}/>}
+      <ResultPanel key={result?.id ?? 'empty'} onFileCount={setFileCount} evidencePath={evidencePath} onSelectEvidence={path => result && setInspection({resultId:result.id, evidencePath:path})}
+        onDiscuss={ref => { setInspection(ref); props.onAskBoss(); }} task={task} project={project} selected={result} active={activeTab === 'result' && !showConfiguration}
         onSelect={id => setSelectedId(id === task.result?.id ? null : id)} onPreview={onPreview} onOpenTask={onOpenTask} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact}
         busy={busy} onReference={ready ? openFeedback : undefined} onPrepareReview={ready && result ? async () => {
         if (await onFeedback('Prepare a user-facing review of this completed outcome. Preserve the application behavior and keep review-only scaffolding in its separate preview snapshot. Provide the most appropriate deliverable: screenshots or a short video of the actual changed UI, a runnable focused preview/example, or the actual written result. Include concrete instructions for what to review. Use labeled fixture data if needed; do not concatenate technical verification reports. If visual evidence is unavailable, explain the specific limitation.', result.id)) {
@@ -193,16 +210,14 @@ export function TaskDetail(props: Props) {
       {parent && <button className="secondary-button" onClick={() => onOpenTask(parent.id)}>View parent task <Icon name="arrow" size={16}/></button>}
     </>;
     if (ready) return <>
-      <div className="task-decision-copy"><strong>{task.decision === 'approved' ? 'Result approved' : 'Review decision'}</strong>
-        <span>{task.decision === 'approved' ? 'Ready to apply the approved revision to ' : 'Approve this revision for later, or start a worker to apply it to '}<code>{project.primaryBranch}</code>.</span>
+      <div className="task-decision-copy"><strong>{task.decision === 'approved' ? 'Result approved' : 'Awaiting your decision'}</strong>
+        <span>Target branch <code>{project.primaryBranch}</code></span>
       </div>
       <div className="task-decision-actions">
+        {reviewVisible && <button className="text-button" onClick={props.onAskBoss}><Icon name="chat" size={14}/>Ask Boss</button>}
         <button ref={feedbackTrigger} className="text-button" disabled={busy} onClick={() => openFeedback()}>Request changes</button>
         <button className="secondary-button" disabled={busy || task.decision === 'approved'} title="Record approval and leave integration for later" onClick={onApprove}>{task.decision === 'approved' ? 'Approved' : 'Approve result'}</button>
-        <button className="primary-button" disabled={busy} title={`Approve this revision and start a worker to apply it to ${project.primaryBranch}`} onClick={() => {
-          onComplete();
-          onClose();
-        }}><Icon name="check" size={16}/> Approve &amp; apply</button>
+        <button className="primary-button" disabled={busy} title={`Approve this revision and start a worker to apply it to ${project.primaryBranch}`} onClick={() => { focusTab('result'); onComplete(); }}><Icon name="check" size={16}/> Approve &amp; apply</button>
       </div>
     </>;
     if (task.stage === 'applying' && !attention) {
@@ -242,7 +257,7 @@ export function TaskDetail(props: Props) {
     {current && task.stage === 'complete' && archiveButton}
   </>;
   const configurationId = `${tabsId}-configuration`;
-  return <Modal drawer embedded={props.embedded} title="Task details" onClose={onClose} className={`task-workspace${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
+  return <Modal drawer embedded={props.embedded} title="Task details" heading={reviewVisible && result ? <span className="studio-breadcrumb"><Icon name="grid" size={14}/>{project.name}<span>/</span>Review Studio</span> : undefined} onClose={onClose} className={`task-workspace${reviewVisible && result ? ' studio-workspace' : ''}${reviewVisible && reviewScrolled ? ' studio-scrolled' : ''}${expanded ? ' task-workspace-expanded' : ''}`} headerActions={
     <div className="task-window-actions">
       <button type="button" className="secondary-button small" onClick={props.onAskBoss}><Icon name="chat" size={15}/>Ask Boss</button>
       <button type="button" className="icon-button" title="Task configuration" aria-label="Task configuration" aria-expanded={showConfiguration}
@@ -253,9 +268,10 @@ export function TaskDetail(props: Props) {
   }>
     {archiving && (task.parentTaskId || !['cancelled', 'complete'].includes(task.stage)) && <p role="status">Archiving…</p>}
     {props.archiveError && <p className="detail-error" role="alert">{props.archiveError}</p>}
-    <TaskDetailHeader task={task} project={project} providers={providers} children={children} parent={parent} result={result}
+    <TaskDetailHeader fileCount={fileCount && fileCount.resultId === result?.id ? fileCount : undefined} compact={!!result && reviewVisible} task={task} project={project} providers={providers} children={children} parent={parent} result={result}
       revision={result ? revisions.findIndex(revision => revision.id === result.id) + 1 : undefined}
       current={current} reviewable={ready} now={props.now ?? Date.now()} onAttention={openIssue} onOpenTask={onOpenTask}/>
+    {reviewVisible && current && result && <ReviewLifecycle task={task}/>}
     <div className="task-drawer-tabs" role="tablist" aria-label="Task sections" hidden={showConfiguration}>
       {taskTabs.map(([tab, label], index) => <button key={tab} type="button" role="tab"
         id={tabId(tab)} aria-controls={`${tabsId}-panel-${tab}`} aria-selected={activeTab === tab}
@@ -276,6 +292,11 @@ export function TaskDetail(props: Props) {
     </div>
     {taskTabs.map(([tab]) => <div key={tab} className="drawer-body task-drawer-body"
       role="tabpanel" id={`${tabsId}-panel-${tab}`} aria-labelledby={tabId(tab)}
+      onScroll={tab === 'result' ? event => {
+        const top = event.currentTarget.scrollTop;
+        if (top > 100) setReviewScrolled(true);
+        else if (top === 0) setReviewScrolled(false);
+      } : undefined}
       ref={tab === 'overview' ? briefBody : undefined} tabIndex={0} hidden={activeTab !== tab || showConfiguration}>
       {panels[tab]}
     </div>)}

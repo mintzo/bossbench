@@ -40,8 +40,11 @@ try {
   state = await snapshot(page); const resultId = state.projects[0].tasks[0].result!.id;
   assert.equal(state.projects[0].tasks[0].result!.preview, undefined); assert.equal(state.projects[0].tasks[0].result!.artifacts.length, 1);
   await card().getByRole('button', { name: 'View result', exact: true }).click();
-  await expect(page.getByText('Read the retained source and the written assessment.', { exact: false })).toBeVisible();
+  const reviewSteps = page.locator('.review-steps');
+  await reviewSteps.locator('summary').click();
+  await expect(reviewSteps.getByText('Read the retained source and the written assessment.', { exact: false })).toBeVisible();
   await capture('02-written-result-with-retained-file');
+  await page.locator('summary').filter({ hasText: /^Result files/ }).click();
   await page.locator('.artifact-list').getByRole('button', { name: 'Open', exact: true }).click();
   await expect.poll(async () => await app!.evaluate(({ webContents }) => webContents.getAllWebContents().filter(contents => contents.getURL().startsWith('data:text/html')).length), { timeout: 30000 }).toBe(1);
   const artifactEvidence = await app.evaluate(async ({ webContents }) => {
@@ -91,6 +94,7 @@ try {
   await card().locator('.card-title').click();
   const importedCopy = join(directory, 'imported-copy.html');
   await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as typeof dialog.showSaveDialog; }, importedCopy);
+  await page.locator('summary').filter({ hasText: /^Result files/ }).click();
   await page.locator('.artifact-list').getByRole('button', { name: 'Save a copy', exact: true }).click();
   await expect.poll(async () => readFile(importedCopy).then(bytes => bytes.equals(originalBytes)).catch(() => false)).toBe(true);
   await page.locator('.artifact-list').getByRole('button', { name: 'Open', exact: true }).click();

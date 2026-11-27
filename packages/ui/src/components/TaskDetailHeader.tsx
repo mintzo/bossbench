@@ -7,11 +7,10 @@ import { duration, summarizeRuns } from '../usage';
 import { AgentBadge } from './AgentBadge';
 import { Icon } from './primitives';
 
-const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
 const roles = { boss: 'Boss', worker: 'Worker', reviewer: 'Reviewer', integrator: 'Integration worker' };
 
-export function TaskDetailHeader({ task, project, providers, children, parent, result, revision, current, reviewable, now, onAttention, onOpenTask }: {
-  task: Task; project: ProjectView; providers: ProviderStatus[]; children: Task[]; parent?: Task;
+export function TaskDetailHeader({ compact, fileCount, task, project, providers, children, parent, result, revision, current, reviewable, now, onAttention, onOpenTask }: {
+  fileCount?: {count:number; truncated:boolean}; compact?: boolean; task: Task; project: ProjectView; providers: ProviderStatus[]; children: Task[]; parent?: Task;
   result?: ResultManifest; revision?: number; current: boolean; reviewable: boolean; now: number;
   onAttention: () => void; onOpenTask: (id: string) => void;
 }) {
@@ -32,11 +31,24 @@ export function TaskDetailHeader({ task, project, providers, children, parent, r
   const lastUpdateAt = latest?.updatedAt ?? lastHistory?.at;
   const activeAgent = activeRun?.actualConfiguration ?? activeRun?.configuration ?? (activeTask && taskConfiguration(activeTask, project));
   const usage = summarizeRuns([...task.runs, ...children.flatMap(child => child.runs)], now);
-  const checks = current && task.operation?.checks.length ? task.operation.checks : result?.checks ?? [];
+  const checks = result?.checks ?? [];
+  const integration = current && result && task.operation?.resultId === result.id ? task.operation.checks : [];
   const passed = checks.filter(check => check.status === 'passed').length;
   const lastApproval = task.acceptanceHistory?.at(-1)?.resultId ?? task.acceptedResultId;
   const needsDecision = reviewable && current && task.decision !== 'approved';
   const newDecision = needsDecision && revision !== undefined && revision > 1;
+  if (compact && result) return <header className="task-drawer-header studio-header">
+    <h1 title={task.title}>{task.title}</h1>
+    <div className="studio-header-meta">
+      {attention || ticketAttention ? <button className="text-button" onClick={onAttention}>{ticketAttention ? 'Ticket needs attention' : status}<Icon name="chevron" size={12}/></button> :
+        <strong data-complete={current && task.stage === 'complete'}>{current ? needsDecision ? 'Ready for review' : status : 'Earlier revision'}</strong>}
+      {result.checks.length > 0 && <span>{result.checks.filter(check => check.status === 'passed').length}/{result.checks.length} revision checks passed</span>}
+      {usage.runCount > 0 && <span>{duration(usage.agentMilliseconds)} agent work</span>}
+      {fileCount && <span>{fileCount.count}{fileCount.truncated ? '+' : ''} {fileCount.count === 1 ? 'file' : 'files'} changed</span>}
+      {parent && <button className="text-button" onClick={() => onOpenTask(parent.id)}>Part of {parent.title}</button>}
+    </div>
+    {newDecision && <p className="studio-revision-notice"><strong>New revision needs a decision.</strong> Earlier decisions are in review history.</p>}
+  </header>;
   return <header className="task-drawer-header">
     <div className="task-header-context">
       <span className="task-project-name">{project.name}</span>
@@ -59,9 +71,9 @@ export function TaskDetailHeader({ task, project, providers, children, parent, r
       </div>
       <span className="task-live-phase">{stageNames[activeTask.stage]}{lastUpdateAt && <> · <time dateTime={lastUpdateAt}>{timeLabel(lastUpdateAt)}</time></>}</span>
     </div> : !(current && attention) && (result || usage.runCount > 0) && <dl className="task-header-metrics">
-      <div><dt>Verification</dt><dd>{checks.length ? `${passed}/${checks.length}` : '—'}<small>{checks.length ? task.operation?.checks === checks ? 'Integration checks passed' : 'Checks passed' : 'No checks recorded'}</small></dd></div>
+      <div><dt>Verification</dt><dd>{checks.length ? `${passed}/${checks.length}` : '—'}<small>{checks.length ? 'Revision checks passed' : 'No checks recorded'}</small></dd></div>
       <div><dt>Agent work</dt><dd>{usage.runCount ? duration(usage.agentMilliseconds) : '—'}<small>{usage.runCount ? `Across ${usage.runCount} ${usage.runCount === 1 ? 'run' : 'runs'}` : 'No runs recorded'}</small></dd></div>
-      <div><dt>Usage</dt><dd title={usage.totalTokens?.toLocaleString()}>{usage.totalTokens === undefined ? '—' : compactNumber.format(usage.totalTokens)}<small>{usage.tokenStatus === 'measured' ? 'Tokens measured' : usage.tokenStatus === 'partial' ? 'Tokens partially measured' : 'Tokens unavailable'}</small></dd></div>
+      {!!integration.length && <div><dt>Integration</dt><dd>{integration.filter(check => check.status === 'passed').length}/{integration.length}<small>Integration checks passed</small></dd></div>}
     </dl>}
     {newDecision && <p className="task-review-notice"><Icon name="alert" size={15}/><span><strong>New revision needs a decision.</strong> {lastApproval && lastApproval !== result?.id ? 'The previous approval applies to an earlier revision.' : 'Review the updated evidence before approving.'}</span></p>}
   </header>;

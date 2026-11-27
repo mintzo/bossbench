@@ -1,8 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { CheckResult, ProjectView, ResultManifest, Task } from '../../../contracts/src/index';
 import { Icon } from './primitives';
 import { EvidenceGallery, artifactName, inlineArtifact, type ReviewMedia } from './ResultArtifact';
+import { ReviewChecklist } from './ReviewChecklist';
+import { ReviewChanges } from './ReviewChanges';
+import { LiveReviewPreview } from './LiveReviewPreview';
+import type { ReviewReference } from '../../../contracts/src/presentation';
 import './review-workspace.css';
+
+const Markdown = React.lazy(() => import('react-markdown'));
 
 export function resultRevisions(task: Task): ResultManifest[] {
   return [...new Map([...(task.resultHistory || []), ...(task.result ? [task.result] : [])].map(result => [result.id, result])).values()]
@@ -20,34 +26,16 @@ interface Props {
   task: Task; project: ProjectView; selected?: ResultManifest; onSelect: (id: string) => void;
   onPreview: (resultId: string) => void; onOpenTask: (id: string, resultId?: string) => void;
   onOpenArtifact: (resultId: string, path: string) => void; onSaveArtifact: (resultId: string, path: string) => void;
+  onFileCount?: React.ComponentProps<typeof ReviewChanges>['onFileCount'];
+  evidencePath?: string; onSelectEvidence?: (path: string) => void; onDiscuss?: (ref: ReviewReference) => void;
   onReference?: (reference: string) => void; onPrepareReview?: () => void; busy?: boolean; active?: boolean;
 }
 
 function resultMedia(revision: ResultManifest) {
   return revision.artifacts.map(artifact => {
     const description = revision.presentation?.artifacts.find(entry => entry.path === artifact.path);
-    return { artifact, label: description?.label || artifactName(artifact), caption: description?.caption };
+    return { artifact, label: description?.label || artifactName(artifact), caption: description?.caption, capture: description?.capture };
   });
-}
-
-function ChangedFiles({ projectId, taskId, resultId, onReference }: { projectId: string; taskId: string; resultId: string; onReference?: Props['onReference'] }) {
-  const [files, setFiles] = useState<{ paths: string[]; truncated: boolean }>();
-  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
-  const loadFiles = typeof window === 'undefined' ? undefined : window.bossbench?.resultFiles;
-  if (!loadFiles) return null;
-  return <details className="changed-files" onToggle={async event => {
-    if (!event.currentTarget.open || files || status === 'loading') return;
-    setStatus('loading');
-    try { setFiles(await loadFiles(projectId, taskId, resultId)); setStatus('idle'); }
-    catch { setStatus('error'); }
-  }}>
-    <summary><Icon name="branch" size={15}/> Changed files{files && ` · ${files.paths.length}${files.truncated ? '+' : ''}`}</summary>
-    {status === 'loading' && <p>Loading changed files…</p>}
-    {status === 'error' && <p>These Git revisions could not be loaded. Reopen this section to retry.</p>}
-    {files && (files.paths.length ? <ul>{files.paths.map(path => <li key={path}><code>{path}</code>{onReference &&
-      <button className="text-button" aria-label={`Reference ${path} in feedback`} onClick={() => onReference(`Changed file: ${path}`)}>Reference</button>}</li>)}</ul> : <p>No file changes in this result.</p>)}
-    {files?.truncated && <p>Showing the first 200 changed files.</p>}
-  </details>;
 }
 
 function FeedbackHistory({ task, revisions }: { task: Task; revisions: ResultManifest[] }) {
@@ -115,7 +103,7 @@ function RevisionComparison({ prior, selected, revisions, projectId, taskId, onS
 function Verification({ checks, manualPending }: { checks: CheckResult[]; manualPending: boolean }) {
   const passed = checks.filter(check => check.status === 'passed').length;
   return <section className="review-verification" aria-label="Verification">
-    <h3>Verification</h3>
+    <div className="studio-card-heading"><Icon name="flask" size={16}/><h3>Revision verification</h3></div>
     {checks.length > 0
       ? <p className={`review-check-count ${passed === checks.length ? 'passed' : ''}`}><Icon name={passed === checks.length ? 'check' : 'alert'} size={17}/><strong>{passed}/{checks.length}</strong> automated checks passed</p>
       : <p className="review-check-count">No automated checks recorded</p>}
@@ -132,44 +120,18 @@ function Verification({ checks, manualPending }: { checks: CheckResult[]; manual
   </section>;
 }
 
-function ReviewWorkspace({ scope, revision, instructions, manualPending, actions, active }: {
-  scope: { projectId: string; taskId: string; resultId: string };
-  revision: ResultManifest; instructions: string[]; manualPending: boolean; active: boolean;
-  actions: { onOpen: (path: string) => void; onSave: (path: string) => void; onReference?: Props['onReference'] };
-}) {
-  const [selectedPath, setSelectedPath] = useState<string>();
-  const gallery = useRef<HTMLElement>(null);
-  const visual = useMemo(() => resultMedia(revision).filter(({ artifact }) => inlineArtifact(artifact.mediaType)), [revision]);
-  const { onReference } = actions;
-  return <div className={`review-workspace${visual.length ? ' with-evidence' : ''}`}>
-    {visual.length > 0 && <section ref={gallery} tabIndex={-1} className="review-gallery" aria-label="Visual evidence">
-      <h3>Visual evidence <span>{visual.length}</span></h3>
-      <EvidenceGallery scope={scope} media={visual} selectedPath={selectedPath} onSelect={setSelectedPath} actions={actions} active={active}/>
-    </section>}
-    <div className="review-sidebar">
-      {instructions.length > 0 && <section className="inspection-guidance">
-        <h3>What to review</h3>
-        <ol>{instructions.map((instruction, index) => {
-          const referenced = visual.filter(item => [item.label, artifactName(item.artifact)].some(label =>
-            label.length > 3 && instruction.toLowerCase().includes(label.toLowerCase())));
-          return <li key={index}>
-            <span>{instruction}</span>
-            {(referenced.length > 0 || onReference) && <div className="review-instruction-actions">
-              {referenced.map(item => <button className="text-button" key={item.artifact.path} onClick={() => {
-                setSelectedPath(item.artifact.path);
-                gallery.current?.focus();
-              }}>View {item.label}</button>)}
-              {onReference && <button className="text-button" aria-label={`Reference review item ${index + 1} in feedback`} onClick={() => onReference(`Review item ${index + 1}: ${instruction}`)}>Reference</button>}
-            </div>}
-          </li>;
-        })}</ol>
-      </section>}
-      <Verification checks={revision.checks} manualPending={manualPending}/>
-    </div>
-  </div>;
+function DeliveryReport({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return <details className="result-technical" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>Implementation details</summary>
+    <h3>Agent report at delivery</h3>
+      <div className="written-result technical-report">{expanded ? <React.Suspense fallback={<p>{text}</p>}>
+        <Markdown allowedElements={['p','strong','em','h1','h2','h3','h4','ul','ol','li','pre','code','blockquote','br']} unwrapDisallowed>{text}</Markdown>
+      </React.Suspense> : text}</div>
+  </details>;
 }
 
-export function ResultPanel({ task, project, selected, onSelect, onPreview, onOpenTask, onOpenArtifact, onSaveArtifact, onReference, onPrepareReview, busy, active = true }: Props) {
+export function ResultPanel({ task, project, selected, onSelect, onPreview, onOpenTask, onOpenArtifact, onSaveArtifact, onReference, onPrepareReview, busy, active = true, evidencePath, onSelectEvidence, onDiscuss, onFileCount }: Props) {
   const revisions = resultRevisions(task);
   if (!selected) return <FeedbackHistory task={task} revisions={revisions}/>;
   const current = selected.id === task.result?.id;
@@ -181,69 +143,79 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
   const written = presentation?.kind === 'written' || (!presentation && selected.sourceCommit === selected.baseCommit);
   const instructions = presentation?.instructions.length ? presentation.instructions : project.recipe.inspection ? [project.recipe.inspection] : [];
   const missingVisual = presentation?.kind === 'visual' && !selected.artifacts.some(artifact => inlineArtifact(artifact.mediaType) || artifact.mediaType === 'application/pdf') && !availablePreview;
-  const manualPending = missingVisual || (presentation?.kind === 'visual' && !!presentation.unavailableReason) ||
-    [presentation?.unavailableReason, ...instructions, selected.writtenResult, ...media.map(item => item.caption)].some(text =>
-      text?.split('\n').some(line => /\bmanual (?:visual |browser )?(?:review|verification|testing|check)\b.{0,32}\b(?:pending|still required|still needed|not performed|not run)\b/i.test(line) ||
-        /\b(?:pending|requires?|needs?)\b.{0,24}\bmanual (?:visual |browser )?(?:review|verification|testing|check)\b/i.test(line)));
   const accepted = task.acceptanceHistory?.some(acceptance => acceptance.resultId === selected.id) || task.acceptedResultId === selected.id;
+  const manualPending = current && !accepted && (missingVisual || (presentation?.kind === 'visual' && !!presentation.unavailableReason) ||
+    [presentation?.unavailableReason, ...instructions, ...media.map(item => item.caption)].some(text =>
+      text?.split('\n').some(line => /\bmanual (?:visual |browser )?(?:review|verification|testing|check)\b.{0,32}\b(?:pending|still required|still needed|not performed|not run)\b/i.test(line) ||
+        /\b(?:pending|requires?|needs?)\b.{0,24}\bmanual (?:visual |browser )?(?:review|verification|testing|check)\b/i.test(line))));
   const priorRevisions = revisions.slice(0, revisions.findIndex(revision => revision.id === selected.id));
   const prior = priorRevisions.findLast(revision => task.acceptanceHistory?.some(decision => decision.resultId === revision.id) ||
     task.feedbackHistory?.some(feedback => feedback.resultId === revision.id))
     ?? revisions.find(revision => revision.id === selected.supersedesResultId) ?? priorRevisions.at(-1);
-  const resultStatus = current ? { pending: 'Pending', preparing: 'Preparing', ready: 'Ready', failed: 'Verification failed', superseded: 'Superseded' }[task.evidence] : 'Earlier revision';
   const reference = current ? onReference : undefined;
-
+  const scope = { projectId: project.id, taskId: task.id, resultId: selected.id };
+  const visual = media.filter(({artifact}) => inlineArtifact(artifact.mediaType));
+  const label = revisionLabel(revisions, selected.id);
+  const previewLabel = recordedPreview ? 'Open recorded preview' : selected.preview?.status === 'starting' ? 'Starting preview…' :
+    selected.preview?.status === 'failed' ? 'Retry live preview' : 'Open live preview';
+  const previewAction = availablePreview && <LiveReviewPreview key={selected.id} scope={scope} label={previewLabel} active={active}
+    title={task.title} disabled={busy || selected.preview?.status === 'starting'} onExternal={() => onPreview(selected.id)}/>;
   return <section className="detail-section result-panel">
-    <div className="review-revision">
-      <div>
-        <h2>{current ? 'Current revision' : revisionLabel(revisions, selected.id)}</h2>
-        <p><time dateTime={selected.createdAt}>{date(selected.createdAt)}</time><span className={`result-state ${current && task.evidence === 'ready' ? 'green' : 'amber'}`}>{resultStatus}</span></p>
+    <div className="delivery-card">
+      <div className="review-revision">
+        <div className="delivery-heading"><span className="delivery-icon"><Icon name="spark" size={21}/></span><h2>Agent delivery</h2></div>
+        {revisions.length > 1 ? <div className="revision-picker">
+          <select aria-label="Result revision" value={selected.id} onChange={event => onSelect(event.target.value)}>
+            {revisions.map(result => <option key={result.id} value={result.id}>{revisionLabel(revisions, result.id)}{result.id === task.result?.id ? ' · Current' : ''}</option>)}
+          </select>
+        </div> : <span className="revision-tag">{label}</span>}
       </div>
-      {revisions.length > 1 && <div className="revision-picker">
-        <select aria-label="Result revision" value={selected.id} onChange={event => onSelect(event.target.value)}>
-          {revisions.map(result => <option key={result.id} value={result.id}>{revisionLabel(revisions, result.id)}{result.id === task.result?.id ? ' · Current' : ''} · {date(result.createdAt)}</option>)}
-        </select>
-      </div>}
+      <div className="result-summary"><p>{selected.summary}</p>
+        {written && <div className="written-result">{selected.writtenResult}</div>}
+      </div>
+      <div className="delivery-meta"><time dateTime={selected.createdAt}>{date(selected.createdAt)}</time>
+        {recordedPreview && <span>Starts from this recorded revision</span>}
+        {previewAction}
+      </div>
     </div>
     {!current && <div className="revision-notice">You’re viewing retained evidence from an earlier result. {task.parentTaskId ? 'Ticket results are reviewed with the full task.' : 'Acceptance actions apply only to the current result.'}</div>}
     {current && task.parentTaskId && task.stage !== 'complete' && <p className="field-note">Boss uses verified ticket results automatically. Review and approve the combined result on the parent task.</p>}
 
-    <div className="result-summary">
-      <h3>Outcome</h3>
-      <p>{selected.summary}</p>
-      {written && <div className="written-result">{selected.writtenResult}</div>}
-    </div>
-    {availablePreview && <div className="preview-row result-preview">
-      <div><Icon name="external" size={19}/><span>Explore the result<small>{recordedPreview ? 'Starts from this recorded revision' : selected.preview?.status === 'ready' ? 'Ready to open' : selected.preview?.message || 'Opens this exact result revision'}</small></span></div>
-      <button className="primary-button small" disabled={busy || selected.preview?.status === 'starting'} onClick={() => onPreview(selected.id)}>
-        {recordedPreview ? 'Open recorded preview' : selected.preview?.status === 'stopped' ? 'Restart preview' : selected.preview?.status === 'failed' ? 'Retry preview' : selected.preview?.status === 'starting' ? 'Starting preview…' : 'Open preview'} <Icon name="external" size={13}/>
-      </button>
-    </div>}
     {(presentation?.unavailableReason || missingVisual || (!presentation && !written && !selected.artifacts.length && !availablePreview)) && <div className="result-review-gap">
-      <strong>{presentation?.kind === 'visual' ? 'Visual review is still needed' : 'No review preview was saved'}</strong>
+      <strong>{accepted ? 'Evidence at delivery' : presentation?.kind === 'visual' ? 'Visual review is still needed' : 'No review preview was saved'}</strong>
       <p>{presentation?.unavailableReason || (presentation ? 'This revision has no screenshot, recording, or runnable preview. Its appearance needs a manual review.' : 'This result contains a work report, but no screenshot, recording, or runnable preview.')}</p>
       {current && onPrepareReview && <><button className="secondary-button small" disabled={busy} onClick={onPrepareReview}>Prepare review</button><p>Creates a new revision with review evidence. The current result stays in history.</p></>}
     </div>}
 
-    {prior && <RevisionComparison key={`${prior.id}/${selected.id}`} prior={prior} selected={selected} revisions={revisions} projectId={project.id} taskId={task.id} onSelect={onSelect} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact} active={active}/>}
-    <ReviewWorkspace key={selected.id} scope={{ projectId: project.id, taskId: task.id, resultId: selected.id }} revision={selected}
-      instructions={instructions} manualPending={manualPending} active={active}
-      actions={{ onOpen: path => onOpenArtifact(selected.id, path), onSave: path => onSaveArtifact(selected.id, path), onReference: reference }}/>
-
-    {files.length > 0 && <div className="artifact-list"><h3>Result files</h3>{files.map(({ artifact, label, caption }) => <div key={artifact.path}>
+    <div className={`review-workspace${visual.length ? ' with-evidence' : ''}`}>
+      {visual.length > 0 && <section className="review-gallery" aria-label="Visual evidence">
+        <EvidenceGallery key={selected.id} scope={scope} media={visual} selectedPath={evidencePath} onSelect={onSelectEvidence} active={active}
+          previous={prior ? { resultId:prior.id, label:revisionLabel(revisions, prior.id), media:resultMedia(prior) } : undefined}
+          actions={{onOpen:path => onOpenArtifact(selected.id, path), onSave:path => onSaveArtifact(selected.id, path), onReference:reference,
+            onDiscuss:onDiscuss && (path => onDiscuss({resultId:selected.id, evidencePath:path}))}}/>
+      </section>}
+      <div className="review-sidebar">
+        <ReviewChecklist key={selected.id} scope={`${project.id}.${task.id}.${selected.id}`} acceptance={selected.acceptance} criteria={current ? task.plan?.acceptanceCriteria ?? [] : []}
+          checks={selected.checks} instructions={instructions} media={visual} onView={onSelectEvidence && (path => {
+            onSelectEvidence(path);
+            requestAnimationFrame(() => document.querySelector<HTMLElement>('.task-drawer-body:not([hidden]) .review-gallery .review-evidence-gallery')?.focus());
+          })} editable={!!reference} onReference={reference}/>
+        <Verification checks={selected.checks} manualPending={manualPending}/>
+      </div>
+    </div>
+    <ReviewChanges key={'changes/' + selected.id} onFileCount={onFileCount} scope={scope} active={active} onReference={reference}
+      onDiscuss={onDiscuss && (file => onDiscuss({resultId:selected.id, file}))}/>
+    {files.length > 0 && <details className="studio-disclosure"><summary>Result files <span>{files.length}</span></summary><div className="artifact-list">{files.map(({ artifact, label, caption }) => <div key={artifact.path}>
       <Icon name="folder" size={17}/><span><strong>{label}</strong>{caption && <small>{caption}</small>}<small>{artifact.mediaType} · {bytes(artifact.size)}</small></span>
       <div className="result-file-actions">
         <button className="text-button" onClick={() => onOpenArtifact(selected.id, artifact.path)}>Open</button>
         <button className="text-button" onClick={() => onSaveArtifact(selected.id, artifact.path)}>Save a copy</button>
         {reference && <button className="text-button" onClick={() => reference(`File: ${label} (${artifactName(artifact)})`)}>Reference in feedback</button>}
       </div>
-    </div>)}</div>}
+    </div>)}</div></details>}
 
-    <details className="result-technical">
-      <summary>Implementation and verification</summary>
-      {!written && <div className="written-result">{selected.writtenResult}</div>}
-      <ChangedFiles key={selected.id} projectId={project.id} taskId={task.id} resultId={selected.id} onReference={reference}/>
-      {!!selected.includedResults?.length && <div className="included-results"><h3>Included ticket revisions</h3>
+    {!written && <DeliveryReport key={'report/' + selected.id} text={selected.writtenResult}/>}
+      {!!selected.includedResults?.length && <details className="studio-disclosure"><summary>Included ticket revisions <span>{selected.includedResults.length}</span></summary><div className="included-results">
         {selected.includedResults.map(included => {
           const ticket = project.tasks.find(candidate => candidate.id === included.taskId);
           return <button key={included.taskId} onClick={() => onOpenTask(included.taskId, included.resultId)}>
@@ -251,9 +223,9 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
           </button>;
         })}
         <p className="field-note">{task.parentTaskId ? 'These ticket revisions were used to prepare this result.' : 'Approving and applying this result accepts these exact ticket revisions.'}</p>
-      </div>}
-    </details>
+      </div></details>}
     {accepted && <p className="approved-note"><Icon name="check" size={14}/>{current && task.stage === 'complete' && task.integration === 'applied' ? 'Accepted and applied.' : current && task.decision === 'approved' ? task.parentTaskId ? 'Acceptance recorded. This ticket will be applied with the parent task.' : 'Result approved. Apply it when you’re ready.' : 'Acceptance recorded for this revision.'}</p>}
+    {prior && <RevisionComparison key={`${prior.id}/${selected.id}`} prior={prior} selected={selected} revisions={revisions} projectId={project.id} taskId={task.id} onSelect={onSelect} onOpenArtifact={onOpenArtifact} onSaveArtifact={onSaveArtifact} active={active}/>}
     <FeedbackHistory task={task} revisions={revisions}/>
   </section>;
 }

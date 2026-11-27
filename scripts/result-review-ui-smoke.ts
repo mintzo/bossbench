@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { _electron, expect, type ElectronApplication } from '@playwright/test';
-import type { AgentRunRequest, AppCommand } from '../packages/contracts/src/index';
+import type { AgentRunRequest, AppCommand, CheckResult } from '../packages/contracts/src/index';
 import { FakeAdapter } from '../packages/providers/src/fake';
 import { BossbenchRuntime } from '../packages/runtime/src/index';
 
@@ -19,12 +19,16 @@ class Presenter extends FakeAdapter {
       await Promise.all(['signup.png', 'signup-mobile.png'].map(path => rm(join(request.cwd, path), { force: true })));
     }
     const response = await super.run(request);
+    if (request.role === 'reviewer' && request.context?.description === 'Add an email newsletter signup.') {
+      const check = (request.context.checks as CheckResult[]).find(item => item.command.includes('verify.mjs') && item.status === 'passed');
+      if (check) response.structured = {...response.structured as object, verifiedCriteria:[{criterion:3,evidence:check.output.trim()}]};
+    }
     if (present) {
       response.structured = {...response.structured as object, presentation:{
         kind:'visual', instructions:['Check the layout and readable email field in Mobile signup.','Enter an email address, select Subscribe, and look for the confirmation.'],
         artifacts:[
-          {path:'signup.png',label:'Newsletter signup',caption:'The completed signup form, captured from this result. Sample data only.'},
-          {path:'signup-mobile.png',label:'Mobile signup',caption:'The signup form at a narrow viewport.'},
+          {path:'signup.png',label:'Newsletter signup',caption:'The completed signup form, captured from this result. Sample data only.',capture:{view:'Newsletter signup',device:'desktop',width:1000,version:'after',annotations:[{x:45,y:50,note:'Email signup field'}]}},
+          {path:'signup-mobile.png',label:'Mobile signup',caption:'The signup form at a narrow viewport.',capture:{view:'Newsletter signup',device:'mobile',width:390,version:'after',annotations:[]}},
         ],
         preview:{command:{command:'node',args:['server.mjs']},path:'/index.html'}, unavailableReason:null,
         capture:[{command:'node',args:['--input-type=module','-e',`
@@ -51,7 +55,7 @@ let app: ElectronApplication | undefined;
 try {
   await runtime.initialize();
   const project = (await send({type:'createSample',provider:'fake'})).projects[0]!;
-  await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});
+  await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['verify.mjs']}]}});
   const visual = (await send({type:'createTask',projectId:project.id,description:'Add an email newsletter signup.',start:true})).projects[0]!.tasks[0]!;
   await runtime.waitForIdle();
   const original = (await runtime.snapshot()).projects[0]!.tasks.find(task=>task.id===visual.id)!;
@@ -96,9 +100,24 @@ try {
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await expect(gallery.getByRole('button',{name:'Mobile signup',exact:true})).toHaveAttribute('aria-pressed','true');
   await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();
-  await drawer.getByRole('button',{name:'View Mobile signup',exact:true}).click();
+  const agentPin = gallery.getByRole('button',{name:'Agent note 1: Email signup field'});
+  await agentPin.scrollIntoViewIfNeeded();
+  const pinCenter = await agentPin.evaluate(pin => {
+    const rect = pin.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (document.elementFromPoint(x, y) !== pin) throw new Error('The agent pin is obscured.');
+    return {x,y};
+  });
+  await page.mouse.click(pinCenter.x,pinCenter.y);
+  await expect(gallery.locator('.agent-callout')).toContainText('Email signup field');
+  await gallery.getByRole('button',{name:'Compare',exact:true}).click();
+  await expect(gallery.getByRole('slider',{name:'Before and after comparison'})).toBeVisible();
+  await gallery.getByRole('slider').fill('73');
+  await gallery.getByRole('button',{name:'Compare',exact:true}).click();
+  await gallery.getByLabel('Filter captures by device').selectOption('mobile');
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
-  await gallery.getByRole('button',{name:'Reference in feedback',exact:true}).click();
+  await gallery.getByRole('button',{name:'Pin feedback',exact:true}).click();
+  await gallery.getByRole('button',{name:'Place feedback pin on Mobile signup'}).click();
   await expect(drawer.getByLabel('Revision feedback',{exact:true})).toBeFocused();
   await expect(drawer.locator('.feedback-panel').getByText(/Evidence: Mobile signup/)).toBeVisible();
   await drawer.locator('.feedback-panel').getByRole('button',{name:'Cancel',exact:true}).click();
@@ -106,13 +125,23 @@ try {
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
   await drawer.getByRole('button',{name:'Expand task view',exact:true}).click();
   await expect(gallery.getByRole('img',{name:'Mobile signup',exact:true})).toBeVisible();
-  await gallery.getByRole('button',{name:'Newsletter signup',exact:true}).click();
+  await gallery.getByLabel('Filter captures by device').selectOption('all');
+  await gallery.getByRole('button',{name:'Mobile signup',exact:true}).press('ArrowLeft');
+  await expect(gallery.getByRole('img',{name:'Newsletter signup',exact:true})).toBeVisible();
+  const criterion = drawer.getByRole('region',{name:'Acceptance criteria'}).getByRole('checkbox').first();
+  await expect(drawer.getByText('Verified by reviewer',{exact:true})).toBeVisible();
+  await criterion.check();
+  await drawer.getByLabel('Result revision').selectOption(original.result!.id);
+  await expect(drawer.getByRole('region',{name:'Acceptance criteria'}).getByRole('checkbox').first()).not.toBeChecked();
+  await drawer.getByLabel('Result revision').selectOption(revised.result!.id);
+  await expect(criterion).toBeChecked();
   await win.evaluate(window=>window.setMinimumSize(680,700));
   for (const [width,height,columns] of [[1440,940,2],[680,700,1]]) {
     await win.evaluate((window,size)=>window.setSize(size.width,size.height),{width,height});
     await expect.poll(()=>page.evaluate(()=>innerWidth)).toBe(width);
     assert.equal(await drawer.locator('.review-workspace').evaluate(element=>getComputedStyle(element).gridTemplateColumns.split(' ').length),columns);
     await drawer.getByRole('tabpanel',{name:'Review',exact:true}).evaluate(element=>element.scrollTop=0);
+    await expect(gallery.getByRole('img',{name:'Newsletter signup',exact:true})).toBeVisible();
     await page.screenshot({path:join(evidence,`review-${width}.png`)});
     assert.equal(await drawer.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
   }
@@ -143,15 +172,44 @@ try {
   assert.equal(imageInspection.zoomedWidth,1250);
   assert.ok(imageInspection.pan>0);
   assert.equal(imageInspection.bridge,'undefined');
-  await drawer.getByRole('button',{name:/^(Open|Restart) preview$/}).click();
+  const toggleFullscreen = () => app!.evaluate(async ({webContents}) => {
+    const contents = webContents.getAllWebContents().find(item => item.getURL().startsWith('data:text/html'))!;
+    await contents.executeJavaScript("document.getElementById('fullscreen').click()",true);
+  });
+  const fullscreen = () => app!.evaluate(({BaseWindow}) => BaseWindow.getAllWindows().some(win => win.getTitle().includes('signup.png') && (process.platform === 'darwin' ? win.isSimpleFullScreen() : win.isFullScreen())));
+  await toggleFullscreen();
+  await expect.poll(fullscreen).toBe(true);
+  await toggleFullscreen();
+  await expect.poll(fullscreen).toBe(false);
+  await drawer.getByRole('button',{name:'Open live preview',exact:true}).click();
   await expect.poll(()=>app!.evaluate(({webContents})=>webContents.getAllWebContents().some(contents=>/^http:\/\/127\.0\.0\.1:\d+\/index.html$/.test(contents.getURL())))).toBe(true);
   const preview = await app.evaluate(async ({webContents}) => {
     const contents = webContents.getAllWebContents().find(contents=>/^http:\/\/127\.0\.0\.1:\d+\/index.html$/.test(contents.getURL()))!;
     return contents.executeJavaScript(`(()=>{const input=document.querySelector('input[type="email"]');input.value='sample@example.com';input.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));return {bridge:typeof window.bossbench,text:document.body.innerText};})()`);
   });
   assert.equal(preview.bridge,'undefined'); assert.match(preview.text,/Thanks for subscribing/);
+  await expect(page.getByRole('dialog',{name:'Live preview',exact:true})).toBeVisible();
+  await page.getByLabel('Close live preview').click();
+  await expect(drawer.locator('.changed-files')).toHaveCount(1);
+  await drawer.locator('.changed-files > summary').click();
+  await drawer.getByRole('button',{name:'View diff'}).first().click();
+  await expect(drawer.locator('.review-diff')).toContainText('index.html');
+  await expect(drawer.locator('.review-diff .hljs-name').first()).toBeVisible();
+  await drawer.locator('.commit-preview > summary').click();
+  await expect(drawer.locator('.commit-preview')).toContainText(revised.result!.sourceCommit);
+  await drawer.locator('.changed-files').getByRole('button',{name:'Discuss with Boss'}).first().click();
+  await expect(page.locator('.boss-review-context')).toContainText('index.html');
+  await page.getByRole('button',{name:'Explain what changed',exact:true}).click();
+  await expect(page.getByRole('textbox',{name:'Message Boss'})).toHaveValue('Explain what changed');
+  await page.getByRole('button',{name:'Collapse Boss panel'}).click();
   await drawer.locator('.result-technical > summary').click();
   await expect(drawer.locator('.written-result')).toBeVisible();
+  await drawer.getByRole('button',{name:'Approve & apply',exact:true}).click();
+  await expect(drawer.getByRole('heading',{name:'Changes applied',exact:true})).toBeVisible({timeout:60000});
+  await expect(drawer.locator('.integration-summary')).toContainText('integration checks passed');
+  await win.evaluate(window => window.setSize(1440,940));
+  await drawer.getByRole('tabpanel',{name:'Review',exact:true}).evaluate(panel => { panel.scrollTop = 0; });
+  await page.screenshot({path:join(evidence,'completed-review.png')});
   await drawer.getByRole('button',{name:'Close',exact:true}).click();
   const snapshot = await page.evaluate(()=>window.bossbench!.snapshot());
   const withoutMedia = snapshot.projects[0]!.tasks.find(task=>task.description.includes('without review media'))!;
@@ -163,7 +221,7 @@ try {
   const written = snapshot.projects[0]!.tasks.find(task=>task.description.startsWith('Written'))!;
   await page.locator(`[data-task-id="${written.id}"] .card-title`).click();
   await expect(drawer.locator('.result-summary .written-result')).toBeVisible();
-  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Real screenshots retained and selected through thumbnails and inspection links','Responsive quick and expanded review','Evidence references in the feedback composer','Paired revision evidence and retained feedback text','Stale revision feedback rejected without changing the current result','Collapsed technical details','Actual-size zoom and scroll panning in the isolated image viewer','Task preview route and interactive signup','Missing review preparation action','Written deliverable visible']},null,2));
+  await writeFile(join(evidence,'report.json'),JSON.stringify({status:'passed',directory,checks:['Captured screenshots, device filters and keyboard navigation','Responsive quick and expanded review','Point-specific feedback and agent annotations','Reviewer evidence and revision-specific checklist persistence','Embedded preview without desktop bridge access','Revision file diffs, commit details and contextual Boss drawer','Completion summary and integration checks after approval','Paired revision evidence and retained feedback text','Stale revision feedback rejected without changing the current result','Collapsed technical details','Actual-size zoom and scroll panning in the isolated image viewer','Task preview route and interactive signup','Missing review preparation action','Written deliverable visible']},null,2));
   console.log(JSON.stringify({status:'passed',evidence}));
 } catch(error) {
   await app?.windows()[0]?.screenshot({path:join(evidence,'failure.png')}).catch(()=>undefined);

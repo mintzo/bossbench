@@ -29,6 +29,9 @@ it('retains task-specific review media and reopens the exact preview route after
     override async run(request: AgentRunRequest) {
       this.requests.push(request);
       const response = await super.run(request);
+      if (request.role === 'reviewer') {
+        response.structured = {...response.structured as object, verifiedCriteria:[{criterion:1,evidence:'Checked the rendered signup field and submit control.'}]};
+      }
       if (request.role === 'worker') {
         response.structured = {...response.structured as object, presentation: {
           kind:'visual', instructions:['Open the Overview and compare the summary.'],
@@ -52,6 +55,7 @@ it('retains task-specific review media and reopens the exact preview route after
     const ready = (await runtime.snapshot()).projects[0]!.tasks[0]!;
     expect(ready.stage,ready.intervention?.prompt).toBe('results');
     const result = ready.result!;
+    expect(result.acceptance?.[0]).toEqual({criterion:ready.plan!.acceptanceCriteria[0], evidence:'Checked the rendered signup field and submit control.'});
     expect(result.presentation).toMatchObject({kind:'visual',artifacts:[{path:result.artifacts[0]!.path,label:'Presentation Overview'}]});
     expect(presentationSchema.safeParse(result.presentation).success).toBe(true);
     expect(result.presentation).not.toHaveProperty('capture');

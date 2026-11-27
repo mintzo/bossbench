@@ -1,3 +1,4 @@
+import { reviewReferenceSchema } from '../../contracts/src/presentation.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { BossExecutionEvent, ProjectRecord } from '../../contracts/src/index.js';
 import { bossDecisionThreadId, bossTaskThreadId, DEFAULT_BOSS_THREAD, groupBossMessages } from '../../domain/src/boss-context.js';
@@ -52,6 +53,7 @@ export function validateConversation(record: ProjectRecord): void {
   if (new Set(chat.turns.map(turn => turn.userMessageId)).size !== chat.turns.length || chat.turns.length !== users.size) invalid('Each user message must have exactly one conversation turn.');
   const runIds = new Set(chat.runs.map(run => run.id));
   for (const turn of chat.turns) {
+    if (turn.review !== undefined && !reviewReferenceSchema.safeParse(turn.review).success) invalid('Invalid revision reference.');
     if (!threads.has(turn.conversationId ?? DEFAULT_BOSS_THREAD)) invalid('Conversation turns must belong to a retained conversation.');
     if (!users.has(turn.userMessageId) || !['queued','running','complete','failed','interrupted','cancelled'].includes(turn.status) || !Array.isArray(turn.runIds) || new Set(turn.runIds).size !== turn.runIds.length || turn.runIds.some(id => !runIds.has(id))) invalid('Conversation turns must retain their message and run references.');
     if (!turn.configuration || !['fake','codex','claude'].includes(turn.configuration.provider)) invalid('Conversation turns must retain their requested configuration.');
@@ -73,7 +75,7 @@ export function assertConversationRetained(previous: ProjectRecord, next: Projec
   const turnsById = new Map(current.turns.map(turn => [turn.id, turn]));
   for (const turn of old.turns) {
     const retained = turnsById.get(turn.id);
-    if (!retained || retained.userMessageId !== turn.userMessageId || retained.conversationId !== turn.conversationId || retained.createdAt !== turn.createdAt || !isDeepStrictEqual(retained.configuration, turn.configuration) || turn.runIds.some(id => !retained.runIds.includes(id)) || (turn.status === 'complete' && !isDeepStrictEqual(turn, retained))) throw new RepositoryError('CONVERSATION_IMMUTABLE','Retain conversation intent, completed decisions, and prior run attempts.');
+    if (!retained || !isDeepStrictEqual(retained.review, turn.review) || retained.userMessageId !== turn.userMessageId || retained.conversationId !== turn.conversationId || retained.createdAt !== turn.createdAt || !isDeepStrictEqual(retained.configuration, turn.configuration) || turn.runIds.some(id => !retained.runIds.includes(id)) || (turn.status === 'complete' && !isDeepStrictEqual(turn, retained))) throw new RepositoryError('CONVERSATION_IMMUTABLE','Retain conversation intent, completed decisions, and prior run attempts.');
   }
   const runIds = new Set(current.runs.map(run => run.id));
   if (old.runs.some(run => !runIds.has(run.id))) throw new RepositoryError('CONVERSATION_IMMUTABLE','Retain conversation runs and their usage history.');

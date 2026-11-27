@@ -5,8 +5,17 @@ const api: BossbenchAPI = {
   snapshot: () => ipcRenderer.invoke('bossbench:snapshot'),
   command: command => ipcRenderer.invoke('bossbench:command', command),
   findProjectFiles: (projectId, query) => ipcRenderer.invoke('bossbench:find-project-files', projectId, query),
+  resultDiff: (projectId, taskId, resultId, path) => ipcRenderer.invoke('bossbench:result-diff', projectId, taskId, resultId, path),
   resultFiles: (projectId, taskId, resultId) => ipcRenderer.invoke('bossbench:result-files', projectId, taskId, resultId),
   chooseDirectory: () => ipcRenderer.invoke('bossbench:choose-directory'),
+  mountPreview: (token, projectId, taskId, resultId, bounds) => ipcRenderer.invoke('bossbench:mount-preview', token, projectId, taskId, resultId, bounds),
+  resizePreview: (token, bounds) => ipcRenderer.invoke('bossbench:resize-preview', token, bounds),
+  unmountPreview: token => ipcRenderer.invoke('bossbench:unmount-preview', token),
+  onPreviewEscape(listener) {
+    const receive = (_event: Electron.IpcRendererEvent, token: string) => listener(token);
+    ipcRenderer.on('bossbench:preview-escape', receive);
+    return () => ipcRenderer.removeListener('bossbench:preview-escape', receive);
+  },
   openPreview: (projectId, taskId, resultId) => ipcRenderer.invoke('bossbench:open-preview', projectId, taskId, resultId),
   exportProject: projectId => ipcRenderer.invoke('bossbench:export-project', projectId),
   importProject: () => ipcRenderer.invoke('bossbench:import-project'),

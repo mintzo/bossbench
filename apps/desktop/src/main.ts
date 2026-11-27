@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import type { ArtifactContent } from '../../../packages/contracts/src/index';
+import type { ArtifactContent, PreviewBounds } from '../../../packages/contracts/src/index';
 import { externalWebLink } from '../../../packages/contracts/src/web-link';
 import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
 
@@ -73,34 +73,88 @@ async function createWindow() {
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  window.on('closed', () => { window = null; });
+  window.webContents.on('did-start-navigation', details => { if (details.isMainFrame && !details.isSameDocument) closeMountedPreview(); });
+  window.on('closed', () => { closeMountedPreview(); window = null; });
   if (developmentUrl) await window.loadURL(developmentUrl); else await window.loadFile(uiFile);
 }
 
-async function openPreview(projectId: unknown, taskId: unknown, resultId?: unknown) {
+async function previewAddress(projectId: unknown, taskId: unknown, resultId?: unknown) {
   if (typeof projectId !== 'string' || typeof taskId !== 'string' || projectId.length > 200 || taskId.length > 200) throw new Error('Invalid preview.');
   if (resultId !== undefined && (typeof resultId !== 'string' || resultId.length > 200)) throw new Error('Invalid result revision.');
   const previewUrl = await request('getPreviewUrl', projectId, taskId, resultId);
   if (typeof previewUrl !== 'string' || !isLoopbackUrl(previewUrl)) throw new Error('This result has no available local preview.');
-  const key = `${projectId}:${taskId}:${resultId || 'current'}`;
-  const existing = previewWindows.get(key);
-  if (existing && !existing.isDestroyed()) { existing.focus(); return; }
+  return previewUrl;
+}
+
+function isolatedPreviewView(previewUrl: string) {
   const previewSession = session.fromPartition(`preview-${randomUUID()}`);
   previewSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   previewSession.setPermissionCheckHandler(() => false);
   previewSession.on('will-download', event => event.preventDefault());
-  const preview = new BaseWindow({ title: 'Result preview · Bossbench', width: 1100, height: 800 });
   const view = new WebContentsView({ webPreferences: { session: previewSession, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } });
-  preview.contentView.addChildView(view);
-  const resize = () => { const [width, height] = preview.getContentSize(); view.setBounds({ x: 0, y: 0, width, height }); };
-  resize(); preview.on('resize', resize);
   view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   view.webContents.on('will-navigate', (event, url) => { if (!isSameOriginNavigation(url, previewUrl)) event.preventDefault(); });
   view.webContents.on('will-redirect', (event, url) => { if (!isSameOriginNavigation(url, previewUrl)) event.preventDefault(); });
   view.webContents.on('will-frame-navigate', event => { if (!isSameOriginNavigation(event.url, previewUrl)) event.preventDefault(); });
+  return view;
+}
+
+async function openPreview(projectId: unknown, taskId: unknown, resultId?: unknown) {
+  const previewUrl = await previewAddress(projectId, taskId, resultId);
+  const key = `${projectId}:${taskId}:${resultId || 'current'}`;
+  const existing = previewWindows.get(key);
+  if (existing && !existing.isDestroyed()) { existing.focus(); return; }
+  const preview = new BaseWindow({ title: 'Result preview · Bossbench', width: 1100, height: 800 });
+  const view = isolatedPreviewView(previewUrl);
+  preview.contentView.addChildView(view);
+  const resize = () => { const [width, height] = preview.getContentSize(); view.setBounds({ x: 0, y: 0, width, height }); };
+  resize(); preview.on('resize', resize);
   previewWindows.set(key, preview);
   preview.on('closed', () => { previewWindows.delete(key); if (!view.webContents.isDestroyed()) view.webContents.close(); });
   try { await view.webContents.loadURL(previewUrl); } catch (error) { preview.close(); throw error; }
+}
+
+// A live review uses a separate, unprivileged webContents in the review dialog's viewport.
+let mounted: { token: string; bounds: PreviewBounds; view?: WebContentsView } | undefined;
+function closeMountedPreview() {
+  const view = mounted?.view;
+  mounted = undefined;
+  if (!view || view.webContents.isDestroyed()) return;
+  if (window && !window.isDestroyed() && window.contentView.children.includes(view)) window.contentView.removeChildView(view);
+  view.webContents.close();
+}
+function previewBounds(bounds: PreviewBounds): PreviewBounds {
+  if (!window || !bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) throw new Error('Invalid preview viewport.');
+  const zoom = window.webContents.getZoomFactor();
+  const [width, height] = window.getContentSize();
+  const x = Math.max(0, Math.min(width, Math.round(bounds.x * zoom)));
+  const y = Math.max(0, Math.min(height, Math.round(bounds.y * zoom)));
+  return {x, y, width: Math.max(0, Math.min(width - x, Math.round(bounds.width * zoom))),
+    height: Math.max(0, Math.min(height - y, Math.round(bounds.height * zoom)))};
+}
+async function mountPreview(token: string, projectId: string, taskId: string, resultId: string, bounds: PreviewBounds) {
+  if (![token, projectId, taskId, resultId].every(validId)) throw new Error('Invalid preview reference.');
+  closeMountedPreview();
+  const current: NonNullable<typeof mounted> = { token, bounds: previewBounds(bounds) };
+  mounted = current;
+  try {
+    const url = await previewAddress(projectId, taskId, resultId);
+    if (mounted !== current || !window) return;
+    const view = isolatedPreviewView(url);
+    current.view = view;
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.key === 'Escape' && input.type === 'keyDown') {
+        event.preventDefault();
+        window?.webContents.send('bossbench:preview-escape', token);
+      }
+    });
+    await view.webContents.loadURL(url);
+    if (mounted !== current || !window) return;
+    view.setBounds(current.bounds);
+    window.contentView.addChildView(view);
+  } catch (error) {
+    if (mounted === current) { closeMountedPreview(); throw error; }
+  }
 }
 
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 200;
@@ -134,7 +188,7 @@ function artifactImagePage(title: string, data: string) {
       :focus-visible { outline: 2px solid #5473d3; outline-offset: -2px }
     </style>
     <header><h1>${title}</h1><nav aria-label="Image zoom">
-      <button id="fit" aria-pressed="true">Fit</button><button id="actual" aria-pressed="false">Actual size</button>
+      <button id="fullscreen">Fullscreen</button><button id="fit" aria-pressed="true">Fit</button><button id="actual" aria-pressed="false">Actual size</button>
       <button id="out" aria-label="Zoom out">−</button><output id="scale" aria-label="Zoom level"></output><button id="in" aria-label="Zoom in">+</button>
     </nav></header>
     <main id="viewport" tabindex="0" aria-label="Image viewport">
@@ -172,6 +226,8 @@ function artifactImagePage(title: string, data: string) {
         zoom = Math.min(8, Math.max(0.1, value));
         render();
       }
+      const fullscreen = document.getElementById('fullscreen');
+      fullscreen.onclick = () => window.open('about:blank', 'bossbench-image-fullscreen');
       fit.onclick = () => { mode = 'fit'; render(); };
       actual.onclick = () => setZoom(1);
       zoomOut.onclick = () => setZoom(zoom / 1.25);
@@ -213,6 +269,28 @@ async function showArtifact(content: ArtifactContent) {
   const data = `data:${type};base64,${content.base64}`;
   if (type === 'application/pdf') { await view.webContents.loadURL(data); return; }
   if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'].includes(type)) {
+    const fullscreenLabel = (active: boolean) => {
+      if (!view.webContents.isDestroyed()) void view.webContents.executeJavaScript(
+        active ? "document.getElementById('fullscreen').textContent='Exit fullscreen'" : "document.getElementById('fullscreen').textContent='Fullscreen'",
+      ).catch(() => {});
+    };
+    const fullscreen = () => process.platform === 'darwin' ? artifact.isSimpleFullScreen() : artifact.isFullScreen();
+    const setFullscreen = (active: boolean) => {
+      if (process.platform === 'darwin') {
+        artifact.setSimpleFullScreen(active);
+        fullscreenLabel(artifact.isSimpleFullScreen());
+      } else artifact.setFullScreen(active);
+    };
+    // Only this generated image inspector receives the named window action.
+    view.webContents.setWindowOpenHandler(({url, frameName}) => {
+      if (url === 'about:blank' && frameName === 'bossbench-image-fullscreen') setFullscreen(!fullscreen());
+      return {action:'deny'};
+    });
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape' && fullscreen()) { event.preventDefault(); setFullscreen(false); }
+    });
+    artifact.on('enter-full-screen', () => fullscreenLabel(true));
+    artifact.on('leave-full-screen', () => fullscreenLabel(false));
     const imagePage = artifactImagePage(escapeHtml(content.filename), data);
     await view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(imagePage)}`);
     return;
@@ -235,6 +313,11 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     if (!validId(projectId) || typeof query !== 'string' || query.length > 1024) throw new Error('Invalid project file search.');
     return request('findProjectFiles', projectId, query);
   });
+  ipcMain.handle('bossbench:result-diff', (event, projectId, taskId, resultId, path) => {
+    assertTrusted(event);
+    if (![projectId, taskId, resultId].every(validId) || typeof path !== 'string' || path.length > 4096) throw new Error('Invalid diff reference.');
+    return request('resultDiff', projectId, taskId, resultId, path);
+  });
   ipcMain.handle('bossbench:result-files', (event, projectId, taskId, resultId) => {
     assertTrusted(event);
     if (![projectId, taskId, resultId].every(validId)) throw new Error('Invalid result reference.');
@@ -244,6 +327,16 @@ if (hasInstanceLock) app.whenReady().then(async () => {
     assertTrusted(event);
     const result = await dialog.showOpenDialog(window!, { title: 'Connect a project repository', properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  ipcMain.handle('bossbench:mount-preview', (event, token, projectId, taskId, resultId, bounds) => {
+    assertTrusted(event); return mountPreview(token, projectId, taskId, resultId, bounds);
+  });
+  ipcMain.handle('bossbench:resize-preview', (event, token, bounds) => {
+    assertTrusted(event);
+    if (mounted && mounted.token === token) { mounted.bounds = previewBounds(bounds); mounted.view?.setBounds(mounted.bounds); }
+  });
+  ipcMain.handle('bossbench:unmount-preview', (event, token) => {
+    assertTrusted(event); if (mounted?.token === token) closeMountedPreview();
   });
   ipcMain.handle('bossbench:open-preview', (event, projectId, taskId, resultId) => { assertTrusted(event); return openPreview(projectId, taskId, resultId); });
   ipcMain.handle('bossbench:export-project', async (event, projectId) => {

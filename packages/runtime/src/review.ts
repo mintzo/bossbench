@@ -7,9 +7,11 @@ const progressValues = ['resolved', 'partial', 'stalled'] as const;
 export type ReviewProgress = typeof progressValues[number];
 
 export const REVIEW_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['passed', 'summary', 'guidance', 'repairProgress', 'findings'],
+  type: 'object', additionalProperties: false, required: ['passed', 'summary', 'guidance', 'repairProgress', 'findings', 'verifiedCriteria'],
   properties: {
     passed: { type: 'boolean' }, summary: { type: 'string' },
+    verifiedCriteria: { type: 'array', items: {type:'object', additionalProperties:false, required:['criterion','evidence'],
+      properties:{criterion:{type:'integer'},evidence:{type:'string'}}} },
     findings: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['id','criterion','status','issue','example'],
       properties: { id: {type:'string'}, criterion: {type:'integer'}, status: {type:'string',enum:['new','partial','stalled','resolved']}, issue:{type:'string'},example:{type:'string'} },
@@ -25,12 +27,13 @@ export const REVIEW_SCHEMA = {
   },
 };
 
-export const REVIEW_GUIDANCE_PROMPT = `Return {passed:boolean,summary:string,findings:Array<{id:string,criterion:number,status:"new"|"partial"|"stalled"|"resolved",issue:string,example:string}>,repairProgress:null|"resolved"|"partial"|"stalled",guidance:null|{issue:string,impact:string,resolution:"agent"|"user",userRequest:string|null,repairInstructions:string|null}}. When passing, guidance=null. When failing, write issue as one short, plain-language sentence describing the main observed problem. Write impact as one short sentence explaining what this means for the user. Keep additional findings, evidence, and verification notes in summary and implementation advice in repairInstructions. Use resolution="agent" for implementation defects, missing regression tests, and incomplete plan steps that can be fixed within the existing scope and access. Provide concrete repairInstructions and userRequest=null; do not ask the owner to click Continue or approve routine work. Use resolution="user" only when evidence shows that a specific product decision, information, access, or human-only evidence is missing. userRequest must ask for that exact missing input and explain why the agent cannot proceed; repairInstructions may be null. Distinguish missing evidence from a proven defect. Do not invent manual work or waive verification on your own. Honor explicit user decisions that revise agent-planned checks; pending manual verification alone is not a defect when the user requested it. Still report implementation defects and failures in configured project checks. A user decision does not grant permissions or mean the result was accepted.`;
+export const REVIEW_GUIDANCE_PROMPT = `Return {passed:boolean,summary:string,findings:Array<{id:string,criterion:number,status:"new"|"partial"|"stalled"|"resolved",issue:string,example:string}>,repairProgress:null|"resolved"|"partial"|"stalled",guidance:null|{issue:string,impact:string,resolution:"agent"|"user",userRequest:string|null,repairInstructions:string|null}}. Also return verifiedCriteria as an array of {criterion,evidence}. Use one-based indices into the saved acceptance criteria and a short specific observation or measurement from this revision for each criterion you verified. Leave subjective or unverified criteria out. When passing, guidance=null. When failing, write issue as one short, plain-language sentence describing the main observed problem. Write impact as one short sentence explaining what this means for the user. Keep additional findings, evidence, and verification notes in summary and implementation advice in repairInstructions. Use resolution="agent" for implementation defects, missing regression tests, and incomplete plan steps that can be fixed within the existing scope and access. Provide concrete repairInstructions and userRequest=null; do not ask the owner to click Continue or approve routine work. Use resolution="user" only when evidence shows that a specific product decision, information, access, or human-only evidence is missing. userRequest must ask for that exact missing input and explain why the agent cannot proceed; repairInstructions may be null. Distinguish missing evidence from a proven defect. Do not invent manual work or waive verification on your own. Honor explicit user decisions that revise agent-planned checks; pending manual verification alone is not a defect when the user requested it. Still report implementation defects and failures in configured project checks. A user decision does not grant permissions or mean the result was accepted.`;
 
 // Accept older providers and retained fixtures that only return passed/summary.
 const reviewOutput = z.object({
   passed: z.boolean(), summary: z.string().trim().min(1),
   findings: z.array(reviewItemSchema).optional(),
+  verifiedCriteria: z.array(z.object({criterion:z.number().int().positive(), evidence:z.string().trim().min(1).max(1000)})).max(100).optional(),
   repairProgress: z.enum(progressValues).nullish(),
   guidance: z.union([
     z.object({ issue: z.string().trim().min(1), impact: z.string().trim().optional(), resolution: z.literal('agent'), userRequest: z.null(), repairInstructions: z.string().trim().min(1) }).transform(value=>({...value,userRequest:''})),
@@ -40,6 +43,10 @@ const reviewOutput = z.object({
 }).refine(value => !value.passed || !value.repairProgress || value.repairProgress === 'resolved', 'A passing review must resolve previous findings.');
 export function parseReview(value: unknown, previous: ReviewFinding[] = [], criterionCount?: number) {
   const result = reviewOutput.parse(value);
+  const verified = result.verifiedCriteria ?? [];
+  if (new Set(verified.map(item => item.criterion)).size !== verified.length ||
+      verified.some(item => criterionCount !== undefined && item.criterion > criterionCount))
+    throw new Error('Verified criteria must reference unique items in the saved plan.');
   const open = previous.at(-1)?.items?.filter(item => item.status !== 'resolved') ?? [];
   // Old providers and saved reviews did not track individual findings. Once a
   // review starts tracking them, a later pass must account for each open ID.

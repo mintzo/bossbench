@@ -1,3 +1,4 @@
+import type { CaptureDetails, ReviewReference } from './presentation.js';
 import type { ReviewItem } from './review.js';
 
 export type ProviderId = 'fake' | 'codex' | 'claude';
@@ -57,7 +58,7 @@ export interface Artifact { path: string; sha256: string; mediaType: string; siz
 export interface ResultPresentation {
   kind: 'visual' | 'behavior' | 'written';
   instructions: string[];
-  artifacts: { path: string; label: string; caption: string }[];
+  artifacts: { path: string; label: string; caption: string; capture?: CaptureDetails | null }[];
   preview?: { command: CommandSpec; path: string };
   unavailableReason?: string;
 }
@@ -66,6 +67,7 @@ export interface ResultManifest {
   /** Retained preview snapshot. Only sourceCommit is eligible for integration. */
   reviewSourceCommit?: string;
   summary: string; writtenResult: string; checks: CheckResult[]; artifacts: Artifact[];
+  acceptance?: { criterion: string; evidence?: string }[];
   presentation?: ResultPresentation;
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
   kind?: 'ticket' | 'combined' | 'reconciliation'; includedResults?: {taskId:string;resultId:string;sourceCommit:string;baseCommit:string}[]; supersedesResultId?: string; primaryBaseCommit?: string;
@@ -73,7 +75,7 @@ export interface ResultManifest {
 export interface RunRecord { id: string; role: RunRole; status: 'running' | 'complete' | 'failed' | 'interrupted'; configuration: AgentConfig; requestedConfiguration?: AgentConfig; actualConfiguration?: AgentConfig; providerVersion?: string; startedAt: string; finishedAt?: string; summary?: string; usage?: Usage; sessionId?: string }
 export interface BossChatMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: string; inReplyTo?: string; taskIds?: string[] }
 /** An absent conversationId on an older turn identifies the original project conversation. */
-export interface BossChatTurn { id: string; conversationId?: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
+export interface BossChatTurn { review?: ReviewReference; id: string; conversationId?: string; userMessageId: string; status: 'queued' | 'running' | 'complete' | 'failed' | 'interrupted' | 'cancelled'; configuration: AgentConfig; runIds: string[]; createdAt: string; finishedAt?: string; error?: string; waitingReason?: string }
 export interface BossThread {
   id: string; kind: 'project' | 'task' | 'decision'; title: string; createdAt: string;
   taskId?: string; interventionId?: string; question?: string;
@@ -150,7 +152,7 @@ export type AppCommand =
   | { type: 'createSample'; commandId: string; provider: ProviderId }
   | { type: 'createTask'; commandId: string; projectId: string; description: string; start: boolean; configuration?: AgentConfig; dependsOn?: string[]; resources?: string[] }
   | { type: 'openBossConversation'; commandId: string; projectId: string; conversationId: string; kind: BossThread['kind']; taskId?: string; interventionId?: string }
-  | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string; conversationId?: string }
+  | { type: 'sendBossMessage'; commandId: string; projectId: string; message: string; conversationId?: string; review?: ReviewReference }
   | { type: 'reviewBossActions'; commandId: string; projectId: string; turnId: string; approve: boolean }
   | { type: 'undoBossAction'; commandId: string; projectId: string; eventId: string }
   | { type: 'retryBossMessage' | 'cancelBossMessage'; commandId: string; projectId: string; turnId: string }
@@ -165,12 +167,22 @@ export type AppCommand =
   | { type: 'prepareCombinedResult' | 'archiveTask' | 'restoreTask'; commandId: string; projectId: string; taskId: string }
   | { type: 'updateTaskScheduling'; commandId: string; projectId: string; taskId: string; dependsOn: string[]; resources: string[] }
   | { type: 'updateScheduling'; commandId: string; projectId: string; projectLimit: number; globalLimit: number; providerLimits: Partial<Record<ProviderId, number>> };
+export interface RevisionFiles {
+  paths: string[]; truncated: boolean;
+  commit?: { id: string; subject: string; author: string; date: string };
+}
+export interface PreviewBounds { x: number; y: number; width: number; height: number }
 export interface BossbenchAPI {
+  mountPreview?(token: string, projectId: string, taskId: string, resultId: string, bounds: PreviewBounds): Promise<void>;
+  resizePreview?(token: string, bounds: PreviewBounds): Promise<void>;
+  unmountPreview?(token: string): Promise<void>;
+  onPreviewEscape?(listener: (token: string) => void): () => void;
   snapshot(): Promise<Snapshot>;
   command(command: AppCommand): Promise<Snapshot>;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   findProjectFiles?(projectId: string, query: string): Promise<string[]>;
-  resultFiles?(projectId: string, taskId: string, resultId: string): Promise<{ paths: string[]; truncated: boolean }>;
+  resultDiff?(projectId: string, taskId: string, resultId: string, path: string): Promise<{ patch: string; truncated: boolean }>;
+  resultFiles?(projectId: string, taskId: string, resultId: string): Promise<RevisionFiles>;
   chooseDirectory(): Promise<string | null>;
   openPreview(projectId: string, taskId: string, resultId?: string): Promise<void>;
   exportProject?(projectId: string): Promise<void>;

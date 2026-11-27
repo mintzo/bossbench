@@ -8,6 +8,7 @@ import { PLAN_SCHEMA, QUESTION_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS,
 import { agentConfigurationSchema as configSchema, projectAgentOverridesSchema } from '../../contracts/src/agent-schema.js';
 import { nextTaskAgentRole, projectAgentConfiguration, taskAgentConfiguration } from '../../contracts/src/agents.js';
 import { assertTask, canMoveToBacklog, parsePlan, structuredOutput, taskQuestionSchema } from '../../domain/src/index.js';
+import { reviewReferenceSchema } from '../../contracts/src/presentation.js';
 import { buildBossContext, openBossThread, bossDecisionThreadId } from '../../domain/src/boss-context.js';
 import { readBossFiles } from '../../records/src/boss-files.js';
 import { makeBossEvents, requiresBossApproval, checkBossPreview } from './boss-execution.js';
@@ -47,7 +48,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('reorderProject'), ...common, projectId: z.string().min(1).max(200), beforeProjectId: z.string().min(1).max(200).nullable() }).strict(),
   z.object({ type: z.literal('renameProject'), ...common, projectId: z.string().min(1).max(200), name: z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH).regex(/^[^\r\n\0]+$/) }).strict(),
   z.object({ type: z.literal('createSample'), ...common, provider: configSchema.shape.provider }).strict(),
-  z.object({ type: z.literal('sendBossMessage'), ...common, projectId:z.string(), conversationId:bossId.optional(), message:z.string().trim().min(1).max(20000) }).strict(),
+  z.object({ type: z.literal('sendBossMessage'), ...common, projectId:z.string(), conversationId:bossId.optional(), review:reviewReferenceSchema.optional(), message:z.string().trim().min(1).max(20000) }).strict(),
   z.object({ type: z.literal('openBossConversation'), ...common, projectId: z.string(), conversationId: bossId, kind:z.enum(['project','task','decision']), taskId:bossId.optional(), interventionId:bossId.optional() }).strict(),
   z.object({ type: z.literal('reviewBossActions'), ...common, projectId:z.string(), turnId:bossId, approve:z.boolean() }).strict(),
   z.object({ type: z.literal('undoBossAction'), ...common, projectId:z.string(), eventId:bossId }).strict(),
@@ -714,8 +715,15 @@ export class BossbenchRuntime {
       const assignTurn=(destination:BossChatTurn,source:BossChatTurn)=>{for(const key of Object.keys(destination) as (keyof BossChatTurn)[])if(!(key in source))delete (destination as unknown as Record<string,unknown>)[key];Object.assign(destination,structuredClone(source));};
       if(command.type==='sendBossMessage') {
         if (command.conversationId && command.conversationId !== 'project' && !conversation.threads?.some(thread => thread.id === command.conversationId)) throw new Error('Boss conversation not found in this project.');
+        if (command.review) {
+          const thread = conversation.threads?.find(item => item.id === command.conversationId);
+          if (thread?.kind !== 'task' || !thread.taskId) throw new Error('Open the task conversation to discuss its revision.');
+          const result = this.reviewResult(ctx, thread.taskId, command.review.resultId);
+          if (command.review.evidencePath && !result.artifacts.some(item => item.path === command.review!.evidencePath))
+            throw new Error('The selected evidence is unavailable in this revision.');
+        }
         const message={id:id('message'),role:'user' as const,content:command.message,createdAt:now()};
-        const turn:BossChatTurn={id:id('chat'),userMessageId:message.id,conversationId:command.conversationId ?? 'project',status:'queued',configuration:structuredClone(projectAgentConfiguration(ctx.record, 'boss')),runIds:[],createdAt:now()};
+        const turn:BossChatTurn={id:id('chat'),userMessageId:message.id,...(command.review && {review:command.review}),conversationId:command.conversationId ?? 'project',status:'queued',configuration:structuredClone(projectAgentConfiguration(ctx.record, 'boss')),runIds:[],createdAt:now()};
         conversation.messages.push(message);conversation.turns.push(turn);dispatch=turn.id;
       } else {
         const turn=target!;const key=this.chatKey(ctx.record.id,turn.id);
@@ -785,6 +793,21 @@ export class BossbenchRuntime {
     await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turnId,signal);this.conversation(ctx).runs.push(run);turn.runIds.push(run.id);await this.persist(ctx,'Start read-only Boss chat run');});
     const userMessage = this.conversation(ctx).messages.find(message => message.id === turn.userMessageId)!;
     const context = structuredClone(buildBossContext(ctx.record, turn));
+    const reviewTaskId = this.conversation(ctx).threads?.find(item => item.id === turn.conversationId)?.taskId;
+    const reviewed = turn.review && reviewTaskId ? this.reviewResult(ctx, reviewTaskId, turn.review.resultId) : undefined;
+    let review;
+    if (reviewed && reviewTaskId && turn.review) {
+      const changed = await this.resultFiles(ctx.record.id, reviewTaskId, reviewed.id).catch(() => undefined);
+      const selectedFile = turn.review.file && changed?.paths.includes(turn.review.file) ? turn.review.file : undefined;
+      const diff = selectedFile ? await this.resultDiff(ctx.record.id, reviewTaskId, reviewed.id, selectedFile).catch(() => undefined) : undefined;
+      review = { resultId: reviewed.id, taskId: reviewTaskId, sourceCommit: reviewed.sourceCommit, baseCommit: reviewed.baseCommit,
+        summary: reviewed.summary, acceptance: reviewed.acceptance, evidence: reviewed.presentation?.artifacts.find(item => item.path === turn.review?.evidencePath)
+          ?? reviewed.artifacts.find(item => item.path === turn.review?.evidencePath),
+        changedFiles: changed?.paths, moreChangedFiles: changed?.truncated, selectedFile, selectedPatch:diff?.patch.slice(0, 12000),
+        selectedPatchTruncated:diff && (diff.truncated || diff.patch.length > 12000), checks: reviewed.checks.map(({command,status}) => ({command,status})),
+        activity: this.task(ctx, reviewTaskId).history.filter(event => event.at <= reviewed.createdAt).slice(-4),
+      };
+    }
     const inspect: BossExecutionEvent = { id: id('action'), turnId, kind: 'inspectContext', status: 'running', label: 'Read project context', taskIds: context.taskContext.map(task => task.id), startedAt: now() };
     const linkedIds = new Set([...inspect.taskIds, ...context.conversation.flatMap(message => message.taskIds ?? [])]);
     const request = userMessage.content.toLowerCase();
@@ -884,7 +907,7 @@ export class BossbenchRuntime {
       prompt:`${BOSS_CHAT_PROMPT}\nThis is a read-only project conversation. The isolated repository is the committed primary snapshot ${info.head}; uncommitted source edits are not included. Do not implement or commit. Current user message:\n${userMessage.content}`,
       context:{
         mode:'project-chat', project:{id:ctx.record.id,name:ctx.record.name,defaults:structuredClone(ctx.record.defaults),recipe:structuredClone(ctx.record.recipe)},
-        message:userMessage.content, ...context, files, tasks, projectOverview, workerActivity,
+        message:userMessage.content, ...context, ...(review && { review }), files, tasks, projectOverview, workerActivity,
         archivedTasks:(ctx.record.archives??[]).slice(-40).map(task=>({id:task.id,title:task.title})),
         repository:{primaryBranch:ctx.record.primaryBranch,baseCommit:info.head,dirtyCheckout:info.dirty}, sampleProject:ctx.sample,
       },
@@ -1894,6 +1917,10 @@ export class BossbenchRuntime {
       const reviewResult = parseReview(structuredOutput(review), previousFindings, plan?.acceptanceCriteria.length);
       if (await this.git.changed(validationWorkspace) || await this.git.head(validationWorkspace) !== source) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
       verification.review = { command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary };
+      verification.acceptance = plan?.acceptanceCriteria.map((criterion, index) => {
+        const verified = reviewResult.verifiedCriteria?.find(item => item.criterion === index + 1);
+        return verified ? {criterion, evidence:verified.evidence} : {criterion};
+      });
       verification.reviewKey = reviewKey;
       await managed.save();
       if (!reviewResult.passed) throw await this.reviewFailure(ctx, task, revision, reviewResult, 'Review needs changes', output);
@@ -1937,7 +1964,7 @@ export class BossbenchRuntime {
       ...(retainedPreview ? {preview:retainedPreview} : {}),
       ...(output.presentation.unavailableReason ? {unavailableReason:output.presentation.unavailableReason} : {}),
     } : undefined;
-    const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, reviewSourceCommit: reviewSource, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary, writtenResult: output.writtenResult, ...(presentation ? {presentation} : {}), checks, artifacts, createdAt: now() };
+    const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, reviewSourceCommit: reviewSource, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary, writtenResult: output.writtenResult, ...(presentation ? {presentation} : {}), acceptance:verification.acceptance, checks, artifacts, createdAt: now() };
     await this.mutate(ctx, async () => { this.checkActive(task, signal); this.retireResult(task); task.result = manifest; delete task.repair; delete task.automaticRepair; this.rememberResult(task,manifest); task.evidence = 'ready'; task.stage = 'results'; task.execution = 'idle'; task.attention = 'result-ready'; task.decision = 'none'; delete task.intervention; this.history(task, output.summary); await this.persist(ctx, 'Prepare immutable ticket result'); });
     if (manifest.presentation?.preview || (ctx.record.recipe.preview && source !== manifest.baseCommit)) {
       try { await this.getPreviewUrl(ctx.record.id,taskId,undefined,signal); } catch (error) { task.result!.preview = { status: 'failed', message: String(error) }; }
@@ -2125,16 +2152,41 @@ export class BossbenchRuntime {
     }
     return paths;
   }
-  async resultFiles(projectId: string, taskId: string, resultId: string): Promise<{ paths: string[]; truncated: boolean }> {
-    const ctx = this.context(projectId);
+  private reviewResult(ctx: ProjectContext, taskId: string, resultId: string) {
     const task = this.task(ctx, taskId);
     const result = task.result?.id === resultId ? task.result : task.resultHistory?.find(item => item.id === resultId);
     if (!result || ![result.baseCommit, result.sourceCommit].every(commit => /^[\da-f]{40}(?:[\da-f]{24})?$/i.test(commit))) {
       throw new Error('This result revision is unavailable.');
     }
-    const output = await repositoryCommand(ctx.path, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', result.baseCommit, result.sourceCommit, '--']);
+    return result;
+  }
+  async resultDiff(projectId: string, taskId: string, resultId: string, path: string) {
+    const ctx = this.context(projectId);
+    const result = this.reviewResult(ctx, taskId, resultId);
+    if (!path || path.length > 4096 || path.includes('\0')) throw new Error('Invalid file reference.');
+    const limit = 64_000;
+    try {
+      const patch = await repositoryCommand(ctx.path, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+        result.baseCommit, result.sourceCommit, '--', path], {maxBuffer: 256 * 1024});
+      return {patch: patch.slice(0, limit), truncated: patch.length > limit};
+    } catch (error) {
+      // execFile retains the output prefix when a large patch exceeds its buffer.
+      const failed = error as {code?: string; stdout?: string};
+      if (failed.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && typeof failed.stdout === 'string' && failed.stdout.length)
+        return {patch: failed.stdout.slice(0, limit), truncated: true};
+      throw error;
+    }
+  }
+  async resultFiles(projectId: string, taskId: string, resultId: string) {
+    const ctx = this.context(projectId);
+    const result = this.reviewResult(ctx, taskId, resultId);
+    const [output, header] = await Promise.all([
+      repositoryCommand(ctx.path, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', result.baseCommit, result.sourceCommit, '--']),
+      repositoryCommand(ctx.path, ['show', '-s', '--no-show-signature', '--format=%s%x00%an%x00%aI', result.sourceCommit]),
+    ]);
     const paths = output.split('\0').filter(Boolean);
-    return { paths: paths.slice(0, 200), truncated: paths.length > 200 };
+    const [subject, author, date] = header.split('\0');
+    return { paths: paths.slice(0, 200), truncated: paths.length > 200, commit: {id:result.sourceCommit, subject, author, date} };
   }
   async readArtifact(projectId:string,taskId:string,resultId:string,artifactPath:string):Promise<{filename:string;mediaType:string;base64:string}> {
     const ctx=this.context(projectId); const task=ctx.record.tasks.find(task=>task.id===taskId) ?? await ctx.store.readArchived(taskId);

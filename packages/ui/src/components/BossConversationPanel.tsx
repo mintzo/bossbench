@@ -65,7 +65,7 @@ function threadLabel(thread?: BossThread) {
 }
 
 interface Props extends BossActionControls {
-  project: ProjectView; providers: ProviderStatus[]; busy: boolean;
+  reviewLabel?: string; project: ProjectView; providers: ProviderStatus[]; busy: boolean;
   onClose: () => void; onSettings: () => void; onOpenTask: (id: string) => void;
   onSend: (message: string) => Promise<boolean>; onRetry: (turnId: string) => void; onCancel: (turnId: string) => void;
   conversationId?: string; navigationVersion?: number; focusEventId?: string; onSelectConversation?: (id: string) => void; onNewConversation?: () => void;
@@ -96,7 +96,7 @@ export function BossConversationPanel(props: Props) {
     }}/>;
 }
 
-function BossWorkspace({ project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, expanded, onToggleExpanded,
+function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, expanded, onToggleExpanded,
   notifications, decisionControls, navigationVersion, focusEventId, onOpenTaskThread, onOpenDecision, onOpenArchives, onSelectConversation, onNewConversation, onReviewActions, onUndoAction, now, connected = true, draft, setDraft, findFiles }: Props & {
   conversationId: string; draft: BossDraft; setDraft: (value: BossDraft) => void;
 }) {
@@ -170,9 +170,13 @@ function BossWorkspace({ project, providers, busy, conversationId, onClose, onSe
         <div><strong>{task.intervention.kind === 'recovery' ? 'Recovery needed' : 'Worker needs a decision'}</strong><p title={task.intervention.prompt}>{task.intervention.prompt}</p></div>
         <button className="text-button" onClick={() => onOpenDecision(task.id, task.intervention!.id)}>Review decision<Icon name="arrow" size={13}/></button>
       </section>}
+      {reviewLabel && <section className="boss-review-context"><span><Icon name="grid" size={13}/> Reviewing {reviewLabel}</span>
+        <div>{['Is this safe to approve?', 'Explain what changed', 'Check for potential regressions', 'Request another improvement'].map(prompt =>
+          <button type="button" key={prompt} onClick={() => suggest(prompt)}>{prompt}</button>)}</div></section>}
       <div className="chat-log boss-scroll" role="log" aria-label="Conversation with Boss" aria-live="polite" aria-relevant="additions" ref={log}
         onScroll={() => { const node = log.current; if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
-        {!messages.length && <BossHome project={project} task={task} thread={thread} state={state} decisionControls={decisionControls} notifications={notifications} onOpenArchives={onOpenArchives} onSuggestion={suggest} onOpenTask={onOpenTask}/>}
+        {!messages.length && reviewLabel && <div className="boss-review-intro"><BossCore state={state} size={36}/><h3>{task?.title}</h3><p>Ask about this revision, its evidence, or its verification results.</p></div>}
+        {!messages.length && !reviewLabel && <BossHome project={project} task={task} thread={thread} state={state} decisionControls={decisionControls} notifications={notifications} onOpenArchives={onOpenArchives} onSuggestion={suggest} onOpenTask={onOpenTask}/>}
         {messages.map(entry => <React.Fragment key={entry.id}>
           <article className={`chat-message chat-${entry.role}`} data-message-id={entry.id} aria-label={entry.role === 'user' ? 'Your message' : 'Boss reply'}>
             <div className="chat-message-heading">{entry.role === 'assistant' && <BossCore size={20} state="online"/>}<strong>{entry.role === 'user' ? 'You' : 'Boss'}</strong><time dateTime={entry.createdAt}>{timeLabel(entry.createdAt)}</time></div>
@@ -189,7 +193,7 @@ function BossWorkspace({ project, providers, busy, conversationId, onClose, onSe
         </React.Fragment>)}
         {messages.length > 0 && thread?.kind === 'decision' && decisionControls}
       </div>
-      <BossComposer project={project} task={task} decision={thread?.kind === 'decision'} input={input} draft={draft} onChange={setDraft}
+      <BossComposer review={!!reviewLabel} project={project} task={task} decision={thread?.kind === 'decision'} input={input} draft={draft} onChange={setDraft}
         busy={busy} active={!!active} unavailable={issue} onOpenTask={onOpenTask} onSettings={onSettings} findFiles={findFiles}
         onSend={async value => { follow.current = true; return onSend(value); }}/>
     </>}

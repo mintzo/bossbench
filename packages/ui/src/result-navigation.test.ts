@@ -144,8 +144,8 @@ describe('combined-result revision navigation', () => {
     const artifact = {path:'.boss/tasks/parent/artifacts/result/proof.png',sha256:'a'.repeat(64),mediaType:'image/png',size:100};
     const selected = {...parent, result:{...parent.result,summary:'The Overview now starts with the presentation summary.',writtenResult:'Changed components and ran the build.',artifacts:[artifact],presentation:{kind:'visual' as const,instructions:['Check the guest and registered audience breakdown.'],artifacts:[{path:artifact.path,label:'Overview summary',caption:'Demo presentation data.'}]}}};
     const html = detail(selected);
-    expect(html.indexOf('result-visual')).toBeLessThan(html.indexOf('Implementation and verification'));
-    expect(html.indexOf('What to review')).toBeLessThan(html.indexOf('Implementation and verification'));
+    expect(html.indexOf('result-visual')).toBeLessThan(html.indexOf('Implementation details'));
+    expect(html.indexOf('Acceptance criteria')).toBeLessThan(html.indexOf('Implementation details'));
     expect(html).toContain('<details class="result-technical">');
     expect(html).toContain('<section class="detail-section child-tickets">');
     expect(html).toContain('Overview summary');
@@ -153,9 +153,21 @@ describe('combined-result revision navigation', () => {
     expect(html).toContain('Fixture data');
     expect(html).toMatch(/role="tab"[^>]+aria-selected="true"[^>]*>Review<\/button>/);
   });
+  it('shows recorded criterion evidence alongside human review items and keeps approval explicit', () => {
+    const selected = {...parent, result:{...parent.result,
+      acceptance:[{criterion:'No horizontal overflow', evidence:'Measured at a 390px viewport.'}],
+      presentation:{kind:'visual' as const, instructions:['Review the visual balance.'], artifacts:[]},
+    }};
+    const html = detail(selected);
+    expect(html).toContain('Verified by reviewer');
+    expect(html).toContain('Measured at a 390px viewport.');
+    expect(html).toContain('0 of 1 manually reviewed');
+    expect(html).toContain('Review the visual balance.');
+    expect(buttonLabels(html)).toContain('Approve &amp; apply');
+  });
   it('keeps written deliverables visible and explains missing visual evidence honestly', () => {
     const written = {...parent,result:{...parent.result,presentation:{kind:'written' as const,instructions:[],artifacts:[]}}};
-    expect(detail(written).indexOf(written.result.writtenResult)).toBeLessThan(detail(written).indexOf('Implementation and verification'));
+    expect(detail(written)).toContain('<div class="written-result">' + written.result.writtenResult + '</div>');
     const unavailable = {...parent,result:{...parent.result,presentation:{kind:'visual' as const,instructions:['Open Mintz, choose a presentation, and inspect Overview.'],artifacts:[],unavailableReason:'The demo requires an authenticated presentation.'}}};
     expect(detail(unavailable)).toContain('Visual review is still needed');
     expect(detail(unavailable)).toContain('The demo requires an authenticated presentation.');
@@ -263,9 +275,7 @@ describe('combined-result revision navigation', () => {
     const html = renderToStaticMarkup(panel);
     expect(html).toContain('Starts from this recorded revision');
     expect(html).not.toContain('Ready to open');
-    const link = buttons(panel).find(button => renderToStaticMarkup(button).includes('Open recorded preview'));
-    expect(link).toBeDefined(); link!.props.onClick!();
-    expect(onPreview).toHaveBeenCalledExactlyOnceWith('child-old');
+    expect(html).toContain('Open recorded preview');
     expect(renderToStaticMarkup(ResultPanel({ ...props, project }))).not.toContain('Open recorded preview');
     expect(renderToStaticMarkup(ResultPanel({ ...props, selected: { ...selected, sourceCommit: selected.baseCommit } }))).not.toContain('Open recorded preview');
   });

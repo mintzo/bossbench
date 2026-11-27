@@ -31,12 +31,12 @@ try {
   const taskId = await create('Add an email signup and ask me for the accent color.');
   await expect.poll(async () => (await state(taskId)).intervention?.kind, { timeout: 60000 }).toBe('question');
   await card(taskId).locator('.card-title').click();
-  await page.getByRole('button', { name: 'Green', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Task details' }).getByRole('button', { name: 'Green', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true })).toBeVisible({ timeout: 60000 });
   await expect(page.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true');
   const original = (await state(taskId)).result!;
   await expect.poll(async () => (await state(taskId)).result?.preview?.status, { timeout: 60000 }).toBe('ready');
-  await page.getByRole('button', { name: 'Open preview', exact: false }).click();
+  await page.getByRole('button', { name: 'Open live preview', exact: false }).click();
   await expect.poll(async () => await app!.evaluate(({ webContents }) => webContents.getAllWebContents().filter(contents => /^http:\/\/(127\.0\.0\.1|localhost):/.test(contents.getURL())).length), { timeout: 30000 }).toBe(1);
   const previewEvidence = await app.evaluate(async ({ webContents }) => {
     const contents = webContents.getAllWebContents().find(contents => /^http:\/\/(127\.0\.0\.1|localhost):/.test(contents.getURL()))!;
@@ -45,6 +45,7 @@ try {
   assert.equal(previewEvidence.bridge, 'undefined'); assert.equal(previewEvidence.node, 'undefined'); assert.equal(previewEvidence.process, 'undefined'); assert.match(previewEvidence.text, /Thanks for subscribing/);
   const previewImage = await app.evaluate(async ({ webContents }) => (await webContents.getAllWebContents().find(contents => /^http:\/\/(127\.0\.0\.1|localhost):/.test(contents.getURL()))!.capturePage()).toPNG().toString('base64'));
   const previewPath = join(directory, '01-inspected-preview.png'); await writeFile(previewPath, Buffer.from(previewImage, 'base64')); screenshots.push(previewPath);
+  await page.getByLabel('Close live preview').click();
   await page.getByRole('tab', { name: 'Brief', exact: true }).click();
   await page.getByRole('button', { name: 'Request changes', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Review', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -63,7 +64,8 @@ try {
   await page.getByRole('button', { name: 'Approve result', exact: true }).click();
   await expect.poll(async () => (await state(taskId)).decision).toBe('approved');
   await page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Changes applied', exact: true })).toBeVisible({timeout:120000});
+  await page.getByRole('dialog', { name: 'Task details', exact: true }).getByLabel('Close', {exact:true}).click();
   await expect.poll(async () => (await state(taskId)).stage, { timeout: 60000 }).toBe('complete');
 
   const backlogId = await create('A written report about the sample project.', false);
@@ -93,13 +95,14 @@ try {
   await expect(ticketList.locator('button:not(.combined-button)')).toHaveCount(3);
   await capture('04-delegated-outcome');
   await page.getByRole('tab', { name: 'Review', exact: true }).click();
-  await page.locator('.result-technical > summary').click();
+  await page.getByText(/^Included ticket revisions/).click();
   await expect(page.getByText('Approving and applying this result accepts these exact ticket revisions.', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Usage', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Feature usage', exact: true })).toBeVisible();
   await capture('05-combined-evidence');
   await page.getByRole('dialog').getByRole('button', { name: 'Approve & apply', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Changes applied', exact: true })).toBeVisible({timeout:120000});
+  await page.getByRole('dialog', { name: 'Task details', exact: true }).getByLabel('Close', {exact:true}).click();
   await expect.poll(async () => (await state(parentId)).stage, { timeout: 120000 }).toBe('complete');
   await expect(card(parentId).getByText('Applied and verified', { exact: true })).toBeVisible({ timeout: 60000 });
   const completedParent = await state(parentId);
@@ -128,6 +131,7 @@ try {
     historicalPreview = records.find(record => record.kind === 'preview' && record.state === 'running' && record.taskId === taskId && record.key?.endsWith(`/${original.id}`));
     return !!historicalPreview;
   }, { timeout: 30000 }).toBe(true);
+  await page.getByLabel('Close live preview').click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await capture('08-restarted-board');
   const report = { status: 'passed', directory, dataDirectory, screenshots, taskId, backlogId, parentId, previewEvidence, historicalPreview, checks: ['Inspected functional preview in isolated window', 'Feedback produces retained result revision', 'Historical evidence cannot accept current result', 'Historical preview reopens the exact retained result after restart', 'Current revision newly approved and completed', 'Task override and inherit reset persisted', 'Written result dragged directly to Complete without evidence opening', 'Delegated tickets visible with combined evidence', 'Parent Complete accepted exact child revisions with shared commit', 'Usage unknown and account unavailability presented', 'Completed state and revision history restored after restart'], completed };

@@ -1,3 +1,4 @@
+import { reviewReferenceSchema } from '../../../packages/contracts/src/presentation';
 import type { AppCommand } from '../../../packages/contracts/src/index';
 import { MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../../packages/contracts/src/index';
 import { agentConfigurationSchema, projectAgentOverridesSchema } from '../../../packages/contracts/src/agent-schema';
@@ -84,6 +85,7 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
     return;
   }
   if (v.type === 'sendBossMessage') {
+    if (v.review !== undefined && !reviewReferenceSchema.safeParse(v.review).success) throw new Error('Invalid review reference.');
     if (v.conversationId !== undefined && !bossId(v.conversationId)) throw new Error('Choose a valid conversation.');
     if (!text(v.message, 20_000) || !v.message.trim()) throw new Error('Write a message of up to 20,000 characters.');
     return;

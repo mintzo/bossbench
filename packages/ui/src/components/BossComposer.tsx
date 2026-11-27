@@ -42,12 +42,12 @@ export function mentionAtCursor(text: string, end: number) {
 }
 
 interface Props {
-  project: ProjectView; task?: Task; decision?: boolean; active: boolean; busy: boolean; unavailable?: string;
+  review?: boolean; project: ProjectView; task?: Task; decision?: boolean; active: boolean; busy: boolean; unavailable?: string;
   draft: BossDraft; onChange: (draft: BossDraft) => void; onSend: (message: string) => Promise<boolean>;
   findFiles?: (query: string) => Promise<string[]>;
   onSettings: () => void; onOpenTask: (id: string) => void; input: React.RefObject<HTMLTextAreaElement | null>;
 }
-export function BossComposer({ project, task, decision, active, busy, unavailable, draft, onChange, onSend, onSettings, onOpenTask, input, findFiles }: Props) {
+export function BossComposer({ review, project, task, decision, active, busy, unavailable, draft, onChange, onSend, onSettings, onOpenTask, input, findFiles }: Props) {
   const [picker, setPicker] = useState<'manual' | 'inline'>();
   const [category, setCategory] = useState<ReferenceKind>('task');
   const [query, setQuery] = useState('');
@@ -132,7 +132,7 @@ export function BossComposer({ project, task, decision, active, busy, unavailabl
       <label htmlFor="boss-message" className="sr-only">Message Boss</label>
       <textarea id="boss-message" rows={2} ref={input} value={draft.text} maxLength={20_000}
         aria-controls={open ? 'boss-references' : undefined} aria-activedescendant={open && shown.length ? `boss-reference-${highlight}` : undefined}
-        placeholder={decision ? 'Discuss this decision with Boss…' : task ? 'Ask Boss about this task…' : 'Ask Boss anything, or give an instruction…'}
+        placeholder={review ? 'Ask anything about this revision…' : decision ? 'Discuss this decision with Boss…' : task ? 'Ask Boss about this task…' : 'Ask Boss anything, or give an instruction…'}
         onSelect={event => setCursor(event.currentTarget.selectionStart)}
         onChange={event => { const value = event.target.value, end = event.target.selectionStart; onChange(editBossDraft(draft, value, end)); setCursor(end); setHighlight(0); setPicker(mentionAtCursor(value, end) ? 'inline' : undefined); }}
         onKeyDown={event => { if (navigate(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>

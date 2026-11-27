@@ -33,7 +33,7 @@ try {
   await page.getByRole('button', { name: /Which accent color should/ }).click({ timeout: 60_000 });
   await expect(page.getByRole('heading', { name: 'Which accent color should the signup form use?' })).toBeVisible();
   await capture('02-question');
-  await page.getByRole('button', { name: 'Blue', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Task details' }).getByRole('button', { name: 'Blue', exact: true }).click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Complete', exact: true })).toBeVisible({ timeout: 60_000 });
   await capture('03-ready-for-review');
@@ -58,7 +58,7 @@ try {
   assert.equal(task.acceptedResultId, task.result?.id);
   await capture('05-restored-board');
   await page.getByRole('button', { name: task.title, exact: true }).click();
-  await page.getByRole('button', { name: 'Restart preview', exact: false }).click();
+  await page.getByRole('button', { name: 'Open live preview', exact: false }).click();
   await expect.poll(async () => app!.evaluate(({ webContents }) =>
     webContents.getAllWebContents().some(contents => contents.getURL().startsWith('http://127.0.0.1:'))
   ), { timeout: 30_000 }).toBe(true);

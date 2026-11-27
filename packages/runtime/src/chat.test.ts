@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunRequest, AppCommand, BossChatResponse, ProjectView } from '../../contracts/src/index.js';
+import { bossTaskThreadId } from '../../domain/src/boss-context.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
 import { RecordsStore } from '../../records/src/index.js';
 import { ProcessResources } from '../../processes/src/index.js';
@@ -33,6 +34,22 @@ describe('persistent Boss project conversation',()=>{
   async function chat(message:string){await send({type:'sendBossMessage',projectId:project.id,message});await runtime.waitForIdle();return view();}
   beforeEach(async()=>{directory=await mkdtemp('/private/tmp/bossbench-chat-');adapter=new ObservedChat();runtime=await start();project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});});
   afterEach(async()=>{adapter.release();vi.restoreAllMocks();for(const instance of instances)await instance.shutdown();instances.clear();await rm(directory,{recursive:true,force:true});});
+  it('sends the selected retained revision to Boss after another revision is delivered', async () => {
+    const task = (await send({type:'createTask',projectId:project.id,description:'Add a newsletter signup',start:true})).projects[0].tasks[0];
+    await runtime.waitForIdle();
+    const first = (await view()).tasks[0].result!;
+    await send({type:'requestChanges',projectId:project.id,taskId:task.id,resultId:first.id,feedback:'Revise the signup confirmation.'});
+    await runtime.waitForIdle();
+    expect((await view()).tasks[0].result!.id).not.toBe(first.id);
+    const conversationId = bossTaskThreadId(task.id);
+    await send({type:'openBossConversation',projectId:project.id,kind:'task',taskId:task.id,conversationId});
+    const command = {type:'sendBossMessage' as const,projectId:project.id,conversationId,message:'Explain this revision.'};
+    await expect(send({...command,review:{resultId:'unknown'}})).rejects.toThrow('unavailable');
+    await send({...command,review:{resultId:first.id,file:'index.html'}});
+    await runtime.waitForIdle();
+    expect(adapter.requests.findLast(request => request.context?.mode === 'project-chat')?.context?.review)
+      .toMatchObject({resultId:first.id,sourceCommit:first.sourceCommit,changedFiles:['index.html'], selectedFile:'index.html',checks:expect.any(Array)});
+  },120000);
   it('persists general discussion without tasks, then creates only linked requested backlog and started work',async()=>{
     const initial=await git(project.repositoryPath,['rev-parse','main']);let state=await chat('Hello');expect(state.tasks).toHaveLength(0);expect(state.conversation!.messages).toHaveLength(2);
     state=await chat('How would we fix a signup bug?');expect(state.tasks).toHaveLength(0);expect(state.conversation!.turns.every(turn=>turn.status==='complete')).toBe(true);

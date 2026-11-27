@@ -169,6 +169,10 @@ it('keeps review-only additions and edits out of completion, retains previews th
     const result=ready.result!;
     expect(result.sourceCommit).toBe(adapter.application);expect(result.reviewSourceCommit).toBe(adapter.review);expect(result.sourceCommit).not.toBe(result.reviewSourceCommit);
     expect((await runtime.resultFiles(project.id,created.id,result.id)).paths).toEqual(['index.html']);
+    const diff = await runtime.resultDiff(project.id,created.id,result.id,'index.html');
+    expect(diff.patch).toContain('diff --git a/index.html b/index.html');
+    expect(diff.patch).not.toContain('diff --git a/preview');
+    expect((await runtime.resultDiff(project.id,created.id,result.id,'*.html')).patch).toBe('');
     expect(await (await fetch(await runtime.getPreviewUrl(project.id,created.id,result.id))).text()).toContain('Review-only fixture');
     await send({type:'complete',projectId:project.id,taskId:created.id,resultId:result.id});await runtime.waitForIdle();
     const done=(await runtime.snapshot()).projects[0]!.tasks[0]!;expect(done.stage,done.intervention?.prompt).toBe('complete');
