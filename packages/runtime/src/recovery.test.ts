@@ -13,6 +13,14 @@ import { CheckFailure, ReviewFailure, recoveryFor } from './recovery.js';
 type Input<T> = T extends unknown ? Omit<T,'commandId'> : never;
 const identity=['-c','user.name=Recovery fixture','-c','user.email=fix@example.test','-c','commit.gpgSign=false'];
 const reviewGuidance={issue:'The required repair fixture is missing.',userRequest:'Choose Continue with agent to create the missing fixture, or explain where it should come from.'};
+const failingExample='After reload, the completed step is unchecked.';
+async function repeatedPartialReview(request: AgentRunRequest): Promise<AgentRunResponse> {
+  const previous=request.context?.previousFindings as unknown[];
+  const issue=`Saved progress problem, example ${previous.length+1}`;
+  const findings=[{id:'progress',criterion:1,status:previous.length?'partial':'new',issue,example:failingExample}];
+  return {text:issue,structured:{passed:false,summary:issue,repairProgress:previous.length?'partial':null,findings,
+    guidance:{resolution:'agent',issue,repairInstructions:`Repair variant ${previous.length+1}`,userRequest:null}}};
+}
 class RepairProvider extends FakeAdapter {
   requests:AgentRunRequest[]=[];fix=true;reviewFinding=false;progress=false;onRepair?: (request:AgentRunRequest)=>Promise<void>;
   reviewResolution?:'agent'|'user';
@@ -240,7 +248,9 @@ describe('actionable task recovery',()=>{
     const findings=['autosave','svg','xhtml','template','encoding'];
     provider.onRepair=async request=>{
       const repair=request.context!.repair as NonNullable<Task['repair']>;
-      const name=findings.find(name=>repair.instructions===`Repair ${name}.`)!;
+      const name=findings.find(name=>repair.instructions?.includes(`[${name}]`));
+      if (!name) throw new Error('The worker did not receive the open finding ID.');
+      expect(repair.instructions).toContain(`The ${name} fixture is missing.`);
       await writeFile(join(request.cwd,name),'fixed');await git(request.cwd,['add',name]);
       await git(request.cwd,[...identity,'commit','-m',`Fix ${name}`]);
     };
@@ -255,13 +265,49 @@ describe('actionable task recovery',()=>{
         expect(last.issue).toBe(`Broken ${findings[prior.length-1]}`);
       } else expect(request.prompt).toContain('Compare the ticket delta');
       const name=findings[prior.length];
+      const fixed=findings[prior.length-1];
       return {text:'review',structured:{passed:!name,summary:name?`Missing ${name}`:'Verified all fixes',
+        findings:[
+          ...(fixed?[{id:fixed,criterion:1,status:'resolved',issue:`Broken ${fixed}`,example:`${fixed} now contains the expected content.`}]:[]),
+          ...(name?[{id:name,criterion:1,status:'new',issue:`Broken ${name}`,example:`The ${name} fixture is missing.`}]:[]),
+        ],
         repairProgress:prior.length?'resolved':null,
         guidance:name?{resolution:'agent',issue:`Broken ${name}`,repairInstructions:`Repair ${name}.`,userRequest:null}:null}};
     };
     const task=await create();
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(count('worker')).toBe(6);expect(count('reviewer')).toBe(6);
     expect(count('boss')).toBe(1);expect(task.history.some(entry=>entry.message.includes('repair 5. Broken encoding'))).toBe(true);
+  },90000);
+
+  it('reassesses two partial reviews before another worker and stops a persistent criterion across restart',async()=>{
+    provider.fix=false;provider.progress=true;
+    const completionTest='Complete the step, refresh its title, reload and verify that the same ID is checked.';
+    provider.onReview=repeatedPartialReview;
+    provider.onReassessment=async request=>{
+      expect(count('worker')).toBe(3);
+      expect(request.context?.previousFindings).toHaveLength(3);
+      Object.assign(provider.assessment,{completionTest});
+    };
+    let task=await create();
+    expect(task.execution).toBe('blocked');
+    expect(task.intervention?.recovery?.reviewFinding?.items?.[0]).toMatchObject({id:'progress',example:failingExample});
+    expect(count('worker')).toBe(5);expect(count('reviewer')).toBe(5);expect(count('boss')).toBe(2);
+    const repairs=provider.requests.filter(request=>request.role==='worker');
+    expect(repairs[3]!.prompt).toContain(completionTest);
+    expect(repairs[3]!.prompt).toContain(failingExample);
+    expect(repairs[4]!.prompt).toContain(completionTest);
+    await restart();task=await current(task.id);
+    expect(task.automaticRepair?.review?.findings[2]?.reassessment).toMatchObject({status:'repair',criteria:[1],completionTest});
+    expect(task.automaticRepair?.review?.exhausted).toBe(true);
+    expect(task.automaticRepair?.attempts).toBe(0);
+  },90000);
+
+  it('keeps a review repair paused when Boss omits the completion test, including after resume',async()=>{
+    provider.fix=false;provider.progress=true;provider.onReview=repeatedPartialReview;
+    let task=await create();
+    expect(task.execution).toBe('blocked');expect(task.intervention?.prompt).toContain('concrete completion test');
+    await restart();task=await resolve(await current(task.id),'resume');
+    expect(task.execution).toBe('blocked');expect(count('boss')).toBe(2);expect(count('worker')).toBe(3);
   },90000);
 
   it('pauses on a reworded unresolved finding despite a new commit and preserves the diagnosis on restart',async()=>{

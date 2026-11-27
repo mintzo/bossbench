@@ -8,6 +8,7 @@ import { AgentBadge } from './AgentBadge';
 import { LiveOperationDetails, OperationIdentity } from './ActiveOperation';
 import { AttentionDecision } from './AttentionDecision';
 import { AnimatedTaskCard } from './AnimatedTaskCard';
+import { reassessingRepair } from '../recovery';
 
 interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; now: number; connected?: boolean;
@@ -58,7 +59,7 @@ export function TaskCard({ task, project, children, providers, busy, now, connec
   const reviewIssue = working && focus.repair?.reviewIssue;
   const reviewCount = focus.repair?.automatic && focus.automaticRepair?.review?.findings.length;
   const reviewLabel = focus.stage === 'validation' ? 'Checking review repair' : 'Review repair';
-  const workingLabel = reviewIssue ? `${reviewLabel}${reviewCount ? ` ${reviewCount}` : ''}` : 'Working now';
+  const workingLabel = reassessingRepair(focus) ? 'Reassessing repair' : reviewIssue ? `${reviewLabel}${reviewCount ? ` ${reviewCount}` : ''}` : 'Working now';
   const status = stale ? 'Possibly stalled' : working ? connected ? workingLabel : 'Reconnecting' : ready ? 'Review ready' : taskStatus(task, children);
   const tone = issue || working && !live ? 'amber' : finished ? 'green' : working ? 'blue' : ready ? 'violet' : 'slate';
   const commit = task.operation?.appliedCommit;

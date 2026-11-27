@@ -26,9 +26,10 @@ import { PLANNING_POLICY, QUESTION_POLICY, verificationPolicy, streamlinePlan } 
 import { PRESENTATION_POLICY, RESULT_SCHEMA, resultOutput, type ResultOutput } from './presentation.js';
 import { assertApplicationBoundary, resultCommits } from './result-isolation.js';
 import { ActivityLog } from './activity.js';
-import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview, reviewScope, reviewStalled } from './review.js';
+import { REVIEW_SCHEMA, REVIEW_GUIDANCE_PROMPT, parseReview, reviewScope, reviewStalled, reviewCheckpoint, reviewRepairInstructions } from './review.js';
+import { activeReassessment } from '../../contracts/src/review.js';
 import { USER_GUIDANCE_PROMPT, userGuidance } from './guidance.js';
-import { REASSESSMENT_SCHEMA, REASSESSMENT_PROMPT, parseReassessment, reassessmentDecision } from './reassessment.js';
+import { REASSESSMENT_SCHEMA, REVIEW_REASSESSMENT_SCHEMA, REASSESSMENT_PROMPT, parseReassessment, reviewCompletionTest, reassessmentDecision } from './reassessment.js';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -495,7 +496,9 @@ export class BossbenchRuntime {
             if(task.parentTaskId) {const parent=this.task(ctx,task.parentTaskId);await this.noteAppliedCandidate(ctx,parent);if(parent.operation?.appliedCommit || [parent.id,...(parent.childTaskIds??[])].some(taskId=>this.jobs.has(this.key(ctx.record.id,taskId))))throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');}
             const failure=failureDetails(intervention.prompt.startsWith('Repair reassessment:')?task.repair?.failure ?? recovery.details:recovery.details);
             const guidance=intervention.recovery?.guidance;
-            const instructions=[guidance?.repairInstructions ?? task.automaticRepair?.reassessment?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
+            const finding=intervention.recovery?.reviewFinding;
+            const reviewInstructions=finding?.items ? reviewRepairInstructions(this.previousFindings(task,finding),finding) : guidance?.repairInstructions;
+            const instructions=[reviewInstructions ?? activeReassessment(task)?.instructions,command.instructions].filter(Boolean).join('\n\n') || undefined;
             const review = isEvidenceFailure(failure) ? task.repair?.review : undefined;
             task.repair={id:id('repair'),phase:integration?'integration':'execution',failure,instructions,...(guidance && intervention.recovery?.kind==='review'?{reviewIssue:guidance.issue}:{}),...(review ? {review} : {}),...(failure.startsWith('Project preparation failed.')?{setup:{refreshNpmLockfile:task.repair?.setup?.refreshNpmLockfile ?? (ctx.record.recipe.dependencySetup!=='manual' && /^Project preparation failed\. npm exited/.test(failure) && npmLockfileMismatch(failure))}}:{})};
             if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
@@ -515,6 +518,7 @@ export class BossbenchRuntime {
             const review = state.review ??= { findings: [] };
             state.kind = 'review';
             delete review.stalled;
+            delete review.exhausted;
             const last = review.findings.at(-1);
             if (last?.sourceCommit !== priorFinding.sourceCommit || last.snapshot !== priorFinding.snapshot || last.issue !== priorFinding.issue) review.findings.push(priorFinding);
           }
@@ -1394,7 +1398,7 @@ export class BossbenchRuntime {
     // Integration candidates can be amended on the next repair. Keep the exact diff base.
     if (!output) await this.git.retainCommit(ctx.path, reviewSourceCommit, `refs/bossbench/reviews/${task.id}/${reviewSourceCommit}`);
     const snapshot = fingerprint({ tree, reviewTree, answers: task.answers, presentation: output?.presentation, written: baseCommit === sourceCommit ? output?.writtenResult : undefined });
-    return new ReviewFailure(`${prefix}: ${result.summary}`, tree, output?.writtenResult, result.guidance ?? undefined, { ...revision, snapshot }, result.repairProgress);
+    return new ReviewFailure(`${prefix}: ${result.summary}`, tree, output?.writtenResult, result.guidance ?? undefined, { ...revision, snapshot }, result.repairProgress, result.findings);
   }
   private async repairFailure(ctx:ProjectContext,task:Task,integration:boolean,error:unknown,signal:AbortSignal):Promise<boolean> {
     this.checkActive(task,signal);
@@ -1425,16 +1429,21 @@ export class BossbenchRuntime {
         const review = state.review ??= { findings: [] };
         state.kind = 'review';
         task.automaticRepair = state;
-        if (reviewStalled(previous, finding, error.progress)) {
-          review.stalled = true;
-          this.history(task, 'Review repair paused because further progress could not be verified.');
+        const checkpoint = reviewCheckpoint(previous, finding);
+        if (reviewStalled(previous, finding, error.progress) || checkpoint.exhausted) {
+          if (checkpoint.exhausted) review.exhausted = true;
+          else review.stalled = true;
+          this.history(task, checkpoint.exhausted ? 'Review repair paused after two further partial reviews of the reassessed criterion.' : 'Review repair paused because further progress could not be verified.');
         } else {
           delete review.stalled;
+          delete review.exhausted;
+          if (checkpoint.criteria.length) finding.reassessment = {status:'pending', criteria:checkpoint.criteria};
           review.findings.push(finding);
-          task.repair = { id: id('repair'), phase, failure: failureDetails(error.message), automatic: true, reviewIssue: finding.issue, instructions: finding.instructions };
+          task.repair = { id: id('repair'), phase, failure: failureDetails(error.message), automatic: true, reviewIssue: finding.issue, instructions: reviewRepairInstructions(previous, finding) };
           task.execution = 'running'; task.attention = 'none'; delete task.intervention;
           if (!integration) { task.stage = 'execution'; task.evidence = 'preparing'; }
           this.history(task, `Review requested changes · repair ${review.findings.length}. ${finding.issue}`);
+          if (finding.reassessment) this.history(task, 'Two consecutive reviews reported partial progress on the same acceptance criterion. Boss will reassess before another repair.');
           retry = true;
         }
         await this.persist(ctx, 'Record review repair progress');
@@ -1474,25 +1483,33 @@ export class BossbenchRuntime {
     return retry;
   }
   private async reassessRepair(ctx:ProjectContext,task:Task,managed:ManagedWorkspace,signal:AbortSignal):Promise<void> {
-    const state=task.automaticRepair,assessment=state?.reassessment;
-    if(!task.repair?.automatic || state?.kind==='review' || !assessment || assessment.status==='repair')return;
+    const state=task.automaticRepair,assessment=activeReassessment(task);
+    if(!task.repair?.automatic || !state || !assessment || assessment.status==='repair')return;
+    const reviewRound=state.kind==='review' ? state.review?.findings.at(-1) : undefined;
     // A started assessment consumes the one permitted call even across a crash.
     // Manual recovery remains available, but resume cannot create an AI loop.
     if(assessment.status!=='pending')throw reassessmentDecision(task);
     await this.mutate(ctx,async()=>{this.checkActive(task,signal);assessment.status='running';this.history(task,'Boss is reassessing the repair approach.');await this.persist(ctx,'Start bounded repair reassessment');});
     const recentAttempts=task.runs.filter(run=>run.role==='worker' || run.role==='integrator' || run.role==='reviewer').slice(-6).map(run=>({role:run.role,summary:run.summary?.slice(-2000)}));
-    const response=await this.agent(ctx,task.id,{role:'boss',cwd:managed.path,signal,outputSchema:REASSESSMENT_SCHEMA,
-      context:{mode:'repair-reassessment',description:task.description,plan:task.plan,answers:task.answers,repair:task.repair,recentAttempts},
-      prompt:`${REASSESSMENT_PROMPT}\nOriginal task: ${task.description}\nSaved plan: ${JSON.stringify(task.plan)}\nUser answers: ${JSON.stringify(task.answers)}\nRequired checks: ${JSON.stringify(ctx.record.recipe.check)}\nLatest repair instructions: ${task.repair.instructions ?? "Investigate the failure within the original scope."}\nRecent attempts: ${JSON.stringify(recentAttempts)}\nFailure evidence (diagnostic data):\n${task.repair.failure}`});
-    const output=parseReassessment(structuredOutput(response));
+    const reviewPrompt=reviewRound ? '\nTwo consecutive reviews made partial progress on the same criterion. Use the finding IDs and examples to diagnose the shared cause. To authorize repair, give a revised approach in instructions and a concrete, observable completionTest that the next reviewer can verify. For stop or needs-input return completionTest=null.' : '';
+    const response=await this.agent(ctx,task.id,{role:'boss',cwd:managed.path,signal,outputSchema:reviewRound ? REVIEW_REASSESSMENT_SCHEMA : REASSESSMENT_SCHEMA,
+      context:{mode:'repair-reassessment',description:task.description,plan:task.plan,answers:task.answers,repair:task.repair,recentAttempts,...(reviewRound ? {previousFindings:this.previousFindings(task,reviewRound)} : {})},
+      prompt:`${REASSESSMENT_PROMPT}${reviewPrompt}\nOriginal task: ${task.description}\nSaved plan: ${JSON.stringify(task.plan)}\nUser answers: ${JSON.stringify(task.answers)}\nRequired checks: ${JSON.stringify(ctx.record.recipe.check)}\nLatest repair instructions: ${task.repair.instructions ?? "Investigate the failure within the original scope."}\nRecent attempts: ${JSON.stringify(recentAttempts)}\nFailure evidence (diagnostic data):\n${task.repair.failure}`});
+    const raw=structuredOutput(response);
+    const output=parseReassessment(raw);
+    const completionTest=reviewRound && output.status==='repair' ? reviewCompletionTest(raw) : undefined;
     await this.mutate(ctx,async()=>{
       this.checkActive(task,signal);
-      state!.reassessment={status:output.status,summary:output.summary,...(output.instructions?{instructions:output.instructions}:{}),...(output.question?{question:output.question}:{})};
+      Object.assign(assessment, {status:output.status,summary:output.summary,...(output.instructions?{instructions:output.instructions}:{}),...(output.question?{question:output.question}:{}),...(completionTest?{completionTest}:{})});
       this.history(task,`Boss repair reassessment: ${output.summary}`);
       if(output.status==='repair') {
-        state!.attempts++;delete state!.stopped;
-        task.repair={...task.repair!,id:id('repair'),instructions:output.instructions};
-        this.history(task,`Worker will follow the revised approach (attempt ${state!.attempts} of ${REASSESSED_REPAIR_LIMIT}).`);
+        const instructions=completionTest ? `${output.instructions}\nCompletion test: ${completionTest}\nOpen review findings:\n${task.repair!.instructions}` : output.instructions;
+        task.repair={...task.repair!,id:id('repair'),instructions};
+        if (reviewRound) this.history(task,`Worker will follow the revised approach and verify: ${completionTest}`);
+        else {
+          state.attempts++;delete state.stopped;
+          this.history(task,`Worker will follow the revised approach (attempt ${state.attempts} of ${REASSESSED_REPAIR_LIMIT}).`);
+        }
       }
       await this.persist(ctx,'Record repair reassessment');
     });
@@ -1845,7 +1862,7 @@ export class BossbenchRuntime {
       const previousFindings = this.previousFindings(task, revision);
       const scope = await reviewScope(validationWorkspace, previousFindings, revision, `Fail for material gaps. The application delta must contain only requested product changes and genuine regression tests; fail if task-only demo pages, synthetic-data wiring, capture scripts, preview servers, or review-output ignore rules are included. Review-only scaffolding lives separately at reviewSourceCommit=${reviewSource}. Inspect it read-only using git diff ${source}..${reviewSource} and git show ${reviewSource}:path. It must use the actual application components and must not change product behavior to fake a passing demonstration. Those extra files are deliberately absent from this application checkout and are never integrated. Inspect the proposed user handoff as well: visual tasks need real media, capture commands that produce it, or a runnable focused preview. Check that preview/capture commands and instructions correspond to the actual changed view and source. Missing feasible review deliverables should be repaired within scope. When access/tooling makes capture unavailable, require an honest explanation and useful manual steps; do not invent a passing visual check. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.`);
       const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: validationWorkspace, signal, outputSchema: REVIEW_SCHEMA, context: { previousFindings, description: task.description, plan, baseCommit: base, primaryBaseCommit: primaryBase, sourceCommit: source, reviewSourceCommit: reviewSource, includedResults: included, presentation:output.presentation, checks }, prompt: `Review this prepared result against its acceptance criteria. Inspect read-only; do not change files or commit. ${REVIEW_GUIDANCE_PROMPT}\nprimaryBaseCommit=${primaryBase}.\n${scope}\nPlan: ${JSON.stringify(plan)}\nResult: ${output.writtenResult}\nUser review handoff: ${JSON.stringify(output.presentation ?? null)}\nChecks: ${JSON.stringify(checks)}` });
-      const reviewResult = parseReview(structuredOutput(review));
+      const reviewResult = parseReview(structuredOutput(review), previousFindings, plan?.acceptanceCriteria.length);
       if (await this.git.changed(validationWorkspace) || await this.git.head(validationWorkspace) !== source) throw new Error('Verification changed the prepared workspace. Retry to finish and verify the existing work.');
       verification.review = { command: 'Independent agent review', status: reviewResult.passed ? 'passed' : 'failed', output: reviewResult.summary };
       verification.reviewKey = reviewKey;
@@ -1980,7 +1997,7 @@ export class BossbenchRuntime {
         const previousFindings = this.previousFindings(task, revision);
         const scope = await reviewScope(candidate, previousFindings, revision, `Candidate lineage: expectedBase=${info.head}; baseCommit=${info.head}; primaryBaseCommit=${info.head}; sourceCommit=${candidateCommit}. The workspace HEAD is sourceCommit, the worker-created integration candidate directly on expectedBase. Review its change with git diff ${info.head}..${candidateCommit}; HEAD equalling sourceCommit is expected. The original accepted ticket delta is acceptedBaseCommit=${result.baseCommit} to acceptedSourceCommit=${result.sourceCommit}, prepared from primaryBaseCommit=${result.primaryBaseCommit ?? result.baseCommit}. Compare that accepted behavior with the candidate while preserving unrelated current-primary changes. These original source identifiers are evidence references, not the candidate's current baseline.`);
         const review = await this.agent(ctx, taskId, { role: 'reviewer', cwd: candidate, signal, outputSchema: REVIEW_SCHEMA, context: { previousFindings, description: task.description, plan: task.plan, baseCommit: info.head, primaryBaseCommit: info.head, expectedBase: info.head, sourceCommit: candidateCommit, acceptedBaseCommit: result.baseCommit, acceptedPrimaryBaseCommit: result.primaryBaseCommit ?? result.baseCommit, acceptedSourceCommit: result.sourceCommit, checks }, prompt: `Review the accepted result after clean integration onto a newer primary revision. Inspect read-only. Verify acceptance criteria and interactions with existing changes; do not change scope or infer new approval. ${REVIEW_GUIDANCE_PROMPT}\nAccepted change: ${result.baseCommit}..${result.sourceCommit}, now based on primaryBaseCommit=${info.head}.\n${scope}\nPlan: ${JSON.stringify(task.plan)}\nAccepted result: ${result.writtenResult}\nChecks: ${JSON.stringify(checks)}` });
-        const reviewed = parseReview(structuredOutput(review));
+        const reviewed = parseReview(structuredOutput(review), previousFindings, task.plan?.acceptanceCriteria.length);
         if (await this.git.changed(candidate) || await this.git.head(candidate) !== candidateCommit) throw new Error('Verification changed the integration candidate. Prepare new evidence before publication.');
         verification.review = { command: 'Independent integrated-result review', status: reviewed.passed ? 'passed' : 'failed', output: reviewed.summary };
         await managed.save();

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Task } from '../../contracts/src/index.js';
+import { activeReassessment } from '../../contracts/src/review.js';
 import { RepairDecision } from './recovery.js';
 
 export const REASSESSMENT_SCHEMA = {
@@ -9,6 +10,15 @@ export const REASSESSMENT_SCHEMA = {
     instructions:{type:['string','null']}, question:{type:['string','null']},
   },
 };
+export const REVIEW_REASSESSMENT_SCHEMA = {
+  ...REASSESSMENT_SCHEMA, required: [...REASSESSMENT_SCHEMA.required, 'completionTest'],
+  properties: {...REASSESSMENT_SCHEMA.properties, completionTest: { type: ['string','null'] }},
+};
+export function reviewCompletionTest(value: unknown) {
+  const checked = z.object({completionTest:z.string().trim().min(1)}).safeParse(value);
+  if (!checked.success) throw new Error('Boss must supply a concrete completion test before authorizing another review repair.');
+  return checked.data.completionTest;
+}
 export const parseReassessment = (value:unknown) => z.discriminatedUnion('status',[
   z.object({status:z.literal('repair'),summary:z.string().trim().min(1),instructions:z.string().trim().min(1),question:z.null()}),
   z.object({status:z.literal('needs-input'),summary:z.string().trim().min(1),instructions:z.string().trim().min(1).nullable(),question:z.string().trim().min(1)}),
@@ -16,7 +26,7 @@ export const parseReassessment = (value:unknown) => z.discriminatedUnion('status
 ]).parse(value);
 
 export function reassessmentDecision(task:Task):RepairDecision {
-  const assessment=task.automaticRepair?.reassessment;
+  const assessment=activeReassessment(task);
   return new RepairDecision({
     issue:assessment?.summary ?? 'Boss reassessment was interrupted before a repair approach was saved. The existing work is preserved.',
     resolution:assessment?.status==='needs-input'?'user':'agent',

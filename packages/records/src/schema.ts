@@ -5,6 +5,7 @@ import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts
 import { RepositoryError } from '../../git/src/index.js';
 import { presentationSchema } from '../../contracts/src/presentation.js';
 import { projectAgentOverridesSchema } from '../../contracts/src/agent-schema.js';
+import { reviewItemSchema } from '../../contracts/src/review.js';
 import { validateConversation } from './conversation.js';
 
 export const STATE_REF = 'refs/heads/bossbench/state';
@@ -87,6 +88,19 @@ export function validate(record: ProjectRecord): void {
 function validateReviewFinding(finding: ReviewFinding): void {
   if(!finding || typeof finding.issue!=='string' || !finding.issue.trim() || typeof finding.instructions!=='string' || !finding.instructions.trim() || !/^[a-f0-9]{64}$/.test(finding.snapshot))throw new RepositoryError('INVALID_RECORD','Review findings need a diagnosis, guidance and a revision fingerprint.');
   oid(finding.baseCommit);oid(finding.sourceCommit);oid(finding.reviewSourceCommit);
+  if (finding.items !== undefined && (!Array.isArray(finding.items) || finding.items.some(item => !reviewItemSchema.safeParse(item).success) ||
+    new Set(finding.items.map(item => item.id)).size !== finding.items.length))
+    throw new RepositoryError('INVALID_RECORD','Review items need distinct IDs, a criterion and a verification example.');
+  const assessment = finding.reassessment;
+  if (assessment) {
+    const partial = new Set(finding.items?.filter(item => item.status === 'partial').map(item => item.criterion));
+    if (!Array.isArray(assessment.criteria) || !assessment.criteria.length || assessment.criteria.some(criterion => !partial.has(criterion)) ||
+        !['pending','running','repair','needs-input','stop'].includes(assessment.status) ||
+        (['repair','needs-input','stop'].includes(assessment.status) && !assessment.summary?.trim()) ||
+        (assessment.status === 'repair' && (!assessment.completionTest?.trim() || !assessment.instructions?.trim())) ||
+        (assessment.status === 'needs-input' && !assessment.question?.trim()))
+      throw new RepositoryError('INVALID_RECORD','A review reassessment must retain its criteria, decision and authorized completion test.');
+  }
 }
 function validateAutomaticRepair(state:NonNullable<Task['automaticRepair']>):void {
   const invalid=()=>{throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded budgets and reassessment.');};
@@ -98,8 +112,8 @@ function validateAutomaticRepair(state:NonNullable<Task['automaticRepair']>):voi
   if(state.kind==='setup' && !state.setup)invalid();
   if(state.kind==='review' && !state.review)invalid();
   if(state.review) {
-    const {findings,stalled}=state.review;
-    if(!Array.isArray(findings) || !findings.length || (stalled!==undefined && typeof stalled!=='boolean'))invalid();
+    const {findings,stalled,exhausted}=state.review;
+    if(!Array.isArray(findings) || !findings.length || (stalled!==undefined && typeof stalled!=='boolean') || (exhausted!==undefined && typeof exhausted!=='boolean'))invalid();
     findings.forEach(validateReviewFinding);
   }
   if(assessment) {

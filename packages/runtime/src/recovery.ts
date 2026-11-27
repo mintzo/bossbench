@@ -1,5 +1,6 @@
 import type { CheckResult, CommandSpec, RecoveryGuidance, ReviewFinding, ReviewRevision, Task, TaskRecovery } from '../../contracts/src/index.js';
 import type { ReviewProgress } from './review.js';
+import { activeReassessment, type ReviewItem } from '../../contracts/src/review.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 import { PreparationFailure } from './preparation.js';
 
@@ -23,11 +24,12 @@ export class EvidenceFailure extends CheckFailure {
 export const isEvidenceFailure = (details: string): boolean => /^(Review preview could not start|Review capture failed):/.test(details);
 export class ReviewFailure extends Error {
   constructor(message:string,readonly sourceTree:string,readonly writtenResult?:string,readonly guidance?:RecoveryGuidance,
-    readonly revision?: ReviewRevision & { snapshot: string }, readonly progress?: ReviewProgress | null) { super(message); }
+    readonly revision?: ReviewRevision & { snapshot: string }, readonly progress?: ReviewProgress | null, readonly items?: ReviewItem[]) { super(message); }
   get finding(): ReviewFinding | undefined {
     if (!this.revision) return;
     const issue = this.guidance?.issue || this.message.replace(/^(Review needs changes|Integrated result needs changes):\s*/i, '');
-    return { ...this.revision, issue, instructions: this.guidance?.repairInstructions || this.guidance?.userRequest || issue };
+    const instructions = this.guidance?.repairInstructions || this.guidance?.userRequest || issue;
+    return { ...this.revision, issue, instructions, ...(this.items ? {items:this.items} : {}) };
   }
 }
 export class SetupRepairDecision extends Error {
@@ -60,12 +62,12 @@ function classifyRecovery(task:Task,details:string,error?:unknown,recordedTimeou
   // failure from the runtime can restrict the offered recovery actions.
   const reviewResolution=error instanceof ReviewFailure?error.guidance?.resolution:task.intervention?.prompt===details?task.intervention.recovery?.guidance?.resolution:undefined;
   const classifiedReview=reviewResolution && /^(Review needs changes|Integrated result needs changes):/i.test(details);
-  const assessed=/^Repair reassessment:/.test(details) && task.automaticRepair?.reassessment;
+  const assessed=/^Repair reassessment:/.test(details) && activeReassessment(task);
   const evidence = isEvidenceFailure(details);
   const control = classifiedReview || assessed || evidence || /^(Required checks failed|Integration checks failed|Evidence capture failed)/i.test(details) ? '' : details.split('\n')[0]!;
   const blocked = task.operation?.appliedCommit || /already applied|process.*(running|owns|ownership|stopped)|resources.*reserved|uncommitted changes.*checkout|checkout.*uncommitted|Sign in|authenticat|permission|sandbox|not installed|not ready|prerequisite|dependency.*(recover|present|verified)/i.test(control);
   if (blocked) return {kind:'blocked',summary:'Resolve the issue below, then continue from the saved work. Agent repair cannot change permissions or overwrite your checkout.',details,actions:['resume']};
-  if(assessed)return {kind:'agent',summary:task.automaticRepair!.reassessment!.summary ?? 'Boss reassessment needs recovery.',details,actions:['repair','resume']};
+  if(assessed)return {kind:'agent',summary:assessed.summary ?? 'Boss reassessment needs recovery.',details,actions:['repair','resume']};
   const timeout = error instanceof CheckFailure ? error.checks.find(check=>check.status==='failed' && check.timeoutMs)?.timeoutMs : Number.isFinite(recordedTimeout) && recordedTimeout!>0 ? recordedTimeout : undefined;
   if (timeout || (!(error instanceof CheckFailure) && /Command timed out/i.test(details))) {
     const seconds = details.match(/Command timed out after ([\d.]+)s/);

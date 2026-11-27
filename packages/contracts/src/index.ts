@@ -1,3 +1,5 @@
+import type { ReviewItem } from './review.js';
+
 export type ProviderId = 'fake' | 'codex' | 'claude';
 export interface AgentConfig { provider: ProviderId; model?: string; effort?: string }
 export type ProjectAgentRole = 'boss' | 'planning' | 'coding';
@@ -36,6 +38,8 @@ export interface RecoveryGuidance { issue: string; impact?: string; userRequest:
 export interface ReviewRevision { baseCommit: string; sourceCommit: string; reviewSourceCommit: string }
 export interface ReviewFinding extends ReviewRevision {
   issue: string; instructions: string; snapshot: string;
+  items?: ReviewItem[];
+  reassessment?: RepairReassessment & { criteria: number[]; completionTest?: string };
 }
 export interface RepairReassessment {
   status: 'pending' | 'running' | 'repair' | 'needs-input' | 'stop';
@@ -123,7 +127,7 @@ export interface Task {
     phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled';
     /** Selects the current progress display, without resetting either budget. */
     kind?: 'setup' | 'verification' | 'review';
-    review?: { findings: ReviewFinding[]; stalled?: boolean };
+    review?: { findings: ReviewFinding[]; stalled?: boolean; exhausted?: boolean };
     setup?: { attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
     reassessment?: RepairReassessment;
   };

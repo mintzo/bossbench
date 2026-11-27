@@ -23,6 +23,7 @@ export function RecoveryPanel({ task, busy, onResolve, onActivity }: Props) {
   const hasRepair = options.some(option => option.action === 'repair');
   const inactive = task.intervention?.kind === 'recovery' && !['blocked', 'failed', 'interrupted'].includes(task.execution);
   const stop = repairStopReason(task);
+  const reviewItems = recovery.reviewFinding?.items?.filter(item => item.status !== 'resolved');
   const input = <label className="recovery-input">
     {requiresAnswer ? requested || 'What should the agent do next?' : 'Instructions for the repair'}
     <textarea rows={2} value={instructions} maxLength={20000} required={requiresAnswer} disabled={busy || inactive}
@@ -54,6 +55,8 @@ export function RecoveryPanel({ task, busy, onResolve, onActivity }: Props) {
     <details className="recovery-details">
       <summary>View technical details</summary>
       <div className="recovery-report">
+        {!!reviewItems?.length && <div><h3>Blocking review findings</h3><ul>{reviewItems.map(item =>
+          <li key={item.id}><strong>{item.id}</strong> · {item.issue}<p>{item.example}</p></li>)}</ul></div>}
         {issue !== recovery.details && <div><h3>Reported issue</h3><p>{issue}</p></div>}
         {recovery.guidance?.repairInstructions && <div><h3>Proposed repair</h3><p>{recovery.guidance.repairInstructions}</p></div>}
         {stop && <div><h3>Why the agent stopped</h3><p>{stop}</p></div>}

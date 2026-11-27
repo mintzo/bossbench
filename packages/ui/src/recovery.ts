@@ -1,8 +1,9 @@
 import type { Task, TaskRecovery } from '../../contracts/src/index';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index';
+import { activeReassessment } from '../../contracts/src/review';
 
 export function reassessingRepair(task:Task):boolean {
-  return !!task.repair?.automatic && ['pending','running'].includes(task.automaticRepair?.reassessment?.status ?? '');
+  return !!task.repair?.automatic && ['pending','running'].includes(activeReassessment(task)?.status ?? '');
 }
 export function repairProgress(task:Task):string {
   if(reassessingRepair(task))return 'Boss is reviewing the failed attempts and choosing the next step. Your existing work is preserved.';
@@ -14,7 +15,10 @@ export function repairProgress(task:Task):string {
 }
 export function repairStopReason(task:Task):string|undefined {
   const state=task.automaticRepair,budget=state?.kind==='setup'?state.setup:state;
-  if(state?.kind==='review')return state.review?.stalled ? 'The reviewer could not verify further progress on the reported defects.' : undefined;
+  if(state?.kind==='review') {
+    if (state.review?.exhausted) return 'Two more reviews reported partial progress on the same criterion after Boss revised the approach.';
+    return state.review?.stalled ? 'The reviewer could not verify further progress on the reported defects.' : undefined;
+  }
   if(budget?.stopped==='stalled')return 'Automatic repair stopped because the same failure recurred without a code change.';
   if(budget?.stopped==='limit')return `The worker used all ${budget.attempts} automatic ${state?.kind==='setup'?'setup':'verification'} repairs${state?.kind!=='setup' && state?.reassessment?.status==='repair'?', including the revised approach from Boss':''}. Choose how to continue.`;
   return undefined;

@@ -1,4 +1,5 @@
 import type { ProjectAgentRole, ProjectRecord, Task } from './index.js';
+import { activeReassessment } from './review.js';
 
 type ProjectAgents = Pick<ProjectRecord, 'defaults' | 'agentOverrides'>;
 type TaskAgentRole = Exclude<ProjectAgentRole, 'boss'>;
@@ -14,7 +15,7 @@ export function taskAgentConfiguration(project: ProjectAgents, task: Pick<Task, 
 /** The first expected agent for admission. Resuming a saved checkpoint can skip this phase. */
 export function nextTaskAgentRole(task: Task, integration = task.stage === 'applying'): TaskAgentRole {
   const repair = task.automaticRepair;
-  if (task.repair?.automatic && repair?.phase === (integration ? 'integration' : 'execution') && repair.reassessment?.status === 'pending') return 'planning';
+  if (task.repair?.automatic && repair?.phase === (integration ? 'integration' : 'execution') && activeReassessment(task)?.status === 'pending') return 'planning';
   if (!integration && !task.repair) {
     if (task.stage === 'validation') return 'planning';
     if (task.stage === 'planning' && task.evidence !== 'superseded' && task.runs.at(-1)?.role === 'reviewer') return 'planning';
