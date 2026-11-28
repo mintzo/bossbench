@@ -1,6 +1,10 @@
 <h1 align="center">
-  <img src="docs/assets/readme/bossbench.svg" alt="Bossbench — visual review for coding agents" width="100%">
+  <img src="docs/assets/readme/bossbench.svg" alt="Bossbench — mission control for coding agents" width="100%">
 </h1>
+
+<h2 align="center">Stop managing chats. Start managing agents.</h2>
+
+Boss is your AI project manager. Tell it what you want to build. It plans the work, delegates independent tasks to coding agents in parallel, and tracks them on one board. You can see who’s working and who needs an answer without babysitting a row of terminals.
 
 <p align="center">
   <a href="#run-locally"><img src="https://img.shields.io/badge/macOS-source_build-4659C9?style=flat&amp;logo=apple&amp;logoColor=white" alt="macOS source build"></a>
@@ -10,12 +14,10 @@
 
 <p align="center">
   <a href="#run-locally"><strong>Try the sample</strong></a> ·
-  <a href="#the-task-board">The task board</a> ·
+  <a href="docs/assets/readme/bossbench-walkthrough.mp4">Watch the one-minute tour</a> ·
   <a href="docs/GUIDE.md">User guide</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
-
-**See what your coding agent changed before you approve it.** Drag the divider across matching screenshots of the same view. Pin feedback to a spot that needs work, ask for another revision, or apply the result to your branch. Bossbench runs Codex and Claude Code tasks in Git worktrees on your Mac.
 
 <a href="docs/assets/readme/before-and-after.gif">
   <picture>
@@ -24,7 +26,7 @@
   </picture>
 </a>
 
-*Two revisions of a sample newsletter signup, recorded in the Review tab.* [View the full review screen](docs/assets/readme/review.webp)
+**See what changed before you approve it.** Here, the worker redesigned a newsletter signup. Drag the divider in **Review** to compare the two captures, pin feedback to the part you want changed, or approve the revision for your branch. [View the full review screen](docs/assets/readme/review.webp)
 
 ## Run locally
 
@@ -37,8 +39,8 @@ npm ci
 npm run dev
 ```
 
-1. Select **Try the sample**, then **Add task**.
-2. Enter “Add a newsletter signup. Ask me which accent color to use.” Select **Start task**, then pick a color when Boss asks.
+1. Select **Try the sample**, then **Talk to Boss**.
+2. Send “Add a newsletter signup. Ask me which accent color to use.” Boss creates the task. Answer the color question on the board to let the worker continue.
 3. Open the result’s **Review** tab and check the verification results. Choose **Request changes** for another revision or **Approve & apply** to commit the accepted change to the sample’s primary branch.
 
 To run the same workflow from the terminal, use `npm run demo` after installation. To work on your own code, choose **Connect a project**, select a Git repository with at least one commit, and use an authenticated Codex or Claude Code connection.
@@ -47,12 +49,20 @@ To get a comparison on your own task, ask the worker to capture the same view at
 
 ## The task board
 
-Describe an outcome to Boss and follow the work on one board. In the Fieldnotes sample below, one worker is running checks, a second task needs a color decision, and the first signup change has already landed on `main`.
+Routine work moves on its own. In this sample, one worker is checking the signup while another task waits for a color choice. Answer **Green** on the card and that task resumes. For a larger feature, Boss tracks dependencies and can bring several tickets back for one approval.
+
+The **Event stream** shows what just happened across the board. Open **View activity** on a card to see the current command, how long it has been running, and the worker’s latest update.
 
 [![Bossbench board for the Fieldnotes sample. One task is running checks, another asks which accent color to use, and a third has been applied to main.](docs/assets/readme/board.webp)](docs/assets/readme/board.webp)
 
-- **Give Boss context.** Mention a file, task, or saved decision with `@` in project chat. Turn the discussion into a backlog task or start work from the conversation.
-- **Split a larger change.** Boss can delegate independent tickets, track their dependencies, and assemble them into one result for you to review.
-- **Keep the handoff with the code.** Task history, decisions, and review artifacts live on the separate `bossbench/state` branch. Export a project bundle to bring that history to another machine.
+## What you control
 
-See the [user guide](docs/GUIDE.md) for project setup, agent settings, and recovery. For development, start with [build and verification](docs/GUIDE.md#build-and-verify) or the [architecture decisions](docs/adr).
+- **Your code.** Workers start from a local commit and make changes in separate worktrees. You decide which revision gets applied to your primary branch. Task history, decisions, and review artifacts travel with the repository on `bossbench/state`.
+- **Your models.** Use your own authenticated Codex or Claude Code connection. In **Project settings → Agents**, choose a provider, model, and effort for each role. The chosen provider processes the prompts and project context sent to it. [Provider and permission details](docs/adr/006-provider-portability.md)
+- **Your resources.** Cap concurrent jobs per project, per provider, or across your Mac. Give tasks that share a test database the same resource key so they take turns. The **Intelligence** tab breaks down elapsed time and available token usage by role and run.
+
+## Development and feedback
+
+Trying Bossbench on a real project? Tell us what you delegated, when you had to step in, and whether the evidence was enough to approve the change. [Share workflow feedback](https://github.com/mintzo/bossbench/issues/new?template=workflow-feedback.md)
+
+Bossbench currently runs from source on macOS. See the [release readiness notes](docs/LOCAL_RELEASE.md) for installer and licensing plans, the [user guide](docs/GUIDE.md) for setup and recovery, and the [contributing guide](CONTRIBUTING.md) to work on the project.
