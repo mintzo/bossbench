@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 232" role="img" aria-labelledby="title desc">
   <title id="title">Bossbench</title>
-  <desc id="desc">Visual review for coding agents. A plan branches into parallel workers and comes back together for review.</desc>
+  <desc id="desc">Mission control for coding agents. A plan branches into parallel workers and comes back together for review.</desc>
   <style>
     @media (max-width: 520px) {
       .wordmark { transform: translate(-20px, -38px) scale(1.38) }
@@ -39,7 +39,7 @@
     </g>
     <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
       <text x="122" y="115" fill="#f4f6ff" font-size="67" font-weight="700" letter-spacing="-3.8">bossbench<tspan fill="#a2aeff">.</tspan></text>
-      <text x="50" y="168" fill="#d4ddf2" font-size="25">Visual review for coding agents</text>
+      <text x="50" y="168" fill="#d4ddf2" font-size="25">Mission control for coding agents</text>
     </g>
   </g>
 
@@ -63,9 +63,9 @@
       </g>
     </g>
     <g class="workflow-labels" fill="#cbd6f0" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14" text-anchor="middle">
-      <text x="609" y="200">Plan</text>
-      <text x="771" y="200">Workers</text>
-      <text x="948" y="200">Review</text>
+      <text x="609" y="200">Boss plans</text>
+      <text x="771" y="200">Agents build</text>
+      <text x="948" y="200">You review</text>
     </g>
   </g>
 </svg>
