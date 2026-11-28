@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 232" role="img" aria-labelledby="title desc">
+  <title id="title">Bossbench</title>
+  <desc id="desc">Visual review for coding agents. A plan branches into parallel workers and comes back together for review.</desc>
+  <style>
+    @media (max-width: 520px) {
+      .wordmark { transform: translate(-20px, -38px) scale(1.38) }
+      .workflow { transform: translate(315px, 14px) scale(.72) }
+      .workflow-labels { display: none }
+    }
+  </style>
+  <defs>
+    <linearGradient id="canvas" x2="1" y2="0" gradientUnits="objectBoundingBox">
+      <stop stop-color="#121b32"/>
+      <stop offset="1" stop-color="#202e51"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#879dff"/>
+      <stop offset=".65" stop-color="#546cf5"/>
+      <stop offset="1" stop-color="#4055d4"/>
+    </linearGradient>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#95afff" opacity=".25"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".25" stop-color="white"/>
+    </linearGradient>
+    <mask id="grid-fade"><rect x="510" width="570" height="232" fill="url(#fade)"/></mask>
+  </defs>
+
+  <rect width="1080" height="232" rx="18" fill="url(#canvas)"/>
+  <rect x="510" width="570" height="232" rx="18" fill="url(#grid)" mask="url(#grid-fade)"/>
+
+  <g class="wordmark">
+    <g transform="translate(48 62)">
+      <rect width="58" height="59" rx="16" fill="url(#mark)"/>
+      <path fill="#fff" fill-rule="evenodd" d="M15 11h7v16c2.5-2.6 5.5-3.7 9.4-3.7 8.3 0 14.1 6.1 14.1 14.5 0 8.3-6.2 14.2-14.7 14.2-3.9 0-7.1-1.4-9.3-4v3.2H15zm15.3 18.6c-4.8 0-8.3 3.6-8.3 8.2 0 4.7 3.5 8.1 8.3 8.1 4.7 0 8.1-3.4 8.1-8.1 0-4.8-3.4-8.2-8.1-8.2z"/>
+      <circle cx="45" cy="13" r="4.4" fill="#fff"/>
+    </g>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+      <text x="122" y="115" fill="#f4f6ff" font-size="67" font-weight="700" letter-spacing="-3.8">bossbench<tspan fill="#a2aeff">.</tspan></text>
+      <text x="50" y="168" fill="#d4ddf2" font-size="25">Visual review for coding agents</text>
+    </g>
+  </g>
+
+  <g class="workflow">
+    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M553 108h88c31 0 36-44 68-44h127c34 0 39 44 71 44h74" stroke="#9aabff"/>
+      <path d="M608 108h33c31 0 36 44 68 44h127c34 0 39-44 71-44h38" stroke="#70d0d5"/>
+      <path d="M563 108h44m340 0h36" stroke="#dce3ff"/>
+      <circle cx="609" cy="108" r="9" fill="#253458" stroke="#dce3ff"/>
+      <g transform="translate(771 64)" stroke="#b8c4ff">
+        <rect x="-22" y="-17" width="44" height="34" rx="9" fill="#2c3965"/>
+        <path d="m-7-5-5 5 5 5m13-10 5 5-5 5" stroke-width="2.3"/>
+      </g>
+      <g transform="translate(771 152)" stroke="#93e0e0">
+        <rect x="-22" y="-17" width="44" height="34" rx="9" fill="#204550"/>
+        <path d="m-7-5-5 5 5 5m13-10 5 5-5 5" stroke-width="2.3"/>
+      </g>
+      <g transform="translate(948 108)" stroke="#a1e6c8">
+        <circle r="18" fill="#244841"/>
+        <path d="m-7 0 5 5 9-10" stroke-width="2.7"/>
+      </g>
+    </g>
+    <g class="workflow-labels" fill="#cbd6f0" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="14" text-anchor="middle">
+      <text x="609" y="200">Plan</text>
+      <text x="771" y="200">Workers</text>
+      <text x="948" y="200">Review</text>
+    </g>
+  </g>
+</svg>
