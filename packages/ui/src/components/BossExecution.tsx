@@ -49,14 +49,20 @@ export interface BossActionControls {
   onOpenArchives?: () => void;
   onUndoAction?: (eventId: string) => void;
 }
-export function BossExecution({ events, project, busy, onOpenTask, onReviewActions, onUndoAction, onOpenArchives }: BossActionControls & {
-  events: BossExecutionEvent[]; project: ProjectView; busy: boolean; onOpenTask: (id: string) => void;
+export function BossExecution({ events, pending, project, busy, onOpenTask, onReviewActions, onUndoAction, onOpenArchives }: BossActionControls & {
+  events: BossExecutionEvent[]; pending: boolean; project: ProjectView; busy: boolean; onOpenTask: (id: string) => void;
 }) {
   if (!events.length) return null;
   const waiting = events.filter(event => event.status === 'awaiting-approval');
   const complete = events.filter(event => event.status === 'succeeded').length;
-  return <section className="boss-execution" aria-label="Execution activity">
-    <header><Icon name="terminal" size={14}/><h4>Execution activity</h4><small>{complete}/{events.length} completed</small></header>
+  const inProgress = pending || waiting.length > 0 || events.some(event => event.status === 'running');
+  return <details className="boss-execution" aria-label="Execution activity" open={inProgress}>
+    <summary aria-disabled={inProgress || undefined} tabIndex={inProgress ? -1 : undefined} onClick={event => {
+      if (inProgress) event.preventDefault();
+    }}>
+      <Icon name="terminal" size={14}/><strong>Execution activity</strong><small>{complete}/{events.length} completed</small>
+      {!inProgress && <Icon name="chevron" size={13}/>}
+    </summary>
     <ol>{events.map(event => {
       const revision = project.tasks.find(task => task.id === event.taskIds[0])?.revision;
       const undo = event.undo && event.status === 'succeeded' && revision === event.undo.revision;
@@ -76,5 +82,5 @@ export function BossExecution({ events, project, busy, onOpenTask, onReviewActio
       <button disabled={busy} onClick={() => onReviewActions(waiting[0].turnId, false)}>Decline</button>
       <button className="primary-button" disabled={busy} onClick={() => onReviewActions(waiting[0].turnId, true)}>Approve {waiting.length === 1 ? 'action' : `${waiting.length} actions`}</button>
     </div>}
-  </section>;
+  </details>;
 }

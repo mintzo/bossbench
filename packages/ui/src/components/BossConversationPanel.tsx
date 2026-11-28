@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BossChatTurn, BossExecutionEvent, BossThread, ProjectView, ProviderStatus } from '../../../contracts/src/index';
 import { projectAgentConfiguration } from '../../../contracts/src/agents';
 import { bossThreadMessages, bossThreads, groupBossMessages, DEFAULT_BOSS_THREAD } from '../../../domain/src/boss-context';
 import { providerNames, timeLabel } from '../model';
+import { motionTiming, useMotionAllowed } from '../motion';
 import { agentConfigurationIssue } from './AgentFields';
 import { BossActivity } from './BossActivity';
 import { BossComposer } from './BossComposer';
@@ -69,7 +70,7 @@ interface Props extends BossActionControls {
   onClose: () => void; onSettings: () => void; onOpenTask: (id: string) => void;
   onSend: (message: string) => Promise<boolean>; onRetry: (turnId: string) => void; onCancel: (turnId: string) => void;
   conversationId?: string; navigationVersion?: number; focusEventId?: string; onSelectConversation?: (id: string) => void; onNewConversation?: () => void;
-  expanded?: boolean; onToggleExpanded?: () => void; notifications?: React.ReactNode;
+  visible?: boolean; expanded?: boolean; onToggleExpanded?: () => void; notifications?: React.ReactNode;
   onOpenDecision?: (taskId: string, interventionId: string) => void;
   decisionControls?: React.ReactNode; onOpenTaskThread?: (taskId: string) => void; connected?: boolean; now?: number;
   findFiles?: (query: string) => Promise<string[]>;
@@ -96,7 +97,7 @@ export function BossConversationPanel(props: Props) {
     }}/>;
 }
 
-function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, expanded, onToggleExpanded,
+function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, onClose, onSettings, onOpenTask, onSend, onRetry, onCancel, visible = true, expanded, onToggleExpanded,
   notifications, decisionControls, navigationVersion, focusEventId, onOpenTaskThread, onOpenDecision, onOpenArchives, onSelectConversation, onNewConversation, onReviewActions, onUndoAction, now, connected = true, draft, setDraft, findFiles }: Props & {
   conversationId: string; draft: BossDraft; setDraft: (value: BossDraft) => void;
 }) {
@@ -107,6 +108,8 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
   const thread = useMemo(() => bossThreads(project).find(item => item.id === conversationId), [project, conversationId]);
   const task = project.tasks.find(item => item.id === thread?.taskId);
   const messages = useMemo(() => bossThreadMessages(project, conversationId), [project, conversationId]);
+  const previousMessages = useRef(messages);
+  const motionAllowed = useMotionAllowed();
   const { active, retryable } = conversationState(chat, conversationId);
   const configuration = projectAgentConfiguration(project, 'boss');
   const provider = providers.find(item => item.id === configuration.provider);
@@ -129,22 +132,40 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
     }
     return { turnsByMessage, eventsByTurn, activityVersion: version.join('/') };
   }, [chat, conversationId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!navigationVersion) return;
     setView('conversation');
     follow.current = !focusEventId;
     const frame = requestAnimationFrame(() => {
       const event = focusEventId && log.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(focusEventId)}"]`);
       if (event) {
+        const activity = event.closest('details');
+        if (activity) activity.open = true;
         event.scrollIntoView({ block: 'center' });
         event.focus({ preventScroll: true });
       } else input.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [navigationVersion, focusEventId]);
-  useEffect(() => {
-    if (messages.length && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [view, messages.length, active?.status, retryable?.id, activityVersion]);
+  useLayoutEffect(() => {
+    const previous = previousMessages.current;
+    previousMessages.current = messages;
+    if (!visible || !motionAllowed || !log.current || messages === previous) return;
+    const existingIds = new Set(previous.map(message => message.id));
+    for (const message of messages) {
+      if (existingIds.has(message.id)) continue;
+      const bubble = log.current.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
+      if (!bubble) continue;
+      const offset = message.role === 'user' ? 4 : -4;
+      bubble.animate([
+        { transform: `translate(${offset}px, 8px) scale(.985)`, opacity: 0 },
+        { transform: 'none', opacity: 1 },
+      ], { ...motionTiming(bubble, 'action'), fill: 'backwards' }).id = 'chat-message-enter';
+    }
+  }, [messages, motionAllowed, visible]);
+  useLayoutEffect(() => {
+    if (visible && messages.length && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [visible, view, messages.length, active?.status, retryable?.id, activityVersion]);
   const select = (id: string) => { setView('conversation'); onSelectConversation?.(id); };
   const suggest = (value: string) => { setDraft({ text: value, mentions: [] }); input.current?.focus(); };
   return <section className="boss-panel" aria-label="Talk to Boss" data-state={state}>
@@ -186,7 +207,8 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
           {entry.role === 'user' && turnsByMessage.get(entry.id)?.map(turn => {
             const activity = eventsByTurn.get(turn.id) ?? [];
             return <React.Fragment key={turn.id}>
-              <BossExecution events={activity} project={project} busy={busy} onOpenTask={onOpenTask} onReviewActions={onReviewActions} onUndoAction={onUndoAction} onOpenArchives={onOpenArchives}/>
+              <BossExecution events={activity} pending={active?.id === turn.id || (turn.status === 'cancelled' && !turn.finishedAt)}
+                project={project} busy={busy} onOpenTask={onOpenTask} onReviewActions={onReviewActions} onUndoAction={onUndoAction} onOpenArchives={onOpenArchives}/>
               <BossTurnStatus turn={turn} executing={activity.some(event => event.status === 'running')} busy={busy} retryable={retryable?.id === turn.id} onRetry={onRetry} onCancel={onCancel}/>
             </React.Fragment>;
           })}

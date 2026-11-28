@@ -26,6 +26,16 @@ try {
     if (await launcher.getAttribute('aria-expanded') !== 'true') await launcher.click();
     await expect(dock()).toBeVisible();
   };
+  const observeMessageEntrances = () => dock().evaluate(panel => {
+    const observer = new MutationObserver(() => {
+      for (const message of panel.querySelectorAll<HTMLElement>('[data-message-id]')) {
+        if (message.getAnimations().some(animation => animation.id === 'chat-message-enter')) {
+          message.dataset.chatAnimated = 'true';
+        }
+      }
+    });
+    observer.observe(panel, { childList: true, subtree: true });
+  });
   const send = async (message?: string) => {
     const before = (await project()).conversation?.messages.filter(message => message.role === 'user').length || 0;
     if (message !== undefined) await page.getByLabel('Message Boss', { exact: true }).fill(message);
@@ -77,10 +87,20 @@ try {
   await expect(page.locator('#boss-dock')).toHaveAttribute('data-layout', 'expanded');
   await dock().getByRole('button', { name: 'Restore docked panel' }).click();
   await capture('01-project-conversation');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await observeMessageEntrances();
   const preference = 'I prefer a calm **blue** accent.\n\n- Keep `npm start` simple.\n\n[Style guide](https://example.org/guide)';
   await send(preference);
+  for (const name of ['Your message', 'Boss reply']) {
+    await expect(dock().getByRole('article', { name })).toHaveAttribute('data-chat-animated', 'true');
+  }
   assert.equal((await project()).tasks.length, 0, 'Ordinary conversation must not create work');
   await capture('02-conversation-without-tasks');
+  const views = dock().getByRole('group', { name: 'Boss views' });
+  await views.getByRole('button', { name: 'Activity', exact: true }).click();
+  await views.getByRole('button', { name: 'Conversation', exact: true }).click();
+  await expect(dock().getByRole('article')).toHaveCount(2);
+  await expect(dock().locator('[data-chat-animated]')).toHaveCount(0);
   await dock().getByRole('button', { name: 'Collapse Boss panel' }).click();
   await open();
   await expect(dock().getByRole('article', { name: 'Your message' }).getByText(preference, { exact: true })).toBeVisible();
@@ -93,7 +113,11 @@ try {
   assert.deepEqual((await project()).agentOverrides, agentOverrides, 'Restart preserves the role-specific project agents');
   await open();
   await expect(dock().getByRole('article', { name: 'Your message' }).getByText(preference, { exact: true })).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await observeMessageEntrances();
   const recalled = await send('What color did I mention?');
+  await expect(dock().locator('[data-chat-animated]')).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   assert.match(recalled.content, /blue/i, 'Follow-up must use the conversation saved before restart');
   const formatted = dock().locator(`[data-message-id="${recalled.id}"]`);
   await expect(formatted.locator('.chat-markdown strong')).toHaveText('blue');
@@ -171,13 +195,23 @@ try {
   await capture('05-boss-activity');
   await card.getByRole('button', { name: 'Ask Boss', exact: true }).click();
   await send('Rename this task to Alpha review');
-  await dock().getByRole('button', { name: 'Undo edit' }).click();
+  const editActivity = dock().locator('.boss-execution').filter({ hasText: 'Update task details' });
+  await expect(editActivity).toHaveJSProperty('open', false);
+  const undoEdit = editActivity.getByRole('button', { name: 'Undo edit' });
+  await expect(undoEdit).toBeHidden();
+  await editActivity.locator('summary').press('Enter');
+  await expect(undoEdit).toBeVisible();
+  await undoEdit.click();
   await expect.poll(async () => (await project()).tasks.find(task => task.id === createdId)?.title).toBe(created.title);
-  await send('Archive this task');
-  await expect(dock().getByRole('button', { name: 'Approve action' })).toBeVisible();
+  await expect(editActivity.getByText('Undone', { exact: true })).toBeVisible();
+  const archiveReply = await send('Archive this task');
+  const archiveActivity = dock().locator('.boss-execution').filter({ hasText: 'Archive task' });
+  await expect(archiveActivity).toHaveJSProperty('open', true);
+  await expect(archiveActivity.getByRole('button', { name: 'Approve action' })).toBeVisible();
   assert.ok((await project()).tasks.some(task => task.id === createdId));
-  await dock().getByRole('button', { name: 'Decline' }).click();
-  await expect(dock().getByRole('button', { name: 'Approve action' })).toHaveCount(0);
+  await archiveActivity.getByRole('button', { name: 'Decline' }).click();
+  await expect(archiveActivity).toHaveJSProperty('open', false);
+  await expect(dock().locator(`[data-message-id="${archiveReply.id}"]`)).toBeVisible();
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const distinctRuns = new Set((await project()).conversation!.runs.map(run => run.id)).size;
@@ -205,6 +239,7 @@ try {
   await app.close(); app = undefined;
   const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Project settings save role-specific agents through the desktop bridge and preserve them after restart', 'Talk to Boss uses the configured Boss agent and has no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task details and the editable conversation stay visible together', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'Resize, expand, history and contextual task resumption', 'Structured edit undo and archive approval', 'Intervention notification and recorded decision', 'No real model inference used'], completed };
   report.checks.push('Keyboard and mouse mention selections show names in reopened drafts and send the selected references');
+  report.checks.push('New user and Boss messages animate once and respect reduced motion', 'Completed execution activity collapses, reopens with the keyboard, and stays open for pending approvals');
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ directory, screenshots, checks: report.checks }, null, 2));
 } catch (error) {
