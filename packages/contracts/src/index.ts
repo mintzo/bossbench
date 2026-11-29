@@ -32,20 +32,21 @@ export interface AgentRunResponse { text: string; structured?: unknown; usage?: 
 export interface AgentAdapter { id: ProviderId; supportsWorkerSessions?: boolean; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
-export const RECOVERY_ACTIONS = ['repair', 'extend-timeout', 'resume', 'rebuild-workspace'] as const;
+export const RECOVERY_ACTIONS = ['repair', 'extend-timeout', 'resume', 'rebuild-workspace', 'defer-review'] as const;
 export type RecoveryAction = typeof RECOVERY_ACTIONS[number];
 export const AUTOMATIC_REPAIR_LIMIT = 2;
 export const REASSESSED_REPAIR_LIMIT = 4;
-export interface RecoveryGuidance { issue: string; impact?: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
+export interface RecoveryGuidance { issue: string; impact?: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string; suggestedAnswers?: string[] }
 export interface ReviewRevision { baseCommit: string; sourceCommit: string; reviewSourceCommit: string }
 export interface ReviewFinding extends ReviewRevision {
   issue: string; instructions: string; snapshot: string;
   items?: ReviewItem[];
   reassessment?: RepairReassessment & { criteria: number[]; completionTest?: string };
 }
+export interface DeferredReview { finding: ReviewFinding; report: string }
 export interface RepairReassessment {
   status: 'pending' | 'running' | 'repair' | 'needs-input' | 'stop';
-  summary?: string; instructions?: string; question?: string;
+  summary?: string; instructions?: string; question?: string; suggestedAnswers?: string[];
 }
 export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked' | 'workspace'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance; reviewFinding?: ReviewFinding }
 export interface AnswerChoiceDetail { answer: string; description: string; mode: 'direct' | 'details' | 'confirm' }
@@ -67,7 +68,7 @@ export interface ResultManifest {
   id: string; taskId: string; ticketId: string; runId: string; sourceCommit: string; baseCommit: string;
   /** Retained preview snapshot. Only sourceCommit is eligible for integration. */
   reviewSourceCommit?: string;
-  summary: string; writtenResult: string; checks: CheckResult[]; artifacts: Artifact[];
+  summary: string; writtenResult: string; deferredReview?: DeferredReview; checks: CheckResult[]; artifacts: Artifact[];
   acceptance?: { criterion: string; evidence?: string }[];
   presentation?: ResultPresentation;
   createdAt: string; preview?: { url?: string; status: 'ready' | 'stopped' | 'failed' | 'starting'; message?: string };
@@ -119,7 +120,7 @@ export interface Task {
   decision: 'none' | 'approved' | 'changes-requested' | 'completion-requested';
   attention: 'none' | 'question' | 'result-ready' | 'recovery';
   integration: 'none' | 'queued' | 'preparing' | 'applying' | 'applied' | 'failed';
-  plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string; interventionId?: string }[];
+  plan?: BossPlan; intervention?: Intervention; answers: { question: string; answer: string; interventionId?: string; recheckNote?: boolean }[];
   runs: RunRecord[]; result?: ResultManifest; operation?: IntegrationOperation; history: HistoryEntry[];
   timing?: TaskTiming;
   feedback?: string; acceptedResultId?: string;
@@ -130,6 +131,7 @@ export interface Task {
     phase: 'execution' | 'integration'; attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled';
     /** Selects the current progress display, without resetting either budget. */
     kind?: 'setup' | 'verification' | 'review';
+    deferredReview?: DeferredReview;
     review?: { findings: ReviewFinding[]; stalled?: boolean; exhausted?: boolean };
     setup?: { attempts: number; lastFailure: string; stopped?: 'limit' | 'stalled' };
     reassessment?: RepairReassessment;

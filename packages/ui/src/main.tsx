@@ -302,7 +302,7 @@ function App() {
     onAskBoss={() => askAboutTask(task.id)} onOpen={() => openTask(task.id, { originCard: task.id })}
     onOpenOverview={() => openTask(task.id, { tab: 'overview', originCard: task.id })} onOpenActivity={taskId => openTask(taskId, { tab: 'activity', originCard: task.id })} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onAnswer={answer => answerTask(task, answer)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
-    onRecover={action => recoverTask(task, action)}
+    onRecover={(action, instructions) => recoverTask(task, action, instructions)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
 
   const renderLane = (lane: typeof lanes[number]) => <div key={lane.id} data-column={lane.id}

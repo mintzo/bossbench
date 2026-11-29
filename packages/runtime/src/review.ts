@@ -3,6 +3,8 @@ import type { ReviewFinding, ReviewRevision } from '../../contracts/src/index.js
 import { reviewItemSchema } from '../../contracts/src/review.js';
 import { git } from '../../git/src/index.js';
 
+import { SUGGESTED_ANSWERS_PROMPT, SUGGESTED_ANSWERS_SCHEMA, suggestedAnswers } from './recovery.js';
+
 const progressValues = ['resolved', 'partial', 'stalled'] as const;
 export type ReviewProgress = typeof progressValues[number];
 
@@ -19,15 +21,15 @@ export const REVIEW_SCHEMA = {
     repairProgress: { anyOf: [{ type: 'null' }, { type: 'string', enum: progressValues }] },
     guidance: { anyOf: [
       { type: 'null' },
-      { type: 'object', additionalProperties: false, required: ['issue', 'impact', 'resolution', 'userRequest', 'repairInstructions'], properties: {
+      { type: 'object', additionalProperties: false, required: ['issue', 'impact', 'resolution', 'userRequest', 'repairInstructions', 'suggestedAnswers'], properties: {
         issue: { type: 'string' }, impact: { type: 'string' }, resolution: { type: 'string', enum: ['agent', 'user'] },
-        userRequest: { type: ['string', 'null'] }, repairInstructions: { type: ['string', 'null'] },
+        suggestedAnswers: SUGGESTED_ANSWERS_SCHEMA, userRequest: { type: ['string', 'null'] }, repairInstructions: { type: ['string', 'null'] },
       } },
     ] },
   },
 };
 
-export const REVIEW_GUIDANCE_PROMPT = `Return {passed:boolean,summary:string,findings:Array<{id:string,criterion:number,status:"new"|"partial"|"stalled"|"resolved",issue:string,example:string}>,repairProgress:null|"resolved"|"partial"|"stalled",guidance:null|{issue:string,impact:string,resolution:"agent"|"user",userRequest:string|null,repairInstructions:string|null}}. Also return verifiedCriteria as an array of {criterion,evidence}. Use one-based indices into the saved acceptance criteria and a short specific observation or measurement from this revision for each criterion you verified. Leave subjective or unverified criteria out. When passing, guidance=null. When failing, write issue as one short, plain-language sentence describing the main observed problem. Write impact as one short sentence explaining what this means for the user. Keep additional findings, evidence, and verification notes in summary and implementation advice in repairInstructions. Use resolution="agent" for implementation defects, missing regression tests, and incomplete plan steps that can be fixed within the existing scope and access. Provide concrete repairInstructions and userRequest=null; do not ask the owner to click Continue or approve routine work. Use resolution="user" only when evidence shows that a specific product decision, information, access, or human-only evidence is missing. userRequest must ask for that exact missing input and explain why the agent cannot proceed; repairInstructions may be null. Distinguish missing evidence from a proven defect. Do not invent manual work or waive verification on your own. Honor explicit user decisions that revise agent-planned checks; pending manual verification alone is not a defect when the user requested it. Still report implementation defects and failures in configured project checks. A user decision does not grant permissions or mean the result was accepted.`;
+export const REVIEW_GUIDANCE_PROMPT = `Return {passed:boolean,summary:string,findings:Array<{id:string,criterion:number,status:"new"|"partial"|"stalled"|"resolved",issue:string,example:string}>,repairProgress:null|"resolved"|"partial"|"stalled",guidance:null|{issue:string,impact:string,resolution:"agent"|"user",userRequest:string|null,repairInstructions:string|null,suggestedAnswers:string[]}}. Also return verifiedCriteria as an array of {criterion,evidence}. Use one-based indices into the saved acceptance criteria and a short specific observation or measurement from this revision for each criterion you verified. Leave subjective or unverified criteria out. When passing, guidance=null. When failing, write issue as one short, plain-language sentence describing the main observed problem. Write impact as one short sentence explaining what this means for the user. Keep additional findings, evidence, and verification notes in summary and implementation advice in repairInstructions. Use resolution="agent" for implementation defects, missing regression tests, and incomplete plan steps that can be fixed within the existing scope and access. Provide concrete repairInstructions and userRequest=null; do not ask the owner to click Continue or approve routine work. Use resolution="user" only when evidence shows that a specific product decision, information, access, or human-only evidence is missing. userRequest must ask for that exact missing input and explain why the agent cannot proceed; repairInstructions may be null. Distinguish missing evidence from a proven defect. Do not invent manual work or waive verification on your own. Honor explicit user decisions that revise agent-planned checks; pending manual verification alone is not a defect when the user requested it. Still report implementation defects and failures in configured project checks. A user decision does not grant permissions or mean the result was accepted. ${SUGGESTED_ANSWERS_PROMPT} For an agent-fixable review with multiple defects, you may suggest distinct repair priorities (for example, which behavior to fix first) for use only if automatic repair stalls. These suggestions never pause an automatic repair.`;
 
 // Accept older providers and retained fixtures that only return passed/summary.
 const reviewOutput = z.object({
@@ -36,8 +38,8 @@ const reviewOutput = z.object({
   verifiedCriteria: z.array(z.object({criterion:z.number().int().positive(), evidence:z.string().trim().min(1).max(1000)})).max(100).optional(),
   repairProgress: z.enum(progressValues).nullish(),
   guidance: z.union([
-    z.object({ issue: z.string().trim().min(1), impact: z.string().trim().optional(), resolution: z.literal('agent'), userRequest: z.null(), repairInstructions: z.string().trim().min(1) }).transform(value=>({...value,userRequest:''})),
-    z.object({ issue: z.string().trim().min(1), impact: z.string().trim().optional(), resolution: z.literal('user'), userRequest: z.string().trim().min(1), repairInstructions: z.string().trim().min(1).nullable() }).transform(value=>({...value,repairInstructions:value.repairInstructions ?? undefined})),
+    z.object({ issue: z.string().trim().min(1), impact: z.string().trim().optional(), resolution: z.literal('agent'), suggestedAnswers, userRequest: z.null(), repairInstructions: z.string().trim().min(1) }).transform(value=>({...value,userRequest:''})),
+    z.object({ issue: z.string().trim().min(1), impact: z.string().trim().optional(), resolution: z.literal('user'), suggestedAnswers, userRequest: z.string().trim().min(1), repairInstructions: z.string().trim().min(1).nullable() }).transform(value=>({...value,repairInstructions:value.repairInstructions ?? undefined})),
     z.object({ issue: z.string().trim().min(1), userRequest: z.string().trim().min(1), resolution: z.undefined().optional() }),
   ]).nullable().optional(),
 }).refine(value => !value.passed || !value.repairProgress || value.repairProgress === 'resolved', 'A passing review must resolve previous findings.');

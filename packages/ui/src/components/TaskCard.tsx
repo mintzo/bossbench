@@ -14,7 +14,7 @@ interface TaskCardProps {
   task: Task; project: ProjectView; children: Task[]; providers?: ProviderStatus[]; busy: boolean; archiving?: boolean; archiveError?: string; now: number; connected?: boolean;
   onAskBoss: () => void; onOpen: () => void; onOpenOverview?: () => void; onOpenActivity?: (taskId: string) => void; onComplete: () => void; onStart: () => void; onMoveToBacklog: () => void;
   onAnswer: (answer: string) => Promise<boolean>;
-  onRecover: (action: RecoveryAction) => Promise<boolean>;
+  onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>;
   onDrag: () => void; onDragEnd: () => void; onApprove: () => void; onRequestChanges: () => void; onArchive: () => void;
 }
 

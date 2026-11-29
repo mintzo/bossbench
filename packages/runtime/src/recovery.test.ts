@@ -49,7 +49,7 @@ class RepairProvider extends FakeAdapter {
       if(request.role==='integrator')return {text:'Repaired candidate',structured:{status:'integrated',commit:await git(request.cwd,['rev-parse','HEAD']),summary:'Repaired candidate',writtenResult:null,question:null}};
       if(!this.fix && request.context?.mode!=='setup-repair')return {text:'Repair was inconclusive',structured:{summary:'Repair was inconclusive',writtenResult:'The existing implementation is preserved; required verification must still pass.'}};
     }
-    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:this.reviewResolution?'The expected authentication repair is missing.':'The expected repair is missing.',guidance:this.reviewResolution?{issue:reviewGuidance.issue,resolution:this.reviewResolution,userRequest:this.reviewResolution==='user'?'Which authentication provider should this project use?':null,repairInstructions:this.reviewResolution==='agent'?'Create fixed.txt and verify the authentication regression.':null}:reviewGuidance}};
+    if(request.role==='reviewer' && this.reviewFinding && !await readFile(join(request.cwd,'fixed.txt')).catch(()=>undefined)) return {text:'Review needs a fix',structured:{passed:false,summary:this.reviewResolution?'The expected authentication repair is missing.':'The expected repair is missing.',guidance:this.reviewResolution?{issue:reviewGuidance.issue,resolution:this.reviewResolution,suggestedAnswers:this.reviewResolution==='user'?['Use the existing authentication provider.']:[],userRequest:this.reviewResolution==='user'?'Which authentication provider should this project use?':null,repairInstructions:this.reviewResolution==='agent'?'Create fixed.txt and verify the authentication regression.':null}:reviewGuidance}};
     return super.run(request);
   }
 }
@@ -200,9 +200,23 @@ describe('actionable task recovery',()=>{
   it('asks immediately when review identifies real missing input, and retains the question across restart',async()=>{
     provider.reviewFinding=true;provider.reviewResolution='user';
     let task=await create();expect(task.execution).toBe('blocked');expect(count('worker')).toBe(1);expect(count('boss')).toBe(1);
+    await expect(resolve(task,'defer-review')).rejects.toThrow(/not available/);
+    await expect(resolve(task,'repair','   ')).rejects.toThrow(/Choose an answer/);
     expect(task.automaticRepair).toBeUndefined();expect(task.intervention!.recovery!.guidance).toMatchObject({resolution:'user',userRequest:'Which authentication provider should this project use?'});
-    await restart();task=await current(task.id);expect(task.intervention!.recovery!.guidance!.userRequest).toContain('authentication provider');
-    task=await resolve(task,'repair','Use the existing authentication provider.');
+    await restart();task=await current(task.id);
+    const guidance = task.intervention!.recovery!.guidance!;
+    expect(guidance.userRequest).toContain('authentication provider');
+    expect(guidance.suggestedAnswers).toEqual(['Use the existing authentication provider.']);
+    // The selected answer resolves the product decision. A newly failing, repairable check needs no second click.
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['-e',"if(!require('node:fs').existsSync('regression.txt'))throw new Error('Missing regression fixture')"]}]}});
+    provider.onRepair = async request => {
+      if (!(request.context?.repair as Task['repair'])?.automatic) return;
+      provider.fix=false;
+      await writeFile(join(request.cwd,'regression.txt'),'covered');
+      await git(request.cwd,['add','regression.txt']);await git(request.cwd,[...identity,'commit','-m','Add the regression fixture']);
+    };
+    task=await resolve(task,'repair',guidance.suggestedAnswers![0]);
+    expect(count('worker')).toBe(3);
     expect(task.stage,task.intervention?.prompt).toBe('results');expect(task.answers.at(-1)).toMatchObject({answer:'Use the existing authentication provider.'});
     expect(provider.requests.findLast(run=>run.role==='reviewer')!.context!.previousFindings).toMatchObject([{issue:reviewGuidance.issue}]);
   },60000);
@@ -234,7 +248,7 @@ describe('actionable task recovery',()=>{
 
   it('stops early when a repair makes no code progress and supports cancellation during repair',async()=>{
     provider.fix=false;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[check]}});
-    const stalled=await create();expect(stalled.automaticRepair).toMatchObject({attempts:1,stopped:'stalled'});expect(count('worker')).toBe(2);
+    const stalled=await create();await expect(resolve(stalled,'defer-review')).rejects.toThrow(/not available/);expect(stalled.automaticRepair).toMatchObject({attempts:1,stopped:'stalled'});expect(count('worker')).toBe(2);
     let started=false;
     provider.onRepair=async request=>{started=true;await new Promise<void>((_resolve,reject)=>{const abort=()=>reject(new Error('Run interrupted.'));request.signal?.addEventListener('abort',abort,{once:true});if(request.signal?.aborted)abort();});};
     const snapshot=await send({type:'createTask',projectId:project.id,description:'Add another blue signup.',start:true});const id=snapshot.projects[0]!.tasks.at(-1)!.id;
@@ -372,10 +386,33 @@ describe('actionable task recovery',()=>{
     expect(repairs[3]!.prompt).toContain(completionTest);
     expect(repairs[3]!.prompt).toContain(failingExample);
     expect(repairs[4]!.prompt).toContain(completionTest);
-    await restart();task=await current(task.id);
+    // Upgrade a review that was already waiting with the two legacy buttons.
+    await runtime.shutdown();
+    const store = new RecordsStore(project.repositoryPath, join(root,'records-fixture'));
+    const record = (await store.load())!;
+    record.tasks.find(item=>item.id===task.id)!.intervention!.recovery!.actions = ['repair','resume'];
+    record.revision++;
+    await store.save(record,'Retain a review created before deferrals');
+    runtime = new BossbenchRuntime({dataDirectory:root,adapters:[provider]});
+    await runtime.initialize();
+    task=await current(task.id);
     expect(task.automaticRepair?.review?.findings[2]?.reassessment).toMatchObject({status:'repair',criteria:[1],completionTest});
     expect(task.automaticRepair?.review?.exhausted).toBe(true);
     expect(task.automaticRepair?.attempts).toBe(0);
+    const review = task.intervention!.recovery!;
+    expect(review.actions).toContain('defer-review');
+    task = await resolve(task,'defer-review');
+    expect(task.stage,task.intervention?.prompt).toBe('results');
+    expect(task.result!.sourceCommit).toBe(review.reviewFinding!.sourceCommit);
+    expect(task.result!.deferredReview?.finding).toMatchObject({issue:review.guidance!.issue,items:review.reviewFinding!.items});
+    expect(task.result!.writtenResult).toContain(review.guidance!.issue);
+    expect(task.result!.checks.at(-1)).toMatchObject({command:'Independent agent review',status:'failed',output:task.result!.deferredReview!.report});
+    expect(task.decision).toBe('none');
+    expect(task.acceptedResultId).toBeUndefined();
+    expect(count('worker')).toBe(5);
+    expect(count('reviewer')).toBe(5);
+    await restart();
+    expect((await current(task.id)).result!.deferredReview).toEqual(task.result!.deferredReview);
   },90000);
 
   it('keeps a review repair paused when Boss omits the completion test, including after resume',async()=>{
@@ -398,6 +435,14 @@ describe('actionable task recovery',()=>{
     expect(task.automaticRepair?.review?.stalled).toBe(true);
     expect(task.intervention?.recovery?.guidance?.issue).toBe('The saved title is still empty.');
     expect(count('worker')).toBe(2);
+    // A recipe change invalidates the cached verification. The old decision cannot defer the new review.
+    await send({type:'updateRecipe',projectId:project.id,recipe:{check:[{command:'node',args:['-e','process.exit(0)']}]}});
+    provider.onReview = async () => ({text:'Input needed',structured:{passed:false,summary:'A new decision.',
+      guidance:{resolution:'user',issue:'Two title sources disagree.',userRequest:'Which stored title takes precedence?',repairInstructions:null}}});
+    task=await resolve(task,'defer-review');
+    expect(task.intervention?.recovery?.guidance?.userRequest).toBe('Which stored title takes precedence?');
+    expect(task.result).toBeUndefined();
+    expect(task.automaticRepair?.deferredReview).toBeUndefined();
   },60000);
 
   it('rechecks an integration review repair against the failed candidate and requires acceptance of the revision',async()=>{

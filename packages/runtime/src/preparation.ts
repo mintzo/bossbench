@@ -77,7 +77,8 @@ export class WorkspacePreparation {
       if (recipe.dependencySetup !== 'manual' && npmProject && !explicitInstall) {
         const files = (await git(workspace, ['ls-files', '-z', '--', 'package.json', '**/package.json', '.npmrc', '**/.npmrc'])).split('\0').filter(Boolean);
         const inputs = await Promise.all([...new Set([...files, 'package.json', 'package-lock.json', 'npm-shrinkwrap.json', '.npmrc'])].sort().map(async file => [file, await optionalFile(join(workspace, file))]));
-        const versions = JSON.parse(await run({ command: 'npm', args: ['--versions', '--json'] }));
+        // npm can print configuration warnings alongside its JSON. Only errors should interrupt this version probe.
+        const versions = JSON.parse(await run({ command: 'npm', args: ['--versions', '--json', '--loglevel=error'] }));
         const toolchain = { node: versions.node, npm: versions.npm, platform: process.platform, arch: process.arch };
         const key = fingerprint({ inputs, toolchain, include: 'dev' });
         const receiptPath = join(this.directory, 'prepared', `${fingerprint(workspace)}.json`);

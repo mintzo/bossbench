@@ -185,6 +185,9 @@ export function ResultPanel({ task, project, selected, onSelect, onPreview, onOp
         </div> : <span className="revision-tag">{label}</span>}
       </div>
       <div className="result-summary"><p>{selected.summary}</p>
+        {selected.deferredReview && <details className="recovery-guidance"><summary>Continued with known issues</summary>
+          <p>{selected.deferredReview.finding.issue}</p><p>{selected.deferredReview.report}</p>
+        </details>}
         {written && <div className="written-result">{selected.writtenResult}</div>}
       </div>
       <div className="delivery-meta"><time dateTime={selected.createdAt}>{date(selected.createdAt)}</time>

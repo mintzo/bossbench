@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { ReviewFinding, ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
+import type { DeferredReview, ReviewFinding, ProjectRecord, ResultManifest, Task } from '../../contracts/src/index.js';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
 import { RepositoryError } from '../../git/src/index.js';
 import { presentationSchema } from '../../contracts/src/presentation.js';
@@ -64,6 +64,12 @@ export function validate(record: ProjectRecord): void {
     }
     for (const result of resultVersions(task)) {
       safeId(result.id);
+      if (result.deferredReview) {
+        validateDeferredReview(result.deferredReview);
+        const {finding} = result.deferredReview;
+        if (finding.sourceCommit !== result.sourceCommit || finding.baseCommit !== result.baseCommit || finding.reviewSourceCommit !== (result.reviewSourceCommit ?? result.sourceCommit))
+          throw new RepositoryError('INVALID_RECORD','Deferred findings must belong to the reviewed revision.');
+      }
       if (result.reviewSourceCommit) oid(result.reviewSourceCommit);
       if (result.acceptance !== undefined && (!Array.isArray(result.acceptance) || result.acceptance.some(item =>
         !item || typeof item.criterion !== 'string' || (item.evidence !== undefined && typeof item.evidence !== 'string'))))
@@ -105,9 +111,15 @@ function validateReviewFinding(finding: ReviewFinding): void {
       throw new RepositoryError('INVALID_RECORD','A review reassessment must retain its criteria, decision and authorized completion test.');
   }
 }
+function validateDeferredReview(deferred: DeferredReview) {
+  validateReviewFinding(deferred.finding);
+  if (typeof deferred.report !== 'string' || !deferred.report.trim())
+    throw new RepositoryError('INVALID_RECORD','A deferred review must retain the failed review report.');
+}
 function validateAutomaticRepair(state:NonNullable<Task['automaticRepair']>):void {
   const invalid=()=>{throw new RepositoryError('INVALID_RECORD','Automatic repair must retain its bounded budgets and reassessment.');};
   const budget=(value:{attempts:number;lastFailure:string;stopped?:string},min:number,max:number)=>Number.isSafeInteger(value.attempts) && value.attempts>=min && value.attempts<=max && /^[a-f0-9]{64}$/.test(value.lastFailure) && (value.stopped===undefined || ['limit','stalled'].includes(value.stopped));
+  if (state.deferredReview) validateDeferredReview(state.deferredReview);
   const assessment=state.reassessment;
   if(!['execution','integration'].includes(state.phase) || (state.kind!==undefined && !['setup','verification','review'].includes(state.kind)) ||
     !budget(state,state.kind?0:1,assessment?.status==='repair'?REASSESSED_REPAIR_LIMIT:AUTOMATIC_REPAIR_LIMIT))invalid();

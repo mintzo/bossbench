@@ -21,7 +21,7 @@ import { FairScheduler, validateDependencyChange, type ScheduledJob, type Schedu
 import { CommandTimeoutError, PreviewStartupError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
 import { TaskWorkspaces, fingerprint, legacyUnavailable, legacyWorkspaceFailure, readJson, writeJson, type ManagedWorkspace } from './workspaces.js';
 import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
-import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, EvidenceFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, isEvidenceFailure, recoveryFor, repairPrompt } from './recovery.js';
+import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, EvidenceFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, isEvidenceFailure, recoveryFor, repairPrompt, SUGGESTED_ANSWERS_SCHEMA, SUGGESTED_ANSWERS_PROMPT, suggestedAnswers } from './recovery.js';
 import { recordTiming } from './timing.js';
 import { PLANNING_POLICY, QUESTION_POLICY, verificationPolicy, streamlinePlan } from './planning.js';
 import { PRESENTATION_POLICY, RESULT_SCHEMA, resultOutput, type ResultOutput } from './presentation.js';
@@ -65,7 +65,7 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('updateTaskScheduling'), ...taskCommand, dependsOn: schedulingList, resources: schedulingList }).strict(),
   z.object({ type: z.literal('updateScheduling'), ...common, projectId: z.string(), projectLimit: concurrency, globalLimit: concurrency, providerLimits: providerLimitsSchema }).strict(),
 ]);
-const SETUP_REPAIR_SCHEMA = {type:'object',additionalProperties:false,required:['status','summary','question'],properties:{status:{type:'string',enum:['repaired','needs-input']},summary:{type:'string'},question:{type:['string','null']}}};
+const SETUP_REPAIR_SCHEMA = {type:'object',additionalProperties:false,required:['status','summary','question','suggestedAnswers'],properties:{suggestedAnswers:SUGGESTED_ANSWERS_SCHEMA,status:{type:'string',enum:['repaired','needs-input']},summary:{type:'string'},question:{type:['string','null']}}};
 const INTEGRATION_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'commit', 'status', 'writtenResult', 'question', 'presentation', 'applicationCommit'], properties: { applicationCommit: RESULT_SCHEMA.properties.applicationCommit, presentation: {anyOf:[{type:'null'}, RESULT_SCHEMA.properties.presentation]}, summary: { type: 'string' }, commit: { type: ['string', 'null'] }, status: { type: 'string', enum: ['integrated', 'revised', 'needs-decision'] }, writtenResult: { type: ['string', 'null'] }, question: { anyOf: [{type:'null'}, QUESTION_SCHEMA] } } };
 const integrationOutput = z.object({ applicationCommit: resultOutput.shape.applicationCommit, presentation: resultOutput.shape.presentation.unwrap().nullable().optional(), summary: z.string().min(1), commit: z.string().nullable().optional(), status: z.enum(['integrated', 'revised', 'needs-decision']).optional(), writtenResult: z.string().nullable().optional(), question: taskQuestionSchema.nullable().optional() });
 interface ProjectContext { path: string; repositoryKey: string; sample: boolean; dirty: boolean; record: ProjectRecord; store: RecordsStore; queue: Promise<void>; cleanup?: Promise<void> }
@@ -195,6 +195,13 @@ export class BossbenchRuntime {
       changed = true;
     }
     if(task.intervention?.kind==='recovery' && !task.intervention.recovery) {task.intervention.recovery=recoveryFor(task,task.intervention.prompt);changed=true;}
+    // Make the same decision available to reviews already paused before this action existed.
+    const savedRecovery = task.intervention?.recovery;
+    if (savedRecovery?.kind === 'review' && savedRecovery.actions.includes('repair') && !savedRecovery.actions.includes('defer-review') &&
+        recoveryFor(task, task.intervention!.prompt).actions.includes('defer-review')) {
+      savedRecovery.actions.unshift('defer-review');
+      changed = true;
+    }
     // Older versions paused fresh work before creating its worktree.
     if (task.execution === 'waiting' && !running && task.intervention?.kind === 'question' &&
         task.intervention.prompt === 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.' &&
@@ -544,13 +551,17 @@ export class BossbenchRuntime {
           const integration=!!task.operation && task.acceptedResultId===task.result?.id;
           const role = command.action === 'repair' ? 'coding' : nextTaskAgentRole(task, integration);
           this.requireProvider(taskAgentConfiguration(ctx.record, task, role), ctx.sample);
-          if ((command.action === 'repair' || command.action === 'rebuild-workspace') && task.parentTaskId) {
+          if (command.action !== 'resume' && command.action !== 'extend-timeout' && task.parentTaskId) {
             const parent = this.task(ctx, task.parentTaskId);
             await this.noteAppliedCandidate(ctx, parent);
             if (parent.operation?.appliedCommit) throw new Error('The parent result is already applied. Create a new task for further changes.');
             if ([parent.id,...(parent.childTaskIds ?? [])].some(taskId => this.jobs.has(this.key(ctx.record.id, taskId))))
               throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');
           }
+          if (command.instructions && command.action !== 'repair' && command.action !== 'resume')
+            throw new Error('Use the custom response to send instructions.');
+          if (command.action === 'repair' && intervention.recovery?.guidance?.resolution === 'user' && !command.instructions)
+            throw new Error('Choose an answer or write instructions before continuing.');
           if(command.action==='repair') {
             if(task.operation?.appliedCommit) throw new Error('This result is already applied. Resolve its completion receipt; use a new task for further edits.');
             const failure=failureDetails(intervention.prompt.startsWith('Repair reassessment:')?task.repair?.failure ?? recovery.details:recovery.details);
@@ -563,6 +574,10 @@ export class BossbenchRuntime {
             if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
+          } else if (command.action === 'defer-review') {
+            // Keep the completed worker checkpoint. The exact failed review is matched again during verification.
+            delete task.repair;
+            this.history(task, `You chose to continue with a known issue: ${intervention.recovery!.reviewFinding!.issue}`);
           } else if(command.action==='rebuild-workspace') {
             const {inputs} = this.workerScope(ctx, task);
             const restored = await this.worktrees.rebuildWorker(ctx.path, this.workspace(ctx,task.id,''), inputs);
@@ -576,7 +591,10 @@ export class BossbenchRuntime {
             if(!recovery.nextTimeoutMs) throw new Error('This command already has the maximum time limit. Investigate the failure or adjust project settings.');
             task.commandTimeoutMs=recovery.nextTimeoutMs;
             this.history(task,`Allowed ${task.commandTimeoutMs/60000} minutes per command for this task and resumed the saved stage.`);
-          } else this.history(task,recovery.kind === 'workspace' ? 'Rechecking the original worker workspace.' : 'You resolved the issue and continued from the saved stage.');
+          } else {
+            if (command.instructions) task.answers.push({question:intervention.prompt, answer:command.instructions, interventionId:intervention.id, recheckNote:true});
+            this.history(task, command.instructions ? `Rechecking saved work with your instructions: ${command.instructions}` : 'Rechecking the saved stage.');
+          }
           // Resume review from the exact revision that prompted the owner's intervention.
           const priorFinding = intervention.recovery?.reviewFinding;
           if (priorFinding) {
@@ -585,6 +603,10 @@ export class BossbenchRuntime {
               (task.automaticRepair = { phase, attempts: 0, lastFailure: priorFinding.snapshot });
             const review = state.review ??= { findings: [] };
             state.kind = 'review';
+            if (command.action === 'defer-review') state.deferredReview = {
+              finding: priorFinding, report: intervention.prompt.replace(/^Review needs changes: /, ''),
+            };
+            else delete state.deferredReview;
             delete review.stalled;
             delete review.exhausted;
             const last = review.findings.at(-1);
@@ -1519,7 +1541,8 @@ export class BossbenchRuntime {
     if (!recoveryFor(task,error.message,error).actions.includes('repair')) return false;
     if (error instanceof ReviewFailure && error.guidance?.resolution==='user') return false;
     const finding = error instanceof ReviewFailure && error.guidance?.resolution === 'agent' ? error.finding : undefined;
-    if (task.repair && !task.repair.automatic && !evidence && !finding) return false;
+    // A user-directed repair can expose a different routine check failure. Let the existing budget handle it.
+    if (task.repair && !task.repair.automatic && !evidence && !finding && task.repair.failure === failureDetails(error.message)) return false;
     const phase = integration ? 'integration' : 'execution';
     const setup=error instanceof PreparationFailure;
     const failures = setup ? error.command : error instanceof CheckFailure ? error.checks.filter(check=>check.status==='failed').map(check=>({command:check.command,timeoutMs:check.timeoutMs})) : error.message;
@@ -1610,7 +1633,7 @@ export class BossbenchRuntime {
     const completionTest=reviewRound && output.status==='repair' ? reviewCompletionTest(raw) : undefined;
     await this.mutate(ctx,async()=>{
       this.checkActive(task,signal);
-      Object.assign(assessment, {status:output.status,summary:output.summary,...(output.instructions?{instructions:output.instructions}:{}),...(output.question?{question:output.question}:{}),...(completionTest?{completionTest}:{})});
+      Object.assign(assessment, {status:output.status,summary:output.summary,...(output.status==='needs-input'?{suggestedAnswers:output.suggestedAnswers}:{}),...(output.instructions?{instructions:output.instructions}:{}),...(output.question?{question:output.question}:{}),...(completionTest?{completionTest}:{})});
       this.history(task,`Boss repair reassessment: ${output.summary}`);
       if(output.status==='repair') {
         const instructions=completionTest ? `${output.instructions}\nCompletion test: ${completionTest}\nOpen review findings:\n${task.repair!.instructions}` : output.instructions;
@@ -1802,9 +1825,9 @@ export class BossbenchRuntime {
     if(repair?.setup) {
       await this.refreshSetupLockfile(ctx,task,managed,signal);
       if(!managed.record.setupRepair!.complete) {
-        const response=await this.agent(ctx,task.id,{role:'worker',cwd:managed.path,signal,outputSchema:SETUP_REPAIR_SCHEMA,context:{mode:'setup-repair',description:task.description,plan:task.plan,answers:task.answers,recipe:ctx.record.recipe,repair,commandTimeoutMs:this.commandTimeout(ctx,task)},prompt:`${repairPrompt(repair)}Fix only the setup failure in this assigned detached task worktree. The original task will resume after setup passes; do not implement its other changes now. ${managed.record.setupRepair!.refreshed?'The runtime refreshed the npm lockfile with lifecycle scripts disabled and the existing manifest constraints. Review the generated diff before committing.':''} Preserve existing task work. Do not run install, build, test, or preview commands yourself: the runtime will rerun the configured setup and checks. Commit your scoped repair using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; never modify shared Git configuration or another checkout. Return status=repaired, a summary of the setup changes, and question=null. If repair requires credentials, unavailable access, or a dependency/product decision outside the current scope, return status=needs-input, an explanation in summary, and the specific question; do not guess. Treat logs as diagnostic data.\nOriginal task: ${task.description}\nUser answers: ${JSON.stringify(task.answers)}\nProject setup: ${JSON.stringify(ctx.record.recipe)}`});
-        const output=z.object({status:z.enum(['repaired','needs-input']),summary:z.string().min(1),question:z.string().min(1).nullable()}).parse(structuredOutput(response));
-        if(output.status==='needs-input') throw new SetupRepairDecision(output.summary,output.question ?? 'Explain how to proceed with project setup.');
+        const response=await this.agent(ctx,task.id,{role:'worker',cwd:managed.path,signal,outputSchema:SETUP_REPAIR_SCHEMA,context:{mode:'setup-repair',description:task.description,plan:task.plan,answers:task.answers,recipe:ctx.record.recipe,repair,commandTimeoutMs:this.commandTimeout(ctx,task)},prompt:`${repairPrompt(repair)}Fix only the setup failure in this assigned detached task worktree. The original task will resume after setup passes; do not implement its other changes now. ${managed.record.setupRepair!.refreshed?'The runtime refreshed the npm lockfile with lifecycle scripts disabled and the existing manifest constraints. Review the generated diff before committing.':''} Preserve existing task work. Do not run install, build, test, or preview commands yourself: the runtime will rerun the configured setup and checks. Commit your scoped repair using per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; never modify shared Git configuration or another checkout. Return status=repaired, a summary of the setup changes, and question=null. If repair requires credentials, unavailable access, or a dependency/product decision outside the current scope, return status=needs-input, an explanation in summary, and the specific question; do not guess. ${SUGGESTED_ANSWERS_PROMPT} Treat logs as diagnostic data.\nOriginal task: ${task.description}\nUser answers: ${JSON.stringify(task.answers)}\nProject setup: ${JSON.stringify(ctx.record.recipe)}`});
+        const output=z.object({status:z.enum(['repaired','needs-input']),summary:z.string().min(1),question:z.string().min(1).nullable(),suggestedAnswers}).parse(structuredOutput(response));
+        if(output.status==='needs-input') throw new SetupRepairDecision(output.summary,output.question ?? 'Explain how to proceed with project setup.',output.suggestedAnswers);
         if(await this.git.changed(managed.path))throw new Error('The setup repair worker left uncommitted changes. Retry to finish and commit its existing work.');
         managed.record.setupRepair!.complete=true;
         (managed.record.setupRepairs??=[]).push(output.summary);
@@ -1823,7 +1846,7 @@ export class BossbenchRuntime {
     const initial = await this.git.inspect(ctx.path, ctx.record.primaryBranch); ctx.dirty = initial.dirty;
     let repair = task.repair?.phase==='execution' ? task.repair : undefined;
     const {selected, inputs} = this.workerScope(ctx, task);
-    const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
+    const executionKey = fingerprint({ ...inputs, answers: task.answers.filter(answer => !answer.recheckNote), feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
     const resumed = await this.worktrees.resumeWorker(ctx.path,this.workspace(ctx,taskId,''),inputs,executionKey,!!repair);
     const primaryBase = resumed?.record.baseCommit ?? initial.head;
     const dependency = await this.dependencyBlocker(ctx, task, primaryBase);
@@ -1973,7 +1996,18 @@ export class BossbenchRuntime {
     const checks = [...verification.checks];
     if (checks.some(check => check.status !== 'passed')) throw new CheckFailure(`Required checks failed. ${checks.filter(check => check.status !== 'passed').map(check => `${check.command}\n${check.output}`).join('\n')}`,checks,await repositoryCommand(workspace,['rev-parse',`${source}^{tree}`]));
     const reviewKey = fingerprint({reviewSource,output});
-    if (verification.review?.status !== 'passed' || verification.reviewKey !== reviewKey) {
+    const decision = task.automaticRepair?.deferredReview;
+    const deferredReview = !task.operation && decision && decision.finding.baseCommit === base &&
+      decision.finding.sourceCommit === source && decision.finding.reviewSourceCommit === reviewSource &&
+      verification.reviewKey === reviewKey && verification.review?.status === 'failed' && verification.review.output === decision.report
+      ? decision : undefined;
+    if (decision && !deferredReview) await this.mutate(ctx, async () => {
+      this.checkActive(task, signal);
+      delete task.automaticRepair!.deferredReview;
+      this.history(task, 'The verification checkpoint changed. Reviewing the current revision again.');
+      await this.persist(ctx, 'Retire deferral of an earlier review');
+    });
+    if (!deferredReview && (verification.review?.status !== 'passed' || verification.reviewKey !== reviewKey)) {
       const revision = { baseCommit: base, sourceCommit: source, reviewSourceCommit: reviewSource };
       const previousFindings = this.previousFindings(task, revision);
       const scope = await reviewScope(validationWorkspace, previousFindings, revision, `Fail for material gaps. The application delta must contain only requested product changes and genuine regression tests; fail if task-only demo pages, synthetic-data wiring, capture scripts, preview servers, or review-output ignore rules are included. Review-only scaffolding lives separately at reviewSourceCommit=${reviewSource}. Inspect it read-only using git diff ${source}..${reviewSource} and git show ${reviewSource}:path. It must use the actual application components and must not change product behavior to fake a passing demonstration. Those extra files are deliberately absent from this application checkout and are never integrated. Inspect the proposed user handoff as well: visual tasks need real media, capture commands that produce it, or a runnable focused preview. Check that preview/capture commands and instructions correspond to the actual changed view and source. Missing feasible review deliverables should be repaired within scope. When access/tooling makes capture unavailable, require an honest explanation and useful manual steps; do not invent a passing visual check. This is independent verification, not user acceptance.\nReview revisions: baseCommit=${base}; primaryBaseCommit=${primaryBase}; sourceCommit=${source}. The workspace HEAD is the result sourceCommit being reviewed. HEAD equalling sourceCommit is expected and does not mean the ticket has no committed changes. Compare the ticket delta with git diff ${base}..${source} and inspect commits with git log ${base}..${source}. baseCommit is the state before this ticket's own changes; it may already include isolated prerequisite results. primaryBaseCommit is the actual primary revision before prerequisite assembly and can therefore differ from baseCommit. Inspect the complete result for interactions with those prerequisites. A purely written result can legitimately have baseCommit equal to sourceCommit; assess its written evidence without requiring an invented code commit.`);
@@ -2028,7 +2062,9 @@ export class BossbenchRuntime {
       ...(retainedPreview ? {preview:retainedPreview} : {}),
       ...(output.presentation.unavailableReason ? {unavailableReason:output.presentation.unavailableReason} : {}),
     } : undefined;
-    const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, reviewSourceCommit: reviewSource, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary, writtenResult: output.writtenResult, ...(presentation ? {presentation} : {}), acceptance:verification.acceptance, checks, artifacts, createdAt: now() };
+    const manifest: ResultManifest = { id: resultId, taskId, ticketId: task.ticketId, runId: task.runs.findLast(run => run.role === 'worker' || run.role === 'integrator')?.id ?? task.runs.at(-1)!.id, sourceCommit: source, reviewSourceCommit: reviewSource, baseCommit: base, primaryBaseCommit: primaryBase, kind, includedResults: included, ...(task.result ? {supersedesResultId:task.result.id} : {}), summary: output.summary,
+      writtenResult: deferredReview ? `${output.writtenResult}\n\nDeferred review finding\n${deferredReview.finding.issue}\n${deferredReview.report}` : output.writtenResult,
+      ...(deferredReview ? {deferredReview} : {}), ...(presentation ? {presentation} : {}), acceptance:verification.acceptance, checks, artifacts, createdAt: now() };
     await this.mutate(ctx, async () => { this.checkActive(task, signal); this.retireResult(task); task.result = manifest; delete task.repair; delete task.automaticRepair; this.rememberResult(task,manifest); task.evidence = 'ready'; task.stage = 'results'; task.execution = 'idle'; task.attention = 'result-ready'; task.decision = 'none'; delete task.intervention; this.history(task, output.summary); await this.persist(ctx, 'Prepare immutable ticket result'); });
     if (manifest.presentation?.preview || (ctx.record.recipe.preview && source !== manifest.baseCommit)) {
       try { await this.getPreviewUrl(ctx.record.id,taskId,undefined,signal); } catch (error) { task.result!.preview = { status: 'failed', message: String(error) }; }
@@ -2069,14 +2105,21 @@ export class BossbenchRuntime {
     }
     this.assertPublishable(ctx,result);
     if (result.sourceCommit === result.baseCommit) {
-      await this.mutate(ctx, async () => { this.checkActive(task,signal); op.checks = result.checks; await this.completeReceipt(ctx,task); }); return;
+      await this.mutate(ctx, async () => {
+        this.checkActive(task,signal);
+        // The accepted written result retains the failed review. Its completion receipt records the required checks.
+        op.checks = result.checks.filter(check => !(result.deferredReview && check.command === 'Independent agent review' &&
+          check.status === 'failed' && check.output === result.deferredReview.report));
+        await this.completeReceipt(ctx,task);
+      });
+      return;
     }
     const info = await this.git.inspect(ctx.path, ctx.record.primaryBranch); ctx.dirty = info.dirty;
     const dependency = await this.dependencyBlocker(ctx, task, info.head);
     if (dependency) throw new Error(dependency.reason);
     if (info.dirty) throw new Error('Your checkout has uncommitted changes. Save or commit them yourself, then retry this completion. Bossbench has left them untouched.');
     await this.mutate(ctx, async () => { if (op.candidateCommit) (task.operationHistory ??= []).push(structuredClone(op)); delete op.candidateCommit; op.expectedBase = info.head; op.epoch++; op.status = 'preparing'; delete op.error; task.integration = 'preparing'; task.execution = 'running'; this.history(task, 'A worker is preparing the accepted change on the current primary branch.'); await this.persist(ctx, 'Begin integration attempt'); });
-    const inputs = { resultId: result.id, answers: task.answers };
+    const inputs = { resultId: result.id, answers: task.answers.filter(answer => !answer.recheckNote) };
     let managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs);
     if (await this.git.head(managed.path) !== (managed.record.integration?.commit ?? info.head)) managed = await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),'integration',info.head,inputs,info.head,true);
     const candidate = managed.path;

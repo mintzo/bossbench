@@ -1,6 +1,6 @@
-import type { Task, TaskRecovery } from '../../contracts/src/index';
+import type { RecoveryAction, Task, TaskRecovery } from '../../contracts/src/index';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index';
-import { activeReassessment } from '../../contracts/src/review';
+import { activeReassessment, type ReviewItem } from '../../contracts/src/review';
 
 export function reassessingRepair(task:Task):boolean {
   return !!task.repair?.automatic && ['pending','running'].includes(activeReassessment(task)?.status ?? '');
@@ -16,7 +16,7 @@ export function repairProgress(task:Task):string {
 export function repairStopReason(task:Task):string|undefined {
   const state=task.automaticRepair,budget=state?.kind==='setup'?state.setup:state;
   if(state?.kind==='review') {
-    if (state.review?.exhausted) return 'Two more reviews reported partial progress on the same criterion after Boss revised the approach.';
+    if (state.review?.exhausted) return 'The reviewer still found this problem after two attempts with the revised approach.';
     return state.review?.stalled ? 'The reviewer could not verify further progress on the reported defects.' : undefined;
   }
   if(budget?.stopped==='stalled')return 'Automatic repair stopped because the same failure recurred without a code change.';
@@ -55,7 +55,9 @@ export function attentionType(task: Task) {
   const request = task.intervention;
   if (request?.kind === 'permission') return 'permission';
   if (request?.kind === 'question') return request.choices.some(choice => choice.trim()) ? 'decision' : 'input';
-  return request?.recovery?.guidance?.resolution === 'user' ? 'input' : 'recovery';
+  const recovery = request?.recovery;
+  if (recovery?.actions.includes('defer-review') || (recovery?.actions.includes('repair') && recovery.guidance?.suggestedAnswers?.length)) return 'decision';
+  return recovery?.guidance?.resolution === 'user' ? 'input' : 'recovery';
 }
 
 export type AttentionType = ReturnType<typeof attentionType>;
@@ -91,37 +93,69 @@ export function recoverySummary(task: Task, recovery: TaskRecovery) {
   };
 }
 
-export function recoveryOptions(task: Task, recovery: TaskRecovery) {
-  return recovery.actions.filter(action => action !== 'extend-timeout' || !!recovery.nextTimeoutMs).map(action => {
-    const requiresAnswer = action === 'repair' && recovery.guidance?.resolution === 'user';
-    let label: string, description: string;
-    switch (action) {
-      case 'rebuild-workspace':
-        label = 'Continue in a new workspace';
-        description = 'Use the saved checkpoint if available, or restart from the task brief. Unfinished edits stay in the original workspace.';
-        break;
-      case 'repair':
-        label = requiresAnswer ? 'Send answer and resume' : 'Fix and rerun with agent';
-        description = requiresAnswer ? 'The agent uses your answer to continue from saved work.'
-          : 'The agent works from saved progress and reruns checks after the repair.';
-        break;
-      case 'extend-timeout':
-        label = `Allow ${recovery.nextTimeoutMs! / 60_000} minutes and continue`;
-        description = 'Retry the saved stage with a longer time limit per command for this task.';
-        break;
-      case 'resume':
-        if (recovery.kind === 'workspace') {
-          label = 'Recheck original workspace';
-          description = 'Use this after restoring the checkout or finishing its Git operation.';
-        } else {
-          label = task.operation?.appliedCommit ? 'Recheck completion' : 'I fixed it — recheck saved work';
-          description = task.operation?.appliedCommit ? 'Check the existing commit and finish recording the result.'
-            : 'Bossbench retries the saved stage with your fix.';
-        }
-        break;
-    }
-    return { action, label, description, requiresAnswer };
-  });
+interface RecoveryOption {
+  action: RecoveryAction;
+  label: string;
+  description?: string;
+  instructions?: string;
 }
 
-export type RecoveryOption = ReturnType<typeof recoveryOptions>[number];
+export function prioritizeFinding(item: ReviewItem) {
+  return `Prioritize finding ${item.id}: ${shortIssue(item.issue)} Then verify the remaining findings.`;
+}
+
+const recheckLabels: Partial<Record<TaskRecovery['kind'], string>> = {
+  workspace: 'Recheck original workspace',
+  review: 'Recheck this revision',
+  setup: 'Retry project setup',
+  checks: 'Rerun failed checks',
+};
+
+export function recoveryOptions(task: Task, recovery: TaskRecovery): RecoveryOption[] {
+  const options: RecoveryOption[] = [];
+  const guidance = recovery.guidance;
+  for (const action of recovery.actions) {
+    switch (action) {
+      case 'defer-review':
+        options.push({action, label: 'Continue with known issues', description: 'Prepare this revision for your review with the open findings listed.'});
+        break;
+      case 'rebuild-workspace':
+        options.push({action, label: 'Continue in a new workspace', description: 'Use the saved checkpoint if available, or restart from the task brief. Unfinished edits stay in the original workspace.'});
+        break;
+      case 'extend-timeout':
+        if (recovery.nextTimeoutMs) options.push({action, label: `Allow ${recovery.nextTimeoutMs / 60_000} minutes and continue`,
+          description: 'Retry the saved stage with a longer time limit per command for this task.'});
+        break;
+      case 'repair': {
+        const suggestions = guidance?.suggestedAnswers ?? [];
+        if (suggestions.length) {
+          for (const answer of suggestions) options.push({action, label: answer, instructions: answer});
+        } else if (guidance?.resolution !== 'user') {
+          if (recovery.kind === 'review') {
+            const first = recovery.reviewFinding?.items?.find(item => item.status !== 'resolved');
+            options.push(first ? {action, label: 'Prioritize this finding', description: first.issue,
+              instructions: prioritizeFinding(first)}
+              : {action, label: 'Try a different repair approach', description: shortIssue(guidance?.repairInstructions || recoveryIssue(recovery)),
+                instructions: 'Use the failed attempts to choose a different approach and verify the reported finding.'});
+          } else if (recovery.kind === 'agent' && /^Review (preview could not start|capture failed):/.test(recovery.details)) {
+            const preview = recovery.details.startsWith('Review preview');
+            options.push({action, label: preview ? 'Repair the review preview' : 'Repair evidence capture',
+              instructions: 'Fix the review handoff using the saved application revision.'});
+          } else if (recovery.kind === 'timeout') {
+            options.push({action, label: 'Investigate the slow command', description: 'Find the cause using the current time limit.'});
+          } else if (recovery.kind === 'checks' || recovery.kind === 'setup') {
+            options.push({action, label: recovery.kind === 'setup' ? 'Repair project setup' : 'Repair the failing check',
+              instructions: 'Use the previous attempts to try a different fix for the root cause. Preserve the configured checks.'});
+          }
+        }
+        break;
+      }
+      case 'resume': {
+        const label = task.operation?.appliedCommit ? 'Recheck completion' : recheckLabels[recovery.kind] ?? 'Retry from saved progress';
+        options.push({action, label, description: recovery.kind === 'workspace' ? 'Retry after restoring the checkout or finishing its Git operation.' : undefined});
+        break;
+      }
+    }
+  }
+  return options;
+}

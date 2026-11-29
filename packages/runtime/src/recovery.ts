@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { CheckResult, CommandSpec, RecoveryGuidance, ReviewFinding, ReviewRevision, Task, TaskRecovery } from '../../contracts/src/index.js';
 import type { ReviewProgress } from './review.js';
 import { activeReassessment, type ReviewItem } from '../../contracts/src/review.js';
@@ -7,6 +8,11 @@ import { WorkerWorkspaceFailure, legacyWorkspaceFailure } from './workspaces.js'
 
 export const PROJECT_COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
 export { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
+
+export const SUGGESTED_ANSWERS_SCHEMA = { type: 'array', items: { type: 'string' } };
+export const suggestedAnswers = z.array(z.string()).optional().transform(answers =>
+  [...new Set((answers ?? []).map(answer => answer.trim()).filter(answer => answer.length > 0 && answer.length <= 120))].slice(0, 3));
+export const SUGGESTED_ANSWERS_PROMPT = 'For a necessary human decision, return up to three likely, concrete, self-contained answers in suggestedAnswers, most likely first. Each answer is a short button label sent verbatim as the user’s instruction. Use only choices supported by the task context. Return [] when only the user can supply the missing detail or no decision is needed.';
 
 export class CheckFailure extends Error {
   constructor(message:string,readonly checks:CheckResult[],readonly sourceTree?:string) { super(message); }
@@ -34,7 +40,7 @@ export class ReviewFailure extends Error {
   }
 }
 export class SetupRepairDecision extends Error {
-  constructor(readonly issue:string,readonly question:string) {super(`Project preparation failed. ${issue}\n${question}`);}
+  constructor(readonly issue:string,readonly question:string,readonly suggestedAnswers?:string[]) {super(`Project preparation failed. ${issue}\n${question}`);}
 }
 export class RepairDecision extends Error {
   constructor(readonly guidance:RecoveryGuidance) { super(`Repair reassessment: ${guidance.issue}`); }
@@ -57,10 +63,15 @@ export function recoveryFor(task:Task,details:string,error?:unknown,recordedTime
     const summary = legacyWorkspaceFailure(details) ? 'The worker cannot continue in its saved workspace.' : details;
     return {kind:'workspace',summary,details,actions:['rebuild-workspace','resume']};
   }
-  if(error instanceof SetupRepairDecision) return {kind:'setup',summary:error.issue,details,actions:['repair','resume'],guidance:{issue:error.issue,userRequest:error.question,resolution:'user'}};
+  if(error instanceof SetupRepairDecision) return {kind:'setup',summary:error.issue,details,actions:['repair','resume'],guidance:{issue:error.issue,userRequest:error.question,resolution:'user',suggestedAnswers:error.suggestedAnswers}};
   if(error instanceof RepairDecision && !task.operation?.appliedCommit) return {kind:'agent',summary:error.guidance.issue,details,actions:['repair','resume'],guidance:error.guidance};
   if(error instanceof PreparationFailure && error.needsAccess) return {kind:'blocked',summary:'Project setup needs access, connectivity, or a compatible local toolchain. Resolve the reported issue, then recheck the saved work.',details,actions:['resume']};
   const recovery = classifyRecovery(task,details,error,recordedTimeout);
+  const review = error instanceof ReviewFailure ? {guidance:error.guidance, reviewFinding:error.finding}
+    : task.intervention?.prompt === details ? task.intervention.recovery : undefined;
+  if (recovery.kind === 'review' && task.stage === 'validation' && !task.operation &&
+      review?.guidance?.resolution === 'agent' && review.reviewFinding)
+    recovery.actions.unshift('defer-review');
   return error instanceof ReviewFailure ? {...recovery,guidance:error.guidance,reviewFinding:error.finding} : recovery;
 }
 
@@ -83,9 +94,9 @@ function classifyRecovery(task:Task,details:string,error?:unknown,recordedTimeou
     return {kind:'timeout',summary:'A command ran out of time. Allow more time, or ask the agent to investigate why it is taking too long.',details,timeoutMs:used,...(next>used?{nextTimeoutMs:next}:{}),actions:[...(next>used?['extend-timeout' as const]:[]),'repair','resume']};
   }
   if (evidence) return {kind:'agent',summary:'The review preview or screenshot capture failed after the application checks passed.',details,actions:['repair','resume']};
-  if (/Project preparation failed/i.test(details)) return {kind:'setup',summary:'Project setup failed. Ask the agent to fix the setup, or update the project settings before continuing.',details,actions:['repair','resume']};
-  if (/Required checks failed|Integration checks failed|Evidence capture failed/i.test(details)) return {kind:'checks',summary:'A required check failed. Ask the agent to fix the cause, or make the correction yourself and continue.',details,actions:['repair','resume']};
+  if (/Project preparation failed/i.test(details)) return {kind:'setup',summary:'Project setup failed before the task could continue.',details,actions:['repair','resume']};
+  if (/Required checks failed|Integration checks failed|Evidence capture failed/i.test(details)) return {kind:'checks',summary:'A required project check failed.',details,actions:['repair','resume']};
   if (/Review needs changes|Integrated result needs changes/i.test(details)) return {kind:'review',summary:'The automated review found an issue that needs to be resolved before your result is ready.',details,actions:['repair','resume']};
-  if (task.stage==='execution' || task.stage==='validation' || task.stage==='applying') return {kind:'agent',summary:'Work stopped before this stage finished. Ask the agent to investigate, or resolve the issue yourself and continue.',details,actions:['repair','resume']};
+  if (task.stage==='execution' || task.stage==='validation' || task.stage==='applying') return {kind:'agent',summary:'Work stopped before this stage finished.',details,actions:['repair','resume']};
   return {kind:'blocked',summary:'Resolve the issue below, then continue from the saved work. You can adjust project settings before continuing.',details,actions:['resume']};
 }

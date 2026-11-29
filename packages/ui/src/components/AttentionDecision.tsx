@@ -1,7 +1,7 @@
 import React from 'react';
 import type { ProviderId, RecoveryAction, Task } from '../../../contracts/src/index';
 import { latestUpdate, needsRecovery, providerNames } from '../model';
-import { attentionType, recoveryOptions, shortIssue, recoveryIssue, taskRecovery } from '../recovery';
+import { attentionType, shortIssue, recoveryIssue, taskRecovery } from '../recovery';
 import { relativeTime } from '../operations';
 import { AttentionBadge } from './AttentionBadge';
 import { RecoveryActions } from './RecoveryActions';
@@ -17,7 +17,7 @@ interface Props {
   menu?: React.ReactNode;
   onOpen: () => void;
   onAnswer: (answer: string) => Promise<boolean>;
-  onRecover: (action: RecoveryAction) => Promise<boolean>;
+  onRecover: (action: RecoveryAction, instructions?: string) => Promise<boolean>;
 }
 
 export function AttentionDecision({ task, providerId, now, busy, menu, onOpen, onAnswer, onRecover }: Props) {
@@ -28,8 +28,7 @@ export function AttentionDecision({ task, providerId, now, busy, menu, onOpen, o
   const tone = attentionType(task);
   const at = intervention?.createdAt || task.updatedAt;
   const provider = providerNames[providerId];
-  const actions = recovery && intervention?.kind === 'recovery' && ['blocked', 'failed', 'interrupted'].includes(task.execution)
-    ? recoveryOptions(task, recovery) : [];
+  const actionable = recovery && intervention?.kind === 'recovery' && ['blocked', 'failed', 'interrupted'].includes(task.execution);
   const prompt = recovery ? shortIssue(recoveryIssue(recovery)) : intervention?.prompt || latestUpdate(task);
 
   return <div className="attention-decision" data-tone={tone}>
@@ -49,9 +48,8 @@ export function AttentionDecision({ task, providerId, now, busy, menu, onOpen, o
     </div>
     <div className="attention-response">
       {question && <QuestionActions key={question.id} intervention={question} provider={provider} busy={busy} onAnswer={onAnswer}/>}
-      {actions.length > 0 && <RecoveryActions options={actions} busy={busy} openInput
-        onChoose={option => option.requiresAnswer ? onOpen() : void onRecover(option.action)}/>}
-      {!question && !actions.length && <button type="button" className="attention-option" onClick={onOpen}>
+      {actionable && <RecoveryActions key={intervention.id} task={task} recovery={recovery} busy={busy} onResolve={onRecover}/>}
+      {!question && !actionable && <button type="button" className="attention-option" onClick={onOpen}>
         <span className="attention-option-copy"><strong>{permission ? 'Review permission request' : 'Review recovery options'}</strong></span><Icon name="arrow" size={17}/>
       </button>}
     </div>

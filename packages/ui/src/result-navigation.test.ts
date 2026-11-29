@@ -53,13 +53,13 @@ describe('board recovery actions', () => {
       ...task('interrupted'), stage: 'execution', execution: 'interrupted', attention: 'recovery', result: undefined,
       intervention,
     };
-    expect(buttonLabels(card(interrupted))).toEqual(expect.arrayContaining(['Fix and rerun with agent', 'I fixed it — recheck saved work']));
+    expect(buttonLabels(card(interrupted))).toEqual(expect.arrayContaining(['Retry from saved progress', 'Send and continue']));
 
     const resumeOnly: Task = { ...interrupted, intervention: { ...intervention, recovery: { ...recovery, actions: ['resume'] } } };
     const resumeLabels = buttonLabels(card(resumeOnly));
-    expect(resumeLabels).toContain('I fixed it — recheck saved work');
-    expect(resumeLabels).not.toContain('Fix and rerun with agent');
-    expect(buttonLabels(card({ ...interrupted, execution: 'running' }))).not.toContain('I fixed it — recheck saved work');
+    expect(resumeLabels).toContain('Retry from saved progress');
+    expect(resumeLabels).toContain('Send and recheck');
+    expect(buttonLabels(card({ ...interrupted, execution: 'running' }))).not.toContain('Retry from saved progress');
   });
 });
 
