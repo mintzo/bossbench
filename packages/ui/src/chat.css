@@ -49,7 +49,7 @@
 @keyframes boss-finish {0% {opacity:.3;transform:scale(.65)} 65% {transform:scale(1.12)} 100% {opacity:1;transform:scale(1)}}
 @keyframes boss-stop {0% {transform:rotate(-40deg)} 70% {transform:rotate(7deg)} 100% {transform:rotate(0)}}
 .boss-scroll {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
-.chat-log {padding:17px; min-width:0}
+.chat-log {--motion-message:340ms; padding:17px; min-width:0}
 .boss-home,.chat-message,.boss-execution,.chat-turn-status,.boss-thread-heading>*,.boss-input-box,.boss-activity>*,.boss-history>* {max-width:800px; margin-inline:auto}
 .boss-home {display:flex; flex-direction:column; gap:22px}
 .boss-kicker {font:600 10px/1.4 var(--mono); text-transform:uppercase; letter-spacing:1.1px}
@@ -82,7 +82,7 @@
 .boss-thread-heading>* {display:block}
 .boss-thread-heading .boss-kicker {font-size:9px;color:var(--muted)}
 .boss-thread-heading strong {font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.7}
-.chat-message {margin-bottom:17px;font-size:13px;line-height:1.68;overflow-wrap:anywhere}
+.chat-message {margin-bottom:17px;font-size:13px;line-height:1.68;overflow-wrap:anywhere;transform-origin:bottom left}
 .chat-message-heading {display:flex;align-items:center;gap:7px;margin-bottom:5px}
 .chat-message-heading strong {font-weight:600;font-size:12px;color:var(--ink)}
 .chat-message-heading time {font-size:10px;color:var(--muted)}
@@ -110,7 +110,7 @@
 .chat-markdown table {border-collapse:collapse;font-size:.95em}
 .chat-markdown :is(th,td) {padding:.3em .65em;border:1px solid var(--border);vertical-align:top}
 .chat-markdown th {background:var(--canvas);font-weight:600;text-align:start}
-.chat-user {width:fit-content;max-width:min(90%,800px);margin-right:max(0px,calc((100% - 800px) / 2));margin-left:auto;color:var(--ink);background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:11px 11px 3px 11px;padding:10px 13px}
+.chat-user {width:fit-content;max-width:min(90%,800px);margin-right:max(0px,calc((100% - 800px) / 2));margin-left:auto;color:var(--ink);background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:11px 11px 3px 11px;padding:10px 13px;transform-origin:bottom right}
 .boss-inline-ref {display:inline;padding:0 3px;border:0;border-radius:3px;background:var(--accent-soft);color:var(--accent);font-size:inherit;line-height:inherit}
 .chat-task-links {margin-top:8px;display:flex;flex-direction:column;gap:5px}
 .chat-task-links button {display:flex;align-items:center;gap:8px;width:100%;min-width:0;border:1px solid var(--border);border-radius:7px;background:var(--surface);text-align:left;padding:8px;color:var(--accent)}

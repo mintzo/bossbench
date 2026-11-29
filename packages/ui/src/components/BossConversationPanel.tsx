@@ -104,6 +104,8 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
   const [view, setView] = useState<'conversation' | 'activity' | 'history'>('conversation');
   const log = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
+  const visibleLog = useRef<HTMLDivElement | null>(null);
+  const scrollTarget = useRef<number | null>(null);
   const chat = project.conversation;
   const thread = useMemo(() => bossThreads(project).find(item => item.id === conversationId), [project, conversationId]);
   const task = project.tasks.find(item => item.id === thread?.taskId);
@@ -141,9 +143,9 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
       if (event) {
         const activity = event.closest('details');
         if (activity) activity.open = true;
-        event.scrollIntoView({ block: 'center' });
+        event.scrollIntoView({ block: 'center', behavior: 'instant' });
         event.focus({ preventScroll: true });
-      } else input.current?.focus();
+      } else input.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [navigationVersion, focusEventId]);
@@ -156,16 +158,35 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
       if (existingIds.has(message.id)) continue;
       const bubble = log.current.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(message.id)}"]`);
       if (!bubble) continue;
-      const offset = message.role === 'user' ? 4 : -4;
+      const offset = message.role === 'user' ? 8 : -8;
       bubble.animate([
-        { transform: `translate(${offset}px, 8px) scale(.985)`, opacity: 0 },
+        { transform: `translate(${offset}px, 16px) scale(.98)`, opacity: .5 },
         { transform: 'none', opacity: 1 },
-      ], { ...motionTiming(bubble, 'action'), fill: 'backwards' }).id = 'chat-message-enter';
+      ], { ...motionTiming(bubble, 'message'), fill: 'backwards' }).id = 'chat-message-enter';
     }
   }, [messages, motionAllowed, visible]);
   useLayoutEffect(() => {
-    if (visible && messages.length && follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [visible, view, messages.length, active?.status, retryable?.id, activityVersion]);
+    const node = visible ? log.current : null;
+    const opened = node !== visibleLog.current;
+    visibleLog.current = node;
+    if (opened) scrollTarget.current = null;
+    if (!node || !messages.length || !follow.current) return;
+    const bottom = node.scrollHeight - node.clientHeight;
+    const moving = Math.abs(bottom - node.scrollTop) > 1;
+    const smooth = moving && !opened && motionAllowed;
+    if (smooth && scrollTarget.current === bottom) return;
+    if (moving || scrollTarget.current !== null) node.scrollTo({ top: bottom, behavior: smooth ? 'smooth' : 'instant' });
+    scrollTarget.current = smooth ? bottom : null;
+  }, [visible, view, messages.length, active?.status, retryable?.id, activityVersion, motionAllowed]);
+  const updateFollow = (node: HTMLDivElement) => {
+    if (visible && scrollTarget.current === null) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+  };
+  const interruptScroll = (node: HTMLDivElement) => {
+    if (scrollTarget.current === null) return;
+    scrollTarget.current = null;
+    follow.current = false;
+    node.scrollTo({ top: node.scrollTop, behavior: 'instant' });
+  };
   const select = (id: string) => { setView('conversation'); onSelectConversation?.(id); };
   const suggest = (value: string) => { setDraft({ text: value, mentions: [] }); input.current?.focus(); };
   return <section className="boss-panel" aria-label="Talk to Boss" data-state={state}>
@@ -195,7 +216,11 @@ function BossWorkspace({ reviewLabel, project, providers, busy, conversationId, 
         <div>{['Is this safe to approve?', 'Explain what changed', 'Check for potential regressions', 'Request another improvement'].map(prompt =>
           <button type="button" key={prompt} onClick={() => suggest(prompt)}>{prompt}</button>)}</div></section>}
       <div className="chat-log boss-scroll" role="log" aria-label="Conversation with Boss" aria-live="polite" aria-relevant="additions" ref={log}
-        onScroll={() => { const node = log.current; if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }}>
+        onScroll={event => updateFollow(event.currentTarget)}
+        onScrollEnd={event => { scrollTarget.current = null; updateFollow(event.currentTarget); }}
+        onWheel={event => { if (event.deltaY && !event.ctrlKey) interruptScroll(event.currentTarget); }}
+        onPointerDown={event => { if (event.pointerType === 'touch' || event.target === event.currentTarget) interruptScroll(event.currentTarget); }}
+        onKeyDown={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) interruptScroll(event.currentTarget); }}>
         {!messages.length && reviewLabel && <div className="boss-review-intro"><BossCore state={state} size={36}/><h3>{task?.title}</h3><p>Ask about this revision, its evidence, or its verification results.</p></div>}
         {!messages.length && !reviewLabel && <BossHome project={project} task={task} thread={thread} state={state} decisionControls={decisionControls} notifications={notifications} onOpenArchives={onOpenArchives} onSuggestion={suggest} onOpenTask={onOpenTask}/>}
         {messages.map(entry => <React.Fragment key={entry.id}>

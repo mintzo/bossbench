@@ -21,6 +21,8 @@ try {
   await expect(page.getByRole('button', { name: 'Talk to Boss', exact: true })).toBeVisible({ timeout: 120000 });
   const project = async () => (await snapshot(page)).projects[0];
   const dock = () => page.getByRole('region', { name: 'Talk to Boss', exact: true });
+  const transcript = () => dock().getByRole('log', { name: 'Conversation with Boss' });
+  const distanceFromBottom = () => transcript().evaluate(log => log.scrollHeight - log.clientHeight - log.scrollTop);
   const open = async () => {
     const launcher = page.getByRole('button', { name: 'Talk to Boss', exact: true });
     if (await launcher.getAttribute('aria-expanded') !== 'true') await launcher.click();
@@ -29,9 +31,26 @@ try {
   const observeMessageEntrances = () => dock().evaluate(panel => {
     const observer = new MutationObserver(() => {
       for (const message of panel.querySelectorAll<HTMLElement>('[data-message-id]')) {
-        if (message.getAnimations().some(animation => animation.id === 'chat-message-enter')) {
-          message.dataset.chatAnimated = 'true';
-        }
+        if (message.dataset.chatAnimated || !message.getAnimations().some(animation => animation.id === 'chat-message-enter')) continue;
+        const log = message.closest('.chat-log')!;
+        const from = log.scrollTop;
+        const to = log.scrollHeight - log.clientHeight;
+        const start = performance.now();
+        message.dataset.chatAnimated = 'true';
+        const sampler = {
+          frame() {
+            if (!message.isConnected || performance.now() - start > 800) return;
+            if (log.scrollTop > from + 1 && log.scrollTop < to - 1) message.dataset.chatScrolled = 'true';
+            const box = message.getBoundingClientRect();
+            const viewport = log.getBoundingClientRect();
+            const { opacity, transform } = getComputedStyle(message);
+            if (box.top < viewport.bottom && box.bottom > viewport.top && Number(opacity) > .5 && Number(opacity) < 1 && transform !== 'none') {
+              message.dataset.chatVisibleMotion = 'true';
+            }
+            if (!message.dataset.chatScrolled || !message.dataset.chatVisibleMotion) requestAnimationFrame(sampler.frame);
+          },
+        };
+        requestAnimationFrame(sampler.frame);
       }
     });
     observer.observe(panel, { childList: true, subtree: true });
@@ -113,11 +132,17 @@ try {
   assert.deepEqual((await project()).agentOverrides, agentOverrides, 'Restart preserves the role-specific project agents');
   await open();
   await expect(dock().getByRole('article', { name: 'Your message' }).getByText(preference, { exact: true })).toBeVisible();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await transcript().evaluate(log => { log.style.maxHeight = '180px'; log.scrollTop = log.scrollHeight; });
   await observeMessageEntrances();
   const recalled = await send('What color did I mention?');
-  await expect(dock().locator('[data-chat-animated]')).toHaveCount(0);
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const name of ['Your message', 'Boss reply']) {
+    const latest = transcript().getByRole('article', { name }).last();
+    await expect(latest).toHaveAttribute('data-chat-scrolled', 'true');
+    await expect(latest).toHaveAttribute('data-chat-visible-motion', 'true');
+  }
+  await expect.poll(distanceFromBottom).toBeLessThan(2);
+  await transcript().evaluate(log => { log.style.removeProperty('max-height'); });
   assert.match(recalled.content, /blue/i, 'Follow-up must use the conversation saved before restart');
   const formatted = dock().locator(`[data-message-id="${recalled.id}"]`);
   await expect(formatted.locator('.chat-markdown strong')).toHaveText('blue');
@@ -134,7 +159,14 @@ try {
   assert.equal((await project()).tasks.length, 0);
   await capture('03-context-after-restart');
 
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await transcript().evaluate(log => { log.style.maxHeight = '180px'; log.scrollTop = log.scrollHeight; });
   const action = await send('Add to backlog: Parallel demo: alpha');
+  await expect(transcript().getByRole('article', { name: 'Your message' }).last()).not.toHaveAttribute('data-chat-animated');
+  await expect(transcript().getByRole('article', { name: 'Boss reply' }).last()).not.toHaveAttribute('data-chat-animated');
+  assert.ok(await distanceFromBottom() < 2, 'Reduced motion keeps the latest chat visible without a glide');
+  await transcript().evaluate(log => { log.style.removeProperty('max-height'); });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   assert.equal(action.taskIds?.length, 1);
   const createdId = action.taskIds![0];
   const created = (await project()).tasks.find(task => task.id === createdId); assert.ok(created); assert.equal(created.stage, 'backlog'); assert.equal(created.runs.length, 0);
@@ -239,7 +271,7 @@ try {
   await app.close(); app = undefined;
   const report = { status: 'passed', directory, dataDirectory, screenshots, createdTaskId: createdId, checks: ['Project settings save role-specific agents through the desktop bridge and preserve them after restart', 'Talk to Boss uses the configured Boss agent and has no task form controls', 'Send keeps chat open and clears only the sent text', 'Ordinary discussion and context follow-up create zero tasks', 'Exact conversation survives close and desktop restart', 'Post-restart follow-up uses saved conversation context', 'Explicit assistant action creates one linked backlog task', 'Task details and the editable conversation stay visible together', 'Add task keeps its separate explicit backlog/start controls', 'Project usage includes distinct conversation runs', 'Resize, expand, history and contextual task resumption', 'Structured edit undo and archive approval', 'Intervention notification and recorded decision', 'No real model inference used'], completed };
   report.checks.push('Keyboard and mouse mention selections show names in reopened drafts and send the selected references');
-  report.checks.push('New user and Boss messages animate once and respect reduced motion', 'Completed execution activity collapses, reopens with the keyboard, and stays open for pending approvals');
+  report.checks.push('New user and Boss messages visibly animate as the transcript glides to them and respect reduced motion', 'Completed execution activity collapses, reopens with the keyboard, and stays open for pending approvals');
   await writeFile(join(directory, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ directory, screenshots, checks: report.checks }, null, 2));
 } catch (error) {

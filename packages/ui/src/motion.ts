@@ -14,10 +14,11 @@ function subscribeToPreference(onChange: () => void) {
   return () => preference.removeEventListener('change', onChange);
 }
 
-export function motionTiming(element: HTMLElement, kind: 'action' | 'card' | 'feed' | 'phase'): KeyframeAnimationOptions {
+export function motionTiming(element: HTMLElement, kind: 'message' | 'card' | 'feed' | 'phase'): KeyframeAnimationOptions {
   const styles = getComputedStyle(element);
+  const duration = styles.getPropertyValue(`--motion-${kind}`).trim();
   return {
-    duration: Number.parseFloat(styles.getPropertyValue(`--motion-${kind}`)),
+    duration: Number.parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000),
     easing: styles.getPropertyValue('--motion-ease').trim(),
   };
 }
