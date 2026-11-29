@@ -4,7 +4,7 @@ import { resolve, join, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { AgentAdapter, AgentConfig, AgentEvent, AgentRunRequest, AgentSession, AppCommand, BossChatAction, BossChatResponse, BossChatTurn, BossConversation, BossExecutionEvent, BossPlan, CheckResult, ProjectRecord, ProjectRecipe, ProviderStatus, ProviderAllowance, ResultManifest, ReviewRevision, RunRecord, Snapshot, Task } from '../../contracts/src/index.js';
-import { PLAN_SCHEMA, QUESTION_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../contracts/src/index.js';
+import { PLAN_SCHEMA, QUESTION_SCHEMA, BOSS_CHAT_SCHEMA, MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH, RECOVERY_ACTIONS } from '../../contracts/src/index.js';
 import { agentConfigurationSchema as configSchema, projectAgentOverridesSchema } from '../../contracts/src/agent-schema.js';
 import { nextTaskAgentRole, projectAgentConfiguration, taskAgentConfiguration } from '../../contracts/src/agents.js';
 import { assertTask, canMoveToBacklog, parsePlan, structuredOutput, taskQuestionSchema } from '../../domain/src/index.js';
@@ -19,7 +19,7 @@ import { createAdapters } from '../../providers/src/index.js';
 import { createSampleRepository } from './sample.js';
 import { FairScheduler, validateDependencyChange, type ScheduledJob, type SchedulerLimits } from './scheduler.js';
 import { CommandTimeoutError, PreviewStartupError, ProcessResources, type ResourceLease, type ManagedPreview } from '../../processes/src/index.js';
-import { TaskWorkspaces, fingerprint, readJson, writeJson, type ManagedWorkspace } from './workspaces.js';
+import { TaskWorkspaces, fingerprint, legacyUnavailable, legacyWorkspaceFailure, readJson, writeJson, type ManagedWorkspace } from './workspaces.js';
 import { npmLockfileMismatch, PreparationFailure, WorkspacePreparation } from './preparation.js';
 import { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT, CheckFailure, EvidenceFailure, ReviewFailure, SetupRepairDecision, PROJECT_COMMAND_TIMEOUT_MS, failureDetails, isEvidenceFailure, recoveryFor, repairPrompt } from './recovery.js';
 import { recordTiming } from './timing.js';
@@ -55,7 +55,7 @@ const commandSchema = z.discriminatedUnion('type', [
   ...(['retryBossMessage','cancelBossMessage'] as const).map(type=>z.object({type:z.literal(type),...common,projectId:z.string(),turnId:z.string()}).strict()),
   z.object({ type: z.literal('createTask'), ...common, projectId: z.string(), description: z.string().min(1).max(20000), start: z.boolean(), configuration: configSchema.optional(), dependsOn: schedulingList.optional(), resources: schedulingList.optional() }).strict(),
   ...(['startTask', 'retryTask', 'cancelTask', 'moveToBacklog', 'prepareCombinedResult', 'archiveTask', 'restoreTask'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand }).strict()),
-  z.object({type:z.literal('resolveRecovery'),...taskCommand,interventionId:z.string(),action:z.enum(['repair','extend-timeout','resume']),instructions:z.string().trim().max(20000).optional()}).strict(),
+  z.object({type:z.literal('resolveRecovery'),...taskCommand,interventionId:z.string(),action:z.enum(RECOVERY_ACTIONS),instructions:z.string().trim().max(20000).optional()}).strict(),
   z.object({ type: z.literal('answer'), ...taskCommand, interventionId: z.string(), answer: z.string().min(1).max(20000) }).strict(),
   ...(['complete', 'approve'] as const).map(type => z.object({ type: z.literal(type), ...taskCommand, resultId: z.string() }).strict()),
   z.object({ type: z.literal('requestChanges'), ...taskCommand, feedback: z.string().min(1).max(20000), resultId: z.string().optional() }).strict(),
@@ -162,7 +162,6 @@ export class BossbenchRuntime {
   private async reconcileTask(ctx:ProjectContext,task:Task,resumeQueued:boolean):Promise<boolean> {
     let changed=false;
     for (const command of task.timing?.commands ?? []) if(command.status==='running'){command.status='interrupted';command.finishedAt=now();task.timing!.partial=true;changed=true;}
-    if(task.intervention?.kind==='recovery' && !task.intervention.recovery) {task.intervention.recovery=recoveryFor(task,task.intervention.prompt);changed=true;}
     if(task.result && !task.resultHistory?.some(result=>result.id===task.result!.id)){this.rememberResult(task,task.result);changed=true;}
     if(task.result?.preview){task.result.preview={status:'stopped',message:'Open result to restart the preview at its recorded revision.'};changed=true;}
     if(task.archiveState==='archiving'){task.archiveState='failed';this.history(task,'Archival was interrupted. Retained records remain available; retry archive explicitly.');changed=true;}
@@ -173,6 +172,29 @@ export class BossbenchRuntime {
       return true;
     }
     const running=task.runs.some(run=>run.status==='running');
+    const intervention = task.intervention;
+    if (!running && !task.operation && task.execution === 'blocked' &&
+        ['planning','ready','execution','validation'].includes(task.stage) && intervention?.kind === 'recovery' &&
+        intervention.recovery?.kind !== 'workspace' && legacyWorkspaceFailure(intervention.prompt)) {
+      // The old "Fix and rerun" could replace the code repair with the Git error.
+      // Recover the outstanding review instructions before the worker resumes.
+      const repair = task.repair;
+      const finding = task.automaticRepair?.review?.findings.at(-1);
+      if (repair?.phase === 'execution' && legacyWorkspaceFailure(repair.failure) && finding && task.automaticRepair?.kind === 'review') {
+        repair.failure = `Review needs changes: ${finding.issue}`;
+        repair.reviewIssue = finding.issue;
+        repair.instructions = [reviewRepairInstructions(this.previousFindings(task, finding), finding), repair.instructions].filter(Boolean).join('\n\n');
+      }
+      if (resumeQueued && task.archiveState !== 'failed' && repair?.phase === 'execution' && intervention.prompt === legacyUnavailable) {
+        task.stage = 'planning';
+        task.execution = 'queued';
+        task.attention = 'none';
+        delete task.intervention;
+        this.history(task, 'Checking the saved worker workspace after the recovery update.');
+      } else intervention.recovery = recoveryFor(task, intervention.prompt);
+      changed = true;
+    }
+    if(task.intervention?.kind==='recovery' && !task.intervention.recovery) {task.intervention.recovery=recoveryFor(task,task.intervention.prompt);changed=true;}
     // Older versions paused fresh work before creating its worktree.
     if (task.execution === 'waiting' && !running && task.intervention?.kind === 'question' &&
         task.intervention.prompt === 'Your checkout has uncommitted changes. Start from the last committed revision, leaving those edits untouched? To include them, commit them first and then answer.' &&
@@ -522,9 +544,15 @@ export class BossbenchRuntime {
           const integration=!!task.operation && task.acceptedResultId===task.result?.id;
           const role = command.action === 'repair' ? 'coding' : nextTaskAgentRole(task, integration);
           this.requireProvider(taskAgentConfiguration(ctx.record, task, role), ctx.sample);
+          if ((command.action === 'repair' || command.action === 'rebuild-workspace') && task.parentTaskId) {
+            const parent = this.task(ctx, task.parentTaskId);
+            await this.noteAppliedCandidate(ctx, parent);
+            if (parent.operation?.appliedCommit) throw new Error('The parent result is already applied. Create a new task for further changes.');
+            if ([parent.id,...(parent.childTaskIds ?? [])].some(taskId => this.jobs.has(this.key(ctx.record.id, taskId))))
+              throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');
+          }
           if(command.action==='repair') {
             if(task.operation?.appliedCommit) throw new Error('This result is already applied. Resolve its completion receipt; use a new task for further edits.');
-            if(task.parentTaskId) {const parent=this.task(ctx,task.parentTaskId);await this.noteAppliedCandidate(ctx,parent);if(parent.operation?.appliedCommit || [parent.id,...(parent.childTaskIds??[])].some(taskId=>this.jobs.has(this.key(ctx.record.id,taskId))))throw new Error('Wait for the delegated outcome to settle before repairing this ticket.');}
             const failure=failureDetails(intervention.prompt.startsWith('Repair reassessment:')?task.repair?.failure ?? recovery.details:recovery.details);
             const guidance=intervention.recovery?.guidance;
             const finding=intervention.recovery?.reviewFinding;
@@ -535,11 +563,20 @@ export class BossbenchRuntime {
             if(command.instructions) task.answers.push({question:guidance?.userRequest || guidance?.issue || intervention.prompt,answer:command.instructions});
             if(!integration) {this.invalidateParent(ctx,task);task.evidence='preparing';}
             this.history(task,`Agent repair requested.${command.instructions?` Guidance: ${command.instructions}`:''}`);
+          } else if(command.action==='rebuild-workspace') {
+            const {inputs} = this.workerScope(ctx, task);
+            const restored = await this.worktrees.rebuildWorker(ctx.path, this.workspace(ctx,task.id,''), inputs);
+            // A fresh implementation has no worker checkout for a targeted
+            // repair. Keep the review findings for independent verification.
+            if (!restored) delete task.repair;
+            this.invalidateParent(ctx, task);
+            task.evidence = 'preparing';
+            this.history(task, restored ? 'Continuing from the saved commit in a new worker workspace.' : 'Restarting from the task brief in a new worker workspace.');
           } else if(command.action==='extend-timeout') {
             if(!recovery.nextTimeoutMs) throw new Error('This command already has the maximum time limit. Investigate the failure or adjust project settings.');
             task.commandTimeoutMs=recovery.nextTimeoutMs;
             this.history(task,`Allowed ${task.commandTimeoutMs/60000} minutes per command for this task and resumed the saved stage.`);
-          } else this.history(task,'You resolved the issue and continued from the saved stage.');
+          } else this.history(task,recovery.kind === 'workspace' ? 'Rechecking the original worker workspace.' : 'You resolved the issue and continued from the saved stage.');
           // Resume review from the exact revision that prompted the owner's intervention.
           const priorFinding = intervention.recovery?.reviewFinding;
           if (priorFinding) {
@@ -796,7 +833,7 @@ export class BossbenchRuntime {
     const turn=this.chatTurn(ctx,turnId);this.checkChatActive(ctx,turnId,signal);
     const adapter=this.requireProvider(turn.configuration,ctx.sample);const resolved=await adapter.resolveConfiguration?.(turn.configuration)??{configuration:turn.configuration};
     const info=await this.git.inspect(ctx.path, ctx.record.primaryBranch);ctx.dirty=info.dirty;
-    const workspace=(await this.worktrees.acquire(ctx.path,this.workspace(ctx,'boss-chat',''),'chat',info.head,{})).path;
+    const workspace=await this.worktrees.snapshotPath(ctx.path,this.workspace(ctx,'boss-chat',''),'chat',info.head);
     // Chat can inspect source and propose task actions even when project setup is broken.
     const run:RunRecord={id:id('run'),role:'boss',status:'running',configuration:structuredClone(resolved.configuration),requestedConfiguration:structuredClone(turn.configuration),providerVersion:resolved.providerVersion,startedAt:now()};
     await this.mutate(ctx,async()=>{this.checkChatActive(ctx,turnId,signal);this.conversation(ctx).runs.push(run);turn.runIds.push(run.id);await this.persist(ctx,'Start read-only Boss chat run');});
@@ -1459,7 +1496,7 @@ export class BossbenchRuntime {
     });
     this.trackJob(key, abort, observed, () => releaseSlot);
   }
-  private previousFindings(task: Task, revision: ReviewRevision) {
+  private previousFindings(task: Task, revision: Pick<ReviewRevision, 'baseCommit'>) {
     const state = task.automaticRepair;
     if (state?.phase !== (task.operation ? 'integration' : 'execution')) return [];
     return state.review?.findings.filter(finding => finding.baseCommit === revision.baseCommit) ?? [];
@@ -1777,12 +1814,15 @@ export class BossbenchRuntime {
     await this.preparation.prepare(managed.path,ctx.record.recipe,this.lease(ctx,task.id),signal,this.commandTimeout(ctx,task));
     if(repair?.setup) await this.mutate(ctx,async()=>{this.checkActive(task,signal);delete task.repair;this.history(task,'Project setup repaired and verified. Continuing the task.');await this.persist(ctx,'Resume task after setup repair');});
   }
+  private workerScope(ctx: ProjectContext, task: Task) {
+    const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
+    return {selected, inputs:{description:task.description, included:selected.map(child => this.included(child))}};
+  }
   private async execute(ctx: ProjectContext, taskId: string, signal: AbortSignal): Promise<void> {
     const task = this.task(ctx, taskId); this.checkActive(task, signal);
     const initial = await this.git.inspect(ctx.path, ctx.record.primaryBranch); ctx.dirty = initial.dirty;
     let repair = task.repair?.phase==='execution' ? task.repair : undefined;
-    const selected = task.childTaskIds?.length ? this.orderedTickets(ctx,task.childTaskIds) : task.parentTaskId ? this.internalDependencies(ctx,task) : [];
-    const inputs = { description: task.description, included: selected.map(child => this.included(child)) };
+    const {selected, inputs} = this.workerScope(ctx, task);
     const executionKey = fingerprint({ ...inputs, answers: task.answers, feedback: task.feedback, feedbackCount: task.feedbackHistory?.length ?? 0, ticketPlan: task.parentTaskId ? task.plan : undefined });
     const resumed = await this.worktrees.resumeWorker(ctx.path,this.workspace(ctx,taskId,''),inputs,executionKey,!!repair);
     const primaryBase = resumed?.record.baseCommit ?? initial.head;
@@ -1823,7 +1863,9 @@ export class BossbenchRuntime {
       included=selected.map(child=>this.included(child));
       if (!task.childTaskIds?.length) base=managed.record.assembledCommit;
     }
-    let plan = managed.record.execution!.plan ?? (task.parentTaskId ? task.plan! : undefined);
+    const previousReviews = repair ? [] : this.previousFindings(task, {baseCommit:base});
+    const previousReview = previousReviews.at(-1);
+    let plan = managed.record.execution!.plan ?? (task.parentTaskId || previousReview ? task.plan : undefined);
     // Planning and exact assembly inspect source only. Delegate before setup so
     // each ticket repairs its own reviewed source, without losing a parent repair.
     if(!task.childTaskIds?.length || task.feedback || (repair && !repair.setup)) {
@@ -1856,9 +1898,10 @@ export class BossbenchRuntime {
       }
       delete managed.record.result; delete managed.record.verification; await managed.save();
     }
+    const reviewReminder = previousReview ? `Previous review of this task:\n${reviewRepairInstructions(previousReviews, previousReview)}\n` : '';
     const combined = !!task.childTaskIds?.length;
     const ticketResults = combined ? task.childTaskIds!.map(childId => { const child = this.task(ctx,childId); const result=child.result!; return {title:child.title,result:{id:result.id,sourceCommit:result.sourceCommit,summary:result.summary,writtenResult:result.writtenResult,presentation:result.presentation}}; }) : undefined;
-    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, baseCommit:base, previousResult:task.result ? {sourceCommit:task.result.sourceCommit,reviewSourceCommit:task.result.reviewSourceCommit,presentation:task.result.presentation} : undefined, answers: task.answers, plan, feedback: task.feedback, repair, ...(combined ? {mode:'result-presentation',ticketResults} : {}), commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}${combined ? "The exact ticket revisions have already been assembled. Prepare one coherent user-facing result of the full outcome in this worktree. Inspect the assembled UI/behavior and capture its final state; ticket media alone may show incomplete intermediate states. Do not concatenate ticket verification reports or redo completed implementation. Create scoped review assets or demo scaffolding if needed. Address requested feedback or repair only when present." : "Implement this ticket in your assigned detached Git worktree."} Continue any existing task changes and keep changes within its scope; preserve unrelated files. Bossbench runs the configured project checks after you return; do not duplicate them unless diagnosing a reported failure. Fix reported failures before returning. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return the structured result JSON. ${PRESENTATION_POLICY} For a purely written task, return the written result without inventing code changes.\nIncluded ticket results: ${JSON.stringify(ticketResults ?? [])}\nProject preview: ${JSON.stringify(ctx.record.recipe.preview ?? null)}\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
+    const result = await this.agent(ctx, taskId, { role: 'worker', cwd: workspace, signal, outputSchema: RESULT_SCHEMA, context: { description: task.description, baseCommit:base, previousResult:task.result ? {sourceCommit:task.result.sourceCommit,reviewSourceCommit:task.result.reviewSourceCommit,presentation:task.result.presentation} : undefined, answers: task.answers, plan, feedback: task.feedback, repair, ...(combined ? {mode:'result-presentation',ticketResults} : {}), commandTimeoutMs:this.commandTimeout(ctx,task) }, prompt: `${repairPrompt(repair)}${reviewReminder}${combined ? "The exact ticket revisions have already been assembled. Prepare one coherent user-facing result of the full outcome in this worktree. Inspect the assembled UI/behavior and capture its final state; ticket media alone may show incomplete intermediate states. Do not concatenate ticket verification reports or redo completed implementation. Create scoped review assets or demo scaffolding if needed. Address requested feedback or repair only when present." : "Implement this ticket in your assigned detached Git worktree."} Continue any existing task changes and keep changes within its scope; preserve unrelated files. Bossbench runs the configured project checks after you return; do not duplicate them unless diagnosing a reported failure. Fix reported failures before returning. The command time limit is ${this.commandTimeout(ctx,task)/60000} minutes per command. Commit your changes yourself using git (use per-command user.name=Bossbench Worker, user.email=worker@bossbench.local, commit.gpgSign=false and core.hooksPath=/dev/null; do not change shared repository settings). Do not access or update the original project. Return the structured result JSON. ${PRESENTATION_POLICY} For a purely written task, return the written result without inventing code changes.\nIncluded ticket results: ${JSON.stringify(ticketResults ?? [])}\nProject preview: ${JSON.stringify(ctx.record.recipe.preview ?? null)}\nOutcome: ${task.description}\nPlan: ${JSON.stringify(plan)}\nAnswers: ${JSON.stringify(task.answers)}\nFeedback: ${task.feedback ?? 'none'}\nProject checks: ${JSON.stringify(ctx.record.recipe.check)}` });
     const output = resultOutput.parse(structuredOutput(result));
     await this.prepareResult(ctx,task,managed,base,primaryBase,output,included,task.childTaskIds?.length ? 'combined' : 'ticket',signal);
   }
@@ -1922,7 +1965,7 @@ export class BossbenchRuntime {
     if (!await this.unchangedSource(workspace,reviewSource)) throw new Error('The saved implementation has uncommitted edits. Retry to finish those edits before verification.');
     await this.git.retainCommit(ctx.path, source, `refs/bossbench/results/${task.id}/${source}`);
     await this.git.retainCommit(ctx.path, reviewSource, `refs/bossbench/reviews/${task.id}/${reviewSource}`);
-    const validationWorkspace = source === reviewSource ? workspace : (await this.worktrees.acquire(ctx.path,this.workspace(ctx,taskId,''),`application-${source}`,source,{})).path;
+    const validationWorkspace = source === reviewSource ? workspace : await this.worktrees.snapshotPath(ctx.path,this.workspace(ctx,taskId,''),`application-${source}`,source);
     if (!await this.unchangedSource(validationWorkspace,source)) throw new Error('The application verification workspace changed. Prepare a fresh revision.');
     await this.mutate(ctx, async () => { this.checkActive(task, signal); task.stage = 'validation'; task.evidence = 'preparing'; await this.persist(ctx, 'Prepare result checks'); });
     await this.preparation.prepare(validationWorkspace,ctx.record.recipe,lease,signal,this.commandTimeout(ctx,task));
@@ -2156,10 +2199,9 @@ export class BossbenchRuntime {
   private async openResultPreview(ctx: ProjectContext, task: Task, manifest: ResultManifest, signal: AbortSignal): Promise<string> {
     const previewRevision = manifest.reviewSourceCommit ?? manifest.sourceCommit;
     const directory = this.workspace(ctx, task.id, '');
-    let managed = await this.worktrees.acquire(ctx.path, directory, `preview-${manifest.id}`, previewRevision, {});
-    if (await this.git.head(managed.path) !== previewRevision) managed = await this.worktrees.acquire(ctx.path, directory, `preview-${manifest.id}`, previewRevision, {}, previewRevision, true);
+    const workspace = await this.worktrees.snapshotPath(ctx.path, directory, `preview-${manifest.id}`, previewRevision);
     signal.throwIfAborted();
-    return this.startPreview(ctx, task, managed.path, signal, manifest);
+    return this.startPreview(ctx, task, workspace, signal, manifest);
   }
   async findProjectFiles(projectId: string, query: string): Promise<string[]> {
     const ctx = this.context(projectId);

@@ -156,4 +156,34 @@ describe('managed worktree environments',()=>{
     expect(await readFile(join(directory,'worker.json'),'utf8')).toBe(record);
     await expect(manager.resumeWorker(repo,join(root,'missing'),inputs,'reply-added',true)).rejects.toThrow(/record is missing/);
   });
+
+  it('recognizes a replayed review edit on changed file contents and restores its missing checkout', async () => {
+    const commitText = async (cwd: string, contents: string) => {
+      await writeFile(join(cwd, 'state.txt'), contents);
+      await git(cwd, ['add', 'state.txt']);
+      await git(cwd, ['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-m','Update state']);
+      return service.head(cwd);
+    };
+    const state = 'application\nline 2\nline 3\nline 4\nstorage=production\n';
+    const start = await commitText(repo, state);
+    const directory = join(root, 'replayed-review');
+    const manager = new TaskWorkspaces(service);
+    const worker = await manager.acquire(repo, directory, 'worker', start, {});
+    const picked = await commitText(repo, state.replace('production','preview'));
+    const updated = state.replace('application','repaired application');
+    const app = await commitText(worker.path, updated);
+    const review = await commitText(worker.path, updated.replace('production','preview'));
+    worker.record.execution = {key:'attempt'};
+    worker.record.result = {sourceCommit:app,reviewSourceCommit:review,baseCommit:start,primaryBaseCommit:start,kind:'ticket',included:[],output:{summary:'Preview',writtenResult:'Review the preview'}};
+    await worker.save();
+    await expect(git(worker.path, ['cherry-pick', picked])).rejects.toThrow();
+    expect(await git(worker.path,['rev-parse','CHERRY_PICK_HEAD'])).toBe(picked);
+    expect((await manager.resumeWorker(repo,directory,{},'attempt',true))?.path).toBe(worker.path);
+    await expect(git(worker.path,['rev-parse','--verify','CHERRY_PICK_HEAD'])).rejects.toThrow();
+    await service.removeWorktree(repo,worker.path);
+    const restored = await manager.resumeWorker(repo,directory,{},'attempt',true);
+    expect(restored?.path).not.toBe(worker.path);
+    expect(await service.head(restored!.path)).toBe(review);
+    expect(await service.head(repo)).toBe(picked);
+  });
 });

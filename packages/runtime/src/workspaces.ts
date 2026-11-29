@@ -30,6 +30,16 @@ export interface WorkspaceRecord {
   verification?: { key: string; checks: CheckResult[]; reviewKey?: string; review?: CheckResult; acceptance?: ResultManifest['acceptance'] };
 }
 export interface ManagedWorkspace { path: string; record: WorkspaceRecord; reused: boolean; save(): Promise<void> }
+export class WorkerWorkspaceFailure extends Error {}
+const unavailable = () => new WorkerWorkspaceFailure('The saved worker checkout is unavailable or has an unfinished Git operation.');
+const missingRecord = () => new WorkerWorkspaceFailure('The saved worker workspace record is missing or unreadable.');
+export const legacyUnavailable = 'The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.';
+export const legacyWorkspaceFailure = (message: string) => [
+  legacyUnavailable,
+  'The saved task worktree record is missing. Restore it before repairing, or create a new task; no replacement worktree was started.',
+  'The saved task scope or prerequisite results changed. Repair cannot reuse that worktree; prepare a new task for the changed inputs. Saved work is preserved.',
+].includes(message);
+
 export const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export async function readJson<T>(file: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(file, 'utf8')); }
@@ -47,36 +57,81 @@ export class TaskWorkspaces {
   private readonly retiring = new Map<string, string>();
   constructor(private gitService: RepositoryService) {}
 
+  private async workerRecord(directory: string) {
+    try { return await readJson<WorkspaceRecord>(join(directory, 'worker.json')); }
+    catch (error) { if (error instanceof SyntaxError) throw missingRecord(); throw error; }
+  }
+
+  private async savedCheckpoint(repo: string, record: WorkspaceRecord): Promise<string | undefined> {
+    const result = record.result;
+    if (!result) return;
+    const head = result.reviewSourceCommit ?? result.sourceCommit;
+    const chain = [record.baseCommit, result.baseCommit, result.sourceCommit, head];
+    if (!chain.every(value => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))) return;
+    try {
+      for (let i = 1; i < chain.length; i++) await git(repo, ['merge-base', '--is-ancestor', chain[i-1]!, chain[i]!]);
+      return head;
+    } catch { return undefined; }
+  }
+
+  /** A user has chosen to leave a potentially unfinished checkout in place. */
+  async rebuildWorker(repo: string, directory: string, inputs: unknown): Promise<boolean> {
+    const file = join(directory, 'worker.json');
+    const record = await this.workerRecord(directory).catch(error => {
+      if (!(error instanceof WorkerWorkspaceFailure)) throw error;
+      return undefined;
+    });
+    if (record?.version === 1 && record.execution && record.key === fingerprint({baseCommit:record.baseCommit, inputs})) {
+      const checkpoint = await this.savedCheckpoint(repo, record);
+      if (checkpoint) {
+        const name = `worktree-${randomUUID()}`;
+        await this.gitService.createWorktree(repo, join(directory, name), checkpoint);
+        record.name = name;
+        delete record.verification;
+        await writeJson(file, record);
+        return true;
+      }
+    }
+    // The normal execution path will assemble current prerequisites in a new
+    // checkout. Preserve even an unreadable association alongside the old files.
+    await rename(file, join(directory, `preserved-worker-${randomUUID()}.json`)).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    return false;
+  }
+
   /** Continue saved execution on its original base; integration handles newer primary commits. */
   async resumeWorker(repo: string, directory: string, inputs: unknown, executionKey: string, repair = false): Promise<ManagedWorkspace | undefined> {
     const file = join(directory, 'worker.json');
-    const record = await readJson<WorkspaceRecord>(file);
+    const record = await this.workerRecord(directory);
     if (!record) {
-      if (repair) throw new Error('The saved task worktree record is missing. Restore it before repairing, or create a new task; no replacement worktree was started.');
+      if (repair) throw missingRecord();
       return undefined;
     }
     const sameInputs = record.key === fingerprint({baseCommit:record.baseCommit,inputs});
     if (!sameInputs) {
-      if (repair) throw new Error('The saved task scope or prerequisite results changed. Repair cannot reuse that worktree; prepare a new task for the changed inputs. Saved work is preserved.');
+      if (repair) throw new WorkerWorkspaceFailure('The saved task scope or prerequisite results changed.');
       return undefined;
     }
     if (!repair && record.execution?.key !== executionKey) return undefined;
-    const unavailable = new Error('The saved task worktree is unavailable or has an unfinished Git operation. Restore the worktree and resolve its Git state before continuing; no replacement worktree was started.');
-    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name)) throw unavailable;
+    if (record.version !== 1 || !record.execution || !/^worktree-[a-f0-9-]+$/.test(record.name)) throw missingRecord();
     const savedHead = record.result?.reviewSourceCommit ?? record.result?.sourceCommit;
     let path = join(directory, record.name);
     let retained = this.retiring.get(path);
     if (!retained && !await this.gitService.reusableWorktree(repo, path, record.baseCommit, true, savedHead)) {
-      // A busy or externally changed checkout still needs manual recovery.
       const exists = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
-      if (exists) throw unavailable;
+      if (exists) throw unavailable();
       retained = await git(repo, ['rev-parse', '--verify', `refs/bossbench/worktrees/${record.name}^{commit}`]).catch(() => undefined);
-      if (!retained) throw unavailable;
+      if (!retained) {
+        retained = await this.savedCheckpoint(repo, record);
+        if (!retained) throw new WorkerWorkspaceFailure('The saved worker checkout is unavailable and has no recoverable commit.');
+        // Build outputs produced by the old checkout's checks may be missing.
+        delete record.verification;
+      }
     }
     if (retained) {
-      // Resume from the pinned commit at a new path. Cleanup exclusively owns
-      // the old path and can finish after the restored worker starts.
-      await git(repo, ['merge-base', '--is-ancestor', '--', record.baseCommit, retained]).catch(() => { throw unavailable; });
+      // A new path also lets archive cleanup finish independently of resume.
+      await git(repo, ['merge-base', '--is-ancestor', '--', record.baseCommit, retained]).catch(() => { throw unavailable(); });
       record.name = `worktree-${randomUUID()}`;
       path = await this.gitService.createWorktree(repo, join(directory, record.name), retained);
       await writeJson(file, record);
@@ -101,6 +156,12 @@ export class TaskWorkspaces {
     }
     const current = record!;
     return { path: join(directory, current.name), record: current, reused, save: () => writeJson(file, current) };
+  }
+
+  async snapshotPath(repo: string, directory: string, purpose: string, revision: string): Promise<string> {
+    const workspace = await this.acquire(repo, directory, purpose, revision, {});
+    if (!workspace.reused || await this.gitService.head(workspace.path) === revision) return workspace.path;
+    return (await this.acquire(repo, directory, purpose, revision, {}, revision, true)).path;
   }
 
   async archive(repo: string, directory: string, stillArchived = () => true): Promise<void> {

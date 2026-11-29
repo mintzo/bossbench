@@ -58,7 +58,7 @@ describe('desktop security boundaries', () => {
   });
   it('accepts each recovery action and rejects malformed or expanded requests', () => {
     const command = { type: 'resolveRecovery', commandId: 'c', projectId: 'p', taskId: 't', interventionId: 'issue', action: 'repair', instructions: 'Investigate the failing test.' };
-    for (const action of ['repair', 'extend-timeout', 'resume']) {
+    for (const action of ['repair', 'extend-timeout', 'resume', 'rebuild-workspace']) {
       expect(() => validateCommand({ ...command, action })).not.toThrow();
       expect(() => validateCommand({ ...command, action, instructions: undefined })).not.toThrow();
     }

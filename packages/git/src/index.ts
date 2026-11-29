@@ -90,7 +90,19 @@ async function alreadyPickedResult(repo: string, savedHead: string): Promise<boo
   const delta = (revision: string) => git(repo, ['diff-tree', '--no-commit-id', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-r', '-z', revision, '--']);
   const picked = await delta(await commit(repo, 'CHERRY_PICK_HEAD'));
   // The Git wrapper decodes UTF-8. An undecodable path cannot prove identity.
-  return picked.length > 0 && !picked.includes('\uFFFD') && picked === await delta(savedHead);
+  if (!picked) return false;
+  const saved = await delta(savedHead);
+  if (!saved) return false;
+  if (!picked.includes('\uFFFD') && picked === saved) return true;
+
+  // The same edit can have different blob IDs after nearby application code
+  // changes. Replay the single pick on the saved parent in Git's object store
+  // and require the entire resulting tree to match. Leave conflicts alone.
+  const parents = async (revision: string) => (await git(repo, ['rev-list', '--parents', '-n', '1', revision])).split(' ');
+  const [original, result] = await Promise.all([parents('CHERRY_PICK_HEAD'), parents(savedHead)]);
+  if (original.length !== 2 || result.length !== 2) return false;
+  const replay = await git(repo, ['merge-tree', '--write-tree', '--no-messages', `--merge-base=${original[1]}`, result[1]!, original[0]!]).catch(() => undefined);
+  return !!replay && replay === await git(repo, ['rev-parse', `${savedHead}^{tree}`]);
 }
 
 async function detectPrimaryBranch(root: string): Promise<string> {

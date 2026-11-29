@@ -161,11 +161,16 @@ it('keeps review-only additions and edits out of completion, retains previews th
     const created=(await send({type:'createTask',projectId:project.id,description:'Add a newsletter signup',start:true})).projects[0]!.tasks[0]!;
     await runtime.waitForIdle();
     expect((await runtime.snapshot()).projects[0]!.tasks[0]!.intervention?.prompt).toContain('Transient review connection lost');
+    const firstReviewer = adapter.reviewerPaths[0]!;
+    await writeFile(join(firstReviewer,'local.txt'),'Retain the changed checkout');
+    const localCommit = await commit(firstReviewer,'Local work in the old verification checkout');
     await runtime.shutdown();runtime=new BossbenchRuntime({dataDirectory:join(directory,'local'),adapters:[adapter]});await runtime.initialize();
     await send({type:'retryTask',projectId:project.id,taskId:created.id});await runtime.waitForIdle();
     const ready=(await runtime.snapshot()).projects[0]!.tasks[0]!;
     expect(ready.stage,ready.intervention?.prompt).toBe('results');expect(adapter.workers).toBe(1);
     expect(adapter.reviewerPaths).toHaveLength(2);
+    expect(adapter.reviewerPaths[1]).not.toBe(firstReviewer);
+    expect(await git(firstReviewer,['rev-parse','HEAD'])).toBe(localCommit);
     const result=ready.result!;
     expect(result.sourceCommit).toBe(adapter.application);expect(result.reviewSourceCommit).toBe(adapter.review);expect(result.sourceCommit).not.toBe(result.reviewSourceCommit);
     expect((await runtime.resultFiles(project.id,created.id,result.id)).paths).toEqual(['index.html']);

@@ -11,6 +11,14 @@ function panel(recovery: TaskRecovery, busy = false) {
 }
 
 describe('task recovery prompt', () => {
+  it('offers a fresh workspace with the consequence for unfinished edits visible before choosing', () => {
+    const html = panel({kind:'workspace',summary:'The worker cannot continue in its saved workspace.',
+      details:'Unfinished Git operation',actions:['rebuild-workspace','resume']});
+    expect(html).toMatch(/primary-button[^>]*>Continue in a new workspace/);
+    expect(html).toContain('Unfinished edits stay in the original workspace');
+    expect(html).toContain('Recheck original workspace');
+    expect(html).not.toContain('Fix and rerun with agent');
+  });
   it('recommends the available timeout extension and retains both alternatives', () => {
     const html = panel({ kind: 'timeout', summary: 'A command ran out of time.', details: 'npm run test exceeded 120s',
       actions: ['extend-timeout', 'repair', 'resume'], nextTimeoutMs: 30 * 60_000 });

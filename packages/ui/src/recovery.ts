@@ -70,6 +70,7 @@ const recoveryImpacts: Record<TaskRecovery['kind'], string> = {
   timeout: 'The timed-out command still needs to finish.',
   setup: 'Work is waiting for project setup to finish.',
   agent: 'The agent still has work to finish in this stage.',
+  workspace: 'The worker needs a usable checkout to continue this task.',
   blocked: 'The saved task can continue once the blocker is resolved.',
 };
 
@@ -95,6 +96,10 @@ export function recoveryOptions(task: Task, recovery: TaskRecovery) {
     const requiresAnswer = action === 'repair' && recovery.guidance?.resolution === 'user';
     let label: string, description: string;
     switch (action) {
+      case 'rebuild-workspace':
+        label = 'Continue in a new workspace';
+        description = 'Use the saved checkpoint if available, or restart from the task brief. Unfinished edits stay in the original workspace.';
+        break;
       case 'repair':
         label = requiresAnswer ? 'Send answer and resume' : 'Fix and rerun with agent';
         description = requiresAnswer ? 'The agent uses your answer to continue from saved work.'
@@ -105,9 +110,14 @@ export function recoveryOptions(task: Task, recovery: TaskRecovery) {
         description = 'Retry the saved stage with a longer time limit per command for this task.';
         break;
       case 'resume':
-        label = task.operation?.appliedCommit ? 'Recheck completion' : 'I fixed it — recheck saved work';
-        description = task.operation?.appliedCommit ? 'Check the existing commit and finish recording the result.'
-          : 'Bossbench retries the saved stage with your fix.';
+        if (recovery.kind === 'workspace') {
+          label = 'Recheck original workspace';
+          description = 'Use this after restoring the checkout or finishing its Git operation.';
+        } else {
+          label = task.operation?.appliedCommit ? 'Recheck completion' : 'I fixed it — recheck saved work';
+          description = task.operation?.appliedCommit ? 'Check the existing commit and finish recording the result.'
+            : 'Bossbench retries the saved stage with your fix.';
+        }
         break;
     }
     return { action, label, description, requiresAnswer };

@@ -32,7 +32,8 @@ export interface AgentRunResponse { text: string; structured?: unknown; usage?: 
 export interface AgentAdapter { id: ProviderId; supportsWorkerSessions?: boolean; detect(): Promise<ProviderStatus>; run(request: AgentRunRequest): Promise<AgentRunResponse>; resolveConfiguration?(config: AgentConfig): Promise<{configuration: AgentConfig; providerVersion?: string}>; accountAllowance?(): Promise<ProviderAllowance> }
 export type Stage = 'backlog' | 'planning' | 'ready' | 'execution' | 'validation' | 'results' | 'applying' | 'complete' | 'cancelled';
 export type Execution = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'interrupted' | 'failed';
-export type RecoveryAction = 'repair' | 'extend-timeout' | 'resume';
+export const RECOVERY_ACTIONS = ['repair', 'extend-timeout', 'resume', 'rebuild-workspace'] as const;
+export type RecoveryAction = typeof RECOVERY_ACTIONS[number];
 export const AUTOMATIC_REPAIR_LIMIT = 2;
 export const REASSESSED_REPAIR_LIMIT = 4;
 export interface RecoveryGuidance { issue: string; impact?: string; userRequest: string; resolution?: 'agent' | 'user'; repairInstructions?: string }
@@ -46,7 +47,7 @@ export interface RepairReassessment {
   status: 'pending' | 'running' | 'repair' | 'needs-input' | 'stop';
   summary?: string; instructions?: string; question?: string;
 }
-export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance; reviewFinding?: ReviewFinding }
+export interface TaskRecovery { kind: 'timeout' | 'checks' | 'review' | 'setup' | 'agent' | 'blocked' | 'workspace'; summary: string; details: string; actions: RecoveryAction[]; timeoutMs?: number; nextTimeoutMs?: number; guidance?: RecoveryGuidance; reviewFinding?: ReviewFinding }
 export interface AnswerChoiceDetail { answer: string; description: string; mode: 'direct' | 'details' | 'confirm' }
 export interface TaskQuestion { prompt: string; choices: string[]; choiceDetails?: AnswerChoiceDetail[] }
 export interface Intervention extends TaskQuestion { id: string; kind: 'question' | 'recovery' | 'permission'; createdAt: string; phase?: 'planning' | 'integration'; recovery?: TaskRecovery }

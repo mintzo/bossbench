@@ -1,6 +1,6 @@
 import { reviewReferenceSchema } from '../../../packages/contracts/src/presentation';
 import type { AppCommand } from '../../../packages/contracts/src/index';
-import { MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH } from '../../../packages/contracts/src/index';
+import { MAX_COMMAND_TIMEOUT_MS, MAX_PROJECT_NAME_LENGTH, RECOVERY_ACTIONS } from '../../../packages/contracts/src/index';
 import { agentConfigurationSchema, projectAgentOverridesSchema } from '../../../packages/contracts/src/agent-schema';
 
 export function isLoopbackUrl(value: string): boolean {
@@ -125,7 +125,7 @@ export function validateCommand(value: unknown): asserts value is AppCommand {
   if (['startTask', 'retryTask', 'cancelTask', 'moveToBacklog'].includes(v.type)) return;
   if (v.type === 'resolveRecovery') {
     if (!text(v.interventionId, 200) || !v.interventionId.trim() ||
-      !['repair', 'extend-timeout', 'resume'].includes(String(v.action)) || typeof v.action !== 'string' ||
+      !RECOVERY_ACTIONS.some(action => action === v.action) ||
       (v.instructions !== undefined && (typeof v.instructions !== 'string' || v.instructions.length > 20_000)) ||
       Object.keys(v).some(key => !['type', 'commandId', 'projectId', 'taskId', 'interventionId', 'action', 'instructions'].includes(key)))
       throw new Error('Choose a valid recovery action and provide at most 20,000 characters of guidance.');

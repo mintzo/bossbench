@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateCommand } from '../../../apps/desktop/src/security.js';
@@ -7,6 +7,8 @@ import type { AgentRunRequest, AgentRunResponse, AppCommand, ProjectView, Recove
 import { git } from '../../git/src/index.js';
 import { CommandTimeoutError, ProcessResources } from '../../processes/src/index.js';
 import { FakeAdapter } from '../../providers/src/fake.js';
+import { RecordsStore } from '../../records/src/index.js';
+import { legacyUnavailable } from './workspaces.js';
 import { BossbenchRuntime } from './index.js';
 import { CheckFailure, ReviewFailure, recoveryFor } from './recovery.js';
 
@@ -67,6 +69,80 @@ describe('actionable task recovery',()=>{
   async function restart(){await runtime.shutdown();runtime=new BossbenchRuntime({dataDirectory:root,adapters:[provider]});await runtime.initialize();}
   beforeEach(async()=>{root=await mkdtemp('/private/tmp/bossbench-recovery-');provider=new RepairProvider();runtime=new BossbenchRuntime({dataDirectory:root,adapters:[provider]});await runtime.initialize();project=(await send({type:'createSample',provider:'fake'})).projects[0]!;await send({type:'updateRecipe',projectId:project.id,recipe:{check:[]}});});
   afterEach(async()=>{vi.restoreAllMocks();await runtime.shutdown();await rm(root,{recursive:true,force:true});});
+
+  async function blockedReviewWorkspace() {
+    provider.onReview = async request => {
+      delete provider.onReview;
+      await expect(git(request.cwd,['cherry-pick','HEAD'])).rejects.toThrow();
+      await mkdir(join(await git(request.cwd,['rev-parse','--absolute-git-dir']), 'sequencer'));
+      return {text:'A check is missing',structured:{passed:false,summary:'A check is missing',
+        guidance:{resolution:'agent',issue:'A check is missing',repairInstructions:'Add the requested regression.',userRequest:null}}};
+    };
+    const task = await create();
+    expect(task.intervention?.recovery).toMatchObject({kind:'workspace',actions:['rebuild-workspace','resume']});
+    return {task, cwd:provider.requests.find(run=>run.role==='worker')!.cwd};
+  }
+
+  it('lets a blocked review repair continue from its checkpoint while preserving an ambiguous checkout', async () => {
+    const {task,cwd} = await blockedReviewWorkspace();
+    const checkpoint = await git(cwd,['rev-parse','HEAD']);
+    const primary = await git(project.repositoryPath,['rev-parse','HEAD']);
+    await writeFile(join(cwd,'draft.txt'),'unfinished work');
+    await restart();
+    expect(count('worker')).toBe(1);
+    provider.onRepair = async request => {
+      expect(request.cwd).not.toBe(cwd);
+      expect(await git(request.cwd,['rev-parse','HEAD'])).toBe(checkpoint);
+      expect(request.prompt).toContain('Add the requested regression.');
+    };
+    const resumed = await resolve(task,'rebuild-workspace');
+    expect(resumed.stage,resumed.intervention?.prompt).toBe('results');
+    expect(await readFile(join(cwd,'draft.txt'),'utf8')).toBe('unfinished work');
+    expect(await git(cwd,['rev-parse','CHERRY_PICK_HEAD'])).toBe(checkpoint);
+    expect(await git(project.repositoryPath,['rev-parse','HEAD'])).toBe(primary);
+    expect(count('boss')).toBe(1);
+    await expect(resolve(task,'rebuild-workspace')).rejects.toThrow(/no longer active/);
+  },60000);
+
+  it('resumes an older workspace blocker on launch with the original code repair instructions', async () => {
+    const {task,cwd} = await blockedReviewWorkspace();
+    await runtime.shutdown();
+    await rm(join(await git(cwd,['rev-parse','--absolute-git-dir']),'sequencer'), {recursive:true});
+    const store = new RecordsStore(project.repositoryPath,join(root,'records-fixture'));
+    const record = (await store.load())!;
+    const old = record.tasks.find(item=>item.id===task.id)!;
+    old.stage = 'planning';
+    old.repair = {id:randomUUID(),phase:'execution',failure:legacyUnavailable};
+    old.intervention!.prompt = legacyUnavailable;
+    old.intervention!.recovery = {kind:'blocked',summary:'Resolve the issue',details:legacyUnavailable,actions:['resume']};
+    record.revision++;
+    await store.save(record,'Simulate the previous recovery controls');
+    runtime = new BossbenchRuntime({dataDirectory:root,adapters:[provider]});
+    await runtime.initialize();
+    await runtime.waitForIdle();
+    const resumed = await current(task.id);
+    expect(resumed.stage,resumed.intervention?.prompt).toBe('results');
+    const worker = provider.requests.findLast(run=>run.role==='worker')!;
+    expect(worker.cwd).toBe(cwd);
+    expect(worker.context?.repair).toMatchObject({reviewIssue:'A check is missing',instructions:expect.stringContaining('Add the requested regression.')});
+    expect(worker.prompt).not.toContain(legacyUnavailable);
+    expect(count('worker')).toBe(2);
+    expect(count('boss')).toBe(1);
+  },60000);
+
+  it('can restart the same task from its brief when the checkpoint record is unreadable', async () => {
+    const {task,cwd} = await blockedReviewWorkspace();
+    const record = join(root,'projects',project.id,'workspaces',task.id,'worker.json');
+    await writeFile(record,'{partial write');
+    await writeFile(join(cwd,'draft.txt'),'keep this draft');
+    const resumed = await resolve(task,'rebuild-workspace');
+    expect(resumed.stage,resumed.intervention?.prompt).toBe('results');
+    expect(await readFile(join(cwd,'draft.txt'),'utf8')).toBe('keep this draft');
+    expect(provider.requests.findLast(run=>run.role==='worker')?.cwd).not.toBe(cwd);
+    expect(provider.requests.findLast(run=>run.role==='worker')?.prompt).toContain('Add the requested regression.');
+    expect(count('boss')).toBe(1);
+    expect(provider.requests.findLast(run=>run.role==='reviewer')?.context?.previousFindings).toMatchObject([{issue:'A check is missing'}]);
+  },60000);
 
   it('automatically fixes failing checks using the existing plan and worktree, then verifies fresh code',async()=>{
     const run=ProcessResources.prototype.run,verified:string[]=[];

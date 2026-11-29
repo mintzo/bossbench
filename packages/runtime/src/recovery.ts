@@ -3,6 +3,7 @@ import type { ReviewProgress } from './review.js';
 import { activeReassessment, type ReviewItem } from '../../contracts/src/review.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS } from '../../contracts/src/index.js';
 import { PreparationFailure } from './preparation.js';
+import { WorkerWorkspaceFailure, legacyWorkspaceFailure } from './workspaces.js';
 
 export const PROJECT_COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MS;
 export { AUTOMATIC_REPAIR_LIMIT, REASSESSED_REPAIR_LIMIT } from '../../contracts/src/index.js';
@@ -50,6 +51,12 @@ export function repairPrompt(repair?:Task['repair']):string {
 
 /** Describe a recovery without granting permissions, changing checks, or starting work. */
 export function recoveryFor(task:Task,details:string,error?:unknown,recordedTimeout?:number):TaskRecovery {
+  if (!task.operation && ['planning','ready','execution','validation'].includes(task.stage) &&
+      (error instanceof WorkerWorkspaceFailure || (!error && task.intervention?.prompt === details &&
+        (task.intervention.recovery?.kind === 'workspace' || legacyWorkspaceFailure(details))))) {
+    const summary = legacyWorkspaceFailure(details) ? 'The worker cannot continue in its saved workspace.' : details;
+    return {kind:'workspace',summary,details,actions:['rebuild-workspace','resume']};
+  }
   if(error instanceof SetupRepairDecision) return {kind:'setup',summary:error.issue,details,actions:['repair','resume'],guidance:{issue:error.issue,userRequest:error.question,resolution:'user'}};
   if(error instanceof RepairDecision && !task.operation?.appliedCommit) return {kind:'agent',summary:error.guidance.issue,details,actions:['repair','resume'],guidance:error.guidance};
   if(error instanceof PreparationFailure && error.needsAccess) return {kind:'blocked',summary:'Project setup needs access, connectivity, or a compatible local toolchain. Resolve the reported issue, then recheck the saved work.',details,actions:['resume']};
