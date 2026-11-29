@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { BossbenchAPI, Snapshot } from '../../../packages/contracts/src/index';
 
 const api: BossbenchAPI = {
+  availableDownload: () => ipcRenderer.invoke('bossbench:available-download'),
   snapshot: () => ipcRenderer.invoke('bossbench:snapshot'),
   command: command => ipcRenderer.invoke('bossbench:command', command),
   findProjectFiles: (projectId, query) => ipcRenderer.invoke('bossbench:find-project-files', projectId, query),

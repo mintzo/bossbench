@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import type { ArtifactContent, PreviewBounds } from '../../../packages/contracts/src/index';
 import { externalWebLink } from '../../../packages/contracts/src/web-link';
+import { checkForDownload, releaseRepository } from './releases';
 import { isLoopbackUrl, isSameOriginNavigation, isSafeArtifactPath, validateCommand } from './security';
 
 app.setName('Bossbench');
@@ -318,8 +319,15 @@ async function showArtifact(content: ArtifactContent) {
 }
 
 if (hasInstanceLock) app.whenReady().then(async () => {
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'View Bossbench releases', click: () => shell.openExternal(`https://github.com/${releaseRepository}/releases/latest`) }] },
+  ]));
   startRuntime();
+  ipcMain.handle('bossbench:available-download', event => {
+    assertTrusted(event);
+    return app.isPackaged && process.platform === 'darwin' ? checkForDownload(app.getVersion()).catch(() => null) : null;
+  });
   ipcMain.handle('bossbench:snapshot', event => { assertTrusted(event); return request('snapshot'); });
   ipcMain.handle('bossbench:command', (event, command) => { assertTrusted(event); validateCommand(command); return request('command', command); });
   ipcMain.handle('bossbench:find-project-files', (event, projectId, query) => {

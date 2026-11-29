@@ -2,6 +2,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 
 const unitTests = [
   'apps/desktop/src/security.test.ts',
+  'apps/desktop/src/releases.test.ts',
   'packages/domain/**/*.test.ts',
   'packages/ui/**/*.test.ts',
   'packages/runtime/src/{activity,scheduler,review,planning}.test.ts',

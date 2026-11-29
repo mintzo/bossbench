@@ -176,6 +176,7 @@ export interface RevisionFiles {
 }
 export interface PreviewBounds { x: number; y: number; width: number; height: number }
 export interface BossbenchAPI {
+  availableDownload?(): Promise<{ version: string; url: string } | null>;
   mountPreview?(token: string, projectId: string, taskId: string, resultId: string, bounds: PreviewBounds): Promise<void>;
   resizePreview?(token: string, bounds: PreviewBounds): Promise<void>;
   unmountPreview?(token: string): Promise<void>;

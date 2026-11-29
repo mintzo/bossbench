@@ -97,6 +97,18 @@ function App() {
     return () => clearTimeout(timeout);
   }, [attentionUpdate]);
   const api = window.bossbench;
+  const [download, setDownload] = useState<{ version: string; url: string } | null>(null);
+  useEffect(() => {
+    if (!api?.availableDownload) return;
+    let mounted = true;
+    const check = async () => {
+      const update = await api.availableDownload!().catch(() => null);
+      if (mounted) setDownload(update);
+    };
+    void check();
+    const timer = setInterval(check, 6 * 60 * 60 * 1000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, [api]);
   const acceptSnapshot = useCallback((next: Snapshot) => setSnapshot(current => !current || next.updatedAt >= current.updatedAt ? next : current), []);
   const refresh = useCallback(async () => {
     setLoading(true); setError('');
@@ -334,7 +346,8 @@ function App() {
         return <div className="provider-status" key={provider.id}><span className={`status-dot ${tone}${working ? ' working-dot' : ''}`}/>
           <span>{providerNames[provider.id]}</span><small className={working ? 'provider-working' : ''}>{status}</small>
         </div>;
-      })}<button className="sidebar-add appearance-button" onClick={() => setPanel('appearance')}><Icon name="settings" size={16}/> Appearance</button><div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
+      })}{download && <a className="sidebar-add" href={download.url} target="bossbench-web-link" rel="noopener noreferrer"><Icon name="external" size={16}/> Download v{download.version}</a>}
+      <button className="sidebar-add appearance-button" onClick={() => setPanel('appearance')}><Icon name="settings" size={16}/> Appearance</button><div className="local-note"><Icon name="folder" size={15}/><span>Your projects stay on your computer.</span></div></div>
     </aside>
     <main className="main">
       <header className="topbar"><div className="breadcrumb"><Icon name="folder" size={16}/><span>Workspace</span><Icon name="chevron" size={12}/><strong>{openingWorkspace ? 'Loading workspace…' : view === 'now' ? 'Mission Control' : project?.name || 'Getting started'}</strong></div>

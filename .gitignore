@@ -1,6 +1,7 @@
 node_modules
 .pnpm-store/
 dist/
+release/
 .bossbench-local/
 test-results/
 playwright-report/

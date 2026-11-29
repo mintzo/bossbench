@@ -1,0 +1,16 @@
+appId: com.mintzo.bossbench
+productName: Bossbench
+directories:
+  output: release
+files:
+  - dist/**/*
+  - '!**/*.map'
+  # Bossbench connects to the user's authenticated Claude CLI.
+  - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*'
+npmRebuild: false
+mac:
+  category: public.app-category.developer-tools
+  identity: '-'
+  hardenedRuntime: false
+  notarize: false
+  artifactName: Bossbench-macOS-${arch}.${ext}

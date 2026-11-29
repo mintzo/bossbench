@@ -1,6 +1,8 @@
 # Local release verification
 
-Packaging, installers, signing, notarization, and public distribution are deferred at the project owner's request. `npm run build` produces the development desktop/UI bundles; it does not package an application.
+`npm run package:mac` builds a ZIP for the current Mac architecture in `release/`. It uses ad-hoc signing and requires no Apple Developer credentials.
+
+To ship a release, push a semantic version tag such as `v0.1.1` on the desired main commit. GitHub Actions sets the app version from the tag, tests and launches the packaged app on Apple silicon and Intel, then publishes both ZIPs to GitHub Releases. A tag such as `v0.2.0-beta.1` creates a prerelease. The README downloads and the in-app update check follow the latest stable release.
 
 The local acceptance environment is macOS 27.2, Git 2.54.0, npm 10.9.2, and Electron 45.3.1 with Node 24.22.2. The host verification session used Node 23.11.1, which runs the workflows but is outside Vitest's declared supported engine range. Use a supported LTS Node release for a reproducible development setup.
 
@@ -11,7 +13,6 @@ Before a public release:
 - Preserve preview isolation: project pages must not receive the Bossbench bridge, Node globals, unrestricted navigation, or privileged permissions.
 - Run the inspection-and-feedback journey and direct completion journey with representative owners.
 - Verify transfer using a bundle after removing the original repository and local runtime data.
-- Complete installer packaging, signing, notarization, and distribution checks only when requested.
 
 Provider account limits are separate from task consumption. Unsupported windows are unavailable; failed refreshes preserve a stale timestamp when prior data exists. Costs are labeled with their source and estimate status. No subscription allowance is invented from local token totals.
 
@@ -32,4 +33,4 @@ For direct completion, request a written assessment of the sample, wait for Read
 | Process ownership | Owned process groups, cancellation, loopback ports, and unknown-process recovery tests | Implement and test platform-specific identity/termination and occupied-port detection. |
 | Filesystem/Git | Detached worktrees, dependency preparation, dirty-index preservation, guarded publication, artifact path checks, bundles | Verify case sensitivity, drive/UNC paths, permissions, symlinks, locks, and atomic rename behavior. |
 | Desktop security | Isolated preview/artifact windows and validated IPC in native journeys | Repeat sandbox, navigation, permission, file-dialog, lifecycle, and privileged-bridge checks. |
-| Distribution | Deferred | Select native installer/update mechanisms; validate signing and clean install only when requested. |
+| Distribution | Ad-hoc-signed application ZIPs and manual updates | Select and validate native packaging when adding a platform. |

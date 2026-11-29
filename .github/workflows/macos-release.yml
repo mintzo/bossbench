@@ -1,0 +1,68 @@
+name: Release macOS app
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Set the app version from the tag
+        run: |
+          node -e 'const t = process.env.GITHUB_REF_NAME; if (t !== "v" + require("semver").valid(t)) throw Error("Expected a v-prefixed semantic version")'
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version --ignore-scripts
+      - run: npm run test:quick
+      - run: npm run package:mac
+      - name: Launch the archived app and verify its runtime
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          ditto -x -k "release/Bossbench-macOS-$ARCH.zip" "$RUNNER_TEMP/packaged"
+          node --import tsx scripts/smoke-mac-release.ts "$RUNNER_TEMP/packaged/Bossbench.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: release/Bossbench-macOS-${{ matrix.arch }}.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          merge-multiple: true
+          path: release
+      - name: Publish the tested downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" release/Bossbench-macOS-{arm64,x64}.zip \
+            --verify-tag --title "Bossbench $GITHUB_REF_NAME" --generate-notes "${options[@]}"
