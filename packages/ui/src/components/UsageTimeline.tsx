@@ -1,13 +1,14 @@
-import React, { useId } from 'react';
+import React, { useId, useMemo } from 'react';
 import type { RunRecord, RunRole, TaskTiming } from '../../../contracts/src/index';
 import { providerNames } from '../model';
 import { runRoles, runStatuses } from '../task-timeline';
 import { distinctRuns, duration } from '../usage';
-import { traceResult } from '../trace-result';
+import { traceResult, type TraceResult } from '../trace-result';
 import { AgentIcon } from './AgentIcon';
 import { Icon, type IconName } from './primitives';
 import { roleColor, roleName, UsageRoleAvatar, UsageRoleIcon } from './UsageRole';
 import { useAnchoredTooltip } from './useAnchoredTooltip';
+import { ReviewVerdict, RunFindings } from './RunReport';
 import './usage-timeline.css';
 
 type RuntimeCommand = TaskTiming['commands'][number];
@@ -69,13 +70,12 @@ function TraceMetric({ label, value, icon }: { label: string; value: string; ico
   return <div><dt><Icon name={icon} size={12}/>{label}</dt><dd>{value}</dd></div>;
 }
 
-function TraceDetails({ interval, time }: { interval: Interval; time: string }) {
+function TraceDetails({ interval, time, result }: { interval: Interval; time: string; result?: TraceResult }) {
   const { record, start, end, timed } = interval;
   const run = 'role' in record ? record : undefined;
   const command = 'command' in record ? record : undefined;
   const config = run?.actualConfiguration ?? run?.configuration;
   const model = run?.actualConfiguration?.model ?? run?.usage?.model ?? run?.configuration.model;
-  const result = traceResult(run?.summary);
   const tokens = run?.usage?.totalTokens;
   const range = record.finishedAt && timed ? dateTime.formatRange(start, end) : dateTime.format(start);
   return <div className="trace-detail-card">
@@ -104,7 +104,9 @@ function TraceDetails({ interval, time }: { interval: Interval; time: string }) 
       <span className="trace-result-label"><Icon name="chat" size={12}/>Run result</span>
       {result.title && <strong>{result.title}</strong>}
       {result.text && <p>{result.text}</p>}
+      {result.passed !== undefined && <ReviewVerdict passed={result.passed}/>}
       {result.facts && result.facts.length > 0 && <ul>{result.facts.map(fact => <li key={fact}>{fact}</li>)}</ul>}
+      {!!result.findings?.length && <RunFindings items={result.findings}/>}
       {result.question && <p className="trace-result-question"><Icon name="chat" size={12}/>{result.question}</p>}
     </div>}
     <div className="trace-detail-time"><Icon name="clock" size={12}/><time dateTime={record.startedAt}>{range}{record.status === 'running' && !record.finishedAt && ' – now'}</time></div>
@@ -115,7 +117,10 @@ function TraceBlock({ interval, from, span, onOpenRun }: {
   interval: Interval; from: number; span: number; onOpenRun?: (id: string) => void;
 }) {
   const { record, start, end, timed, track } = interval;
-  const { triggerProps, tooltip, dismiss } = useAnchoredTooltip();
+  const summary = 'role' in record ? record.summary : undefined;
+  const result = useMemo(() => traceResult(summary), [summary]);
+  const interactiveLabel = result?.findings?.length && 'role' in record ? `${roleName(record.role)} run result` : undefined;
+  const { triggerProps, tooltip, dismiss } = useAnchoredTooltip(false, interactiveLabel);
   const lane: Lane = 'role' in record ? record.role : 'runtime';
   const label = 'command' in record ? record.command : runRoles[record.role];
   const time = timed ? duration(end - start) : 'Finish unavailable';
@@ -134,7 +139,7 @@ function TraceBlock({ interval, from, span, onOpenRun }: {
       onClick={() => { dismiss(); if ('command' in record) openCommand(record); else onOpenRun?.(record.id); }}>
       <span className="usage-trace-bar-label">{time}</span>
     </button>
-    {tooltip(<TraceDetails interval={interval} time={time}/>, 'usage-trace-tooltip')}
+    {tooltip(<TraceDetails interval={interval} time={time} result={result}/>, 'usage-trace-tooltip')}
   </>;
 }
 

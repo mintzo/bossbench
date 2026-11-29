@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 
-export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse' | 'cost' | 'pin' | 'compare';
+export type IconName = 'grid' | 'chat' | 'plus' | 'arrow' | 'check' | 'folder' | 'settings' | 'activity' | 'close' | 'external' | 'clock' | 'chevron' | 'alert' | 'spark' | 'play' | 'stop' | 'retry' | 'code' | 'branch' | 'flask' | 'terminal' | 'expand' | 'collapse' | 'cost' | 'pin' | 'compare' | 'list';
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
+    list: <path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"/>,
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
     chat: <path d="M20 11.5a8 8 0 0 1-8 8H5l-3 2v-10a9 9 0 0 1 18 0Z"/>,
     plus: <path d="M12 5v14M5 12h14"/>, arrow: <path d="M5 12h14m-5-5 5 5-5 5"/>, check: <path d="m5 12 4 4L19 6"/>,

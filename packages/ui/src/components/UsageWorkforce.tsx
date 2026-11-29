@@ -3,6 +3,7 @@ import type { AgentConfig, CheckResult, ModelUsage, ProjectView, RunRecord, Task
 import { providerNames } from '../model';
 import { distinctRuns, duration, measuredMilliseconds } from '../usage';
 import { AgentIcon } from './AgentIcon';
+import { RunReport } from './RunReport';
 import { Icon } from './primitives';
 import { roleName, UsageRoleAvatar } from './UsageRole';
 import './usage-workforce.css';
@@ -56,7 +57,7 @@ function formatCost(value: number, currency = 'USD') {
 function RunMetadata({ run, onOpenRun }: { run: RunRecord; onOpenRun?: OpenRun }) {
   const usage = run.usage;
   return <div className="uw-metadata">
-    {run.summary && <p className="uw-run-summary">{run.summary}</p>}
+    {run.summary && <RunReport summary={run.summary}/>}
     <dl className="uw-fields">
       <Field label="Run ID">{run.id}</Field>
       <Field label="Started"><time dateTime={run.startedAt}>{dateLabel(run.startedAt)}</time></Field>

@@ -49,7 +49,6 @@
 .uw-card-details[open] > summary svg, .uw-table-name[aria-expanded='true'] > svg:first-child, .uw-group[open] > summary > svg, .uw-invocation[open] > summary > svg { transform: rotate(90deg); }
 .uw-card-details > summary:focus-visible { outline-offset: -3px; }
 .uw-metadata, .uw-command-meta { min-width: 0; padding: 12px 14px; background: var(--surface); border-top: 1px solid var(--uw-line); }
-.uw-section p.uw-run-summary { color: var(--ink); margin: 0 0 10px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .uw-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 9px 16px; margin: 0; }
 .uw-fields dd { margin: 2px 0 0; color: var(--ink); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .uw-model { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--uw-line); }
