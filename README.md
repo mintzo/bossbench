@@ -12,12 +12,20 @@ Boss is your AI project manager. Tell it what you want to build. It plans the wo
   <a href="https://github.com/mintzo/bossbench/issues"><img src="https://img.shields.io/badge/GitHub-Issues-334155?style=flat&amp;logo=github&amp;logoColor=white" alt="GitHub Issues"></a>
 </p>
 
+## Watch Bossbench in 60 seconds
+
+Follow a newsletter signup from the first request to an approved commit. See two tasks run in parallel, answer a worker’s question, and review the visual change.
+
+https://github.com/user-attachments/assets/7b044284-382a-4363-bc6a-32319b1f9709
+
 <p align="center">
+  <a href="docs/assets/readme/bossbench-walkthrough.mp4">Open the MP4</a> ·
   <a href="#run-locally"><strong>Try the sample</strong></a> ·
-  <a href="docs/assets/readme/bossbench-walkthrough.mp4">Watch the one-minute tour</a> ·
   <a href="docs/GUIDE.md">User guide</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
+
+## Compare changes before you approve
 
 <a href="docs/assets/readme/before-and-after.gif">
   <picture>
@@ -26,7 +34,7 @@ Boss is your AI project manager. Tell it what you want to build. It plans the wo
   </picture>
 </a>
 
-**See what changed before you approve it.** Here, the worker redesigned a newsletter signup. Drag the divider in **Review** to compare the two captures, pin feedback to the part you want changed, or approve the revision for your branch. [View the full review screen](docs/assets/readme/review.webp)
+The worker redesigned this newsletter signup. Drag the divider in **Review** to compare the two captures, pin feedback to the part you want changed, or approve the revision for your branch. [View the full review screen](docs/assets/readme/review.webp)
 
 ## Run locally
 
