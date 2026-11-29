@@ -18,6 +18,7 @@ import { ProjectList } from './components/ProjectList';
 import type { ReviewReference } from '../../contracts/src/presentation';
 import { resultRevisions } from './components/ResultPanel';
 import { TaskDetail, type TaskDetailTab } from './components/TaskDetail';
+import { transitionTask } from './task-transition';
 import { ArchivePanel } from './components/ArchivePanel';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { UsagePanel } from './components/UsagePanel';
@@ -56,6 +57,7 @@ function App() {
   const [projectId, setProjectId] = useState('');
   const [panel, setPanel] = useState<'task' | 'settings' | 'connect' | 'status' | 'appearance' | 'archive' | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
+  const taskOriginCard = useRef<string>(undefined);
   const [taskResultId, setTaskResultId] = useState<string | null>(null);
   const [reviewContext, setReviewContext] = useState<ReviewReference>();
   const [taskTab, setTaskTab] = useState<TaskDetailTab>();
@@ -82,13 +84,6 @@ function App() {
     setTaskExpanded(expanded);
     try { window.localStorage.setItem(taskViewPreference, expanded ? 'expanded' : 'quick'); }
     catch { /* Keep the preference in memory when local storage is unavailable. */ }
-  };
-  const openTask = (id: string, resultId?: string, tab?: TaskDetailTab, runId?: string) => {
-    if (boss.mode === 'expanded') boss.toggleExpanded();
-    setActivityRunId(runId); setTaskTab(tab); setTaskResultId(resultId ?? null); setTaskId(id);
-  };
-  const openProjectTask = (projectId: string, taskId: string, activity = false) => {
-    setProjectId(projectId); setPanel(null); openTask(taskId, undefined, activity ? 'activity' : undefined);
   };
   const [draggedTask, setDraggedTask] = useState<string | null>(null);
   const [feedbackTaskId, setFeedbackTaskId] = useState<string | null>(null);
@@ -169,6 +164,21 @@ function App() {
   const boss = useBossDock(project, send);
   const bossOpen = boss.mode === 'docked' || boss.mode === 'expanded';
   const embeddedTask = boss.mode === 'docked' && !!selectedTask;
+  function openTask(id: string, { resultId, tab, runId, originCard }: {
+    resultId?: string; tab?: TaskDetailTab; runId?: string; originCard?: string;
+  } = {}) {
+    taskOriginCard.current = originCard;
+    const show = () => {
+      if (boss.mode === 'expanded') boss.toggleExpanded();
+      setActivityRunId(runId); setTaskTab(tab); setTaskResultId(resultId ?? null); setTaskId(id);
+    };
+    if (selectedTask) show();
+    else transitionTask('open', originCard, show);
+  }
+  const closeTask = () => transitionTask('close', taskOriginCard.current, () => setTaskId(null));
+  const openProjectTask = (projectId: string, taskId: string, activity = false) => {
+    setProjectId(projectId); setPanel(null); openTask(taskId, { tab: activity ? 'activity' : undefined });
+  };
   const bossThread = project?.conversation?.threads?.find(thread => thread.id === boss.conversationId);
   const decisionTask = project?.tasks.find(task => task.id === bossThread?.taskId);
   const discussedRevision = reviewContext && selectedTask && selectedTask.id === bossThread?.taskId && bossThread.kind === 'task'
@@ -289,7 +299,8 @@ function App() {
 
   const renderCard = (task: Task) => <TaskCard key={task.id} task={task} project={project!}
     children={project!.tasks.filter(child => task.childTaskIds?.includes(child.id))} providers={snapshot?.providers} busy={taskBusy(task)} archiving={pendingTasks.get(taskKey(task.id)) === 'archiveTask'} archiveError={archiveErrors[taskKey(task.id)]} now={now} connected={connected}
-    onAskBoss={() => askAboutTask(task.id)} onOpen={() => openTask(task.id)} onOpenOverview={() => openTask(task.id, undefined, 'overview')} onOpenActivity={taskId => openTask(taskId, undefined, 'activity')} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
+    onAskBoss={() => askAboutTask(task.id)} onOpen={() => openTask(task.id, { originCard: task.id })}
+    onOpenOverview={() => openTask(task.id, { tab: 'overview', originCard: task.id })} onOpenActivity={taskId => openTask(taskId, { tab: 'activity', originCard: task.id })} onComplete={() => complete(task)} onStart={() => void taskCommand('startTask', task)}
     onMoveToBacklog={() => void taskCommand('moveToBacklog', task)} onAnswer={answer => answerTask(task, answer)} onDrag={() => setDraggedTask(task.id)} onDragEnd={() => setDraggedTask(null)}
     onRecover={action => recoverTask(task, action)}
     onApprove={() => approveTask(task)} onRequestChanges={() => setFeedbackTaskId(task.id)} onArchive={() => void archiveTask(task)}/>;
@@ -358,7 +369,7 @@ function App() {
         </div>
       </>}
       </div>
-    {selectedTask && project && <TaskDetail lastSnapshotAt={connected ? undefined : Date.parse(snapshot!.updatedAt)} onAnalyze={() => void analyzeTask(selectedTask)} onReviewContext={setReviewContext} embedded={embeddedTask} onAskBoss={() => askAboutTask(selectedTask.id)} key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialActivityRunId={activityRunId} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={taskBusy(selectedTask)} archiving={pendingTasks.get(taskKey(selectedTask.id)) === 'archiveTask'} archiveError={archiveErrors[taskKey(selectedTask.id)]} onClose={() => setTaskId(null)} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={openTask} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
+    {selectedTask && project && <TaskDetail lastSnapshotAt={connected ? undefined : Date.parse(snapshot!.updatedAt)} onAnalyze={() => void analyzeTask(selectedTask)} onReviewContext={setReviewContext} embedded={embeddedTask} onAskBoss={() => askAboutTask(selectedTask.id)} key={`${project.id}:${selectedTask.id}:${taskResultId || 'current'}`} now={now} expanded={taskExpanded} onExpandedChange={changeTaskView} initialTab={taskTab} initialActivityRunId={activityRunId} initialResultId={taskResultId || undefined} task={selectedTask} project={project} providers={snapshot!.providers} busy={taskBusy(selectedTask)} archiving={pendingTasks.get(taskKey(selectedTask.id)) === 'archiveTask'} archiveError={archiveErrors[taskKey(selectedTask.id)]} onClose={closeTask} onComplete={() => complete(selectedTask)} onPreview={resultId => void openPreview(selectedTask, resultId)} onRecover={(action, instructions) => recoverTask(selectedTask, action, instructions)} onProjectSettings={() => { setTaskId(null); setPanel('settings'); }} onStart={() => void taskCommand('startTask', selectedTask)} onMoveToBacklog={() => void taskCommand('moveToBacklog', selectedTask)} onCancel={() => void taskCommand('cancelTask', selectedTask)} onApprove={() => void send({ type: 'approve', commandId: id(), projectId: project.id, taskId: selectedTask.id, resultId: selectedTask.result!.id })} onAnswer={answer => answerTask(selectedTask, answer)} onFeedback={(feedback, resultId) => send({ type: 'requestChanges', commandId: id(), projectId: project.id, taskId: selectedTask.id, feedback, resultId })} onScheduling={(dependsOn, resources) => send({ type: 'updateTaskScheduling', commandId: id(), projectId: project.id, taskId: selectedTask.id, dependsOn, resources })} onConfiguration={configuration => send({ type: 'updateTaskConfiguration', commandId: id(), projectId: project.id, taskId: selectedTask.id, configuration })} onArchive={() => void archiveTask(selectedTask)} onCombined={() => void send({ type: 'prepareCombinedResult', commandId: id(), projectId: project.id, taskId: selectedTask.id })} onOpenTask={(id, resultId, tab, runId) => openTask(id, { resultId, tab, runId })} onOpenArtifact={(resultId, path) => void nativeAction(() => api!.openArtifact!(project.id, selectedTask.id, resultId, path))} onSaveArtifact={(resultId, path) => void nativeAction(() => api!.saveArtifact!(project.id, selectedTask.id, resultId, path))}/>}
       {project && boss.mode !== 'unopened' && <BossDock mode={boss.mode}>
         <React.Suspense fallback={<div className="boss-loading" role="status">Opening Boss…</div>}>
         <BossConversationPanel reviewLabel={reviewLabel} key={project.id} project={project} providers={snapshot!.providers} busy={busy} connected={connected} now={now} visible={bossOpen}
@@ -366,7 +377,7 @@ function App() {
           focusEventId={boss.focusEventId} navigationVersion={boss.navigationVersion} conversationId={boss.conversationId} onSelectConversation={boss.select} onNewConversation={() => void boss.openThread('project')}
           notifications={<BossNotices {...noticeProps}/>} expanded={boss.mode === 'expanded'} onToggleExpanded={() => { if (embeddedTask) setTaskId(null); boss.toggleExpanded(); }}
           decisionControls={bossThread?.kind === 'decision' && <BossDecision key={bossThread.id} thread={bossThread} task={decisionTask}
-            project={project} busy={decisionTask ? taskBusy(decisionTask) : busy} onAnswer={answerTask} onRecover={recoverTask} onActivity={taskId => openTask(taskId, undefined, 'activity')}/>}
+            project={project} busy={decisionTask ? taskBusy(decisionTask) : busy} onAnswer={answerTask} onRecover={recoverTask} onActivity={taskId => openTask(taskId, { tab: 'activity' })}/>}
           onClose={boss.close} onSettings={() => setPanel('settings')} onOpenTask={openTask} onOpenArchives={() => setPanel('archive')} onOpenTaskThread={askAboutTask}
           onOpenDecision={(taskId, interventionId) => void boss.openThread('decision', taskId, interventionId)}
           onSend={message => send({ type: 'sendBossMessage', commandId: id(), projectId: project.id, conversationId: boss.conversationId, message, ...(discussedRevision && {review:reviewContext}) })}

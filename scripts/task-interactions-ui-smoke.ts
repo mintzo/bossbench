@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { _electron, expect, type ElectronApplication } from '@playwright/test';
+import { _electron, expect, type ElectronApplication, type Locator } from '@playwright/test';
 import type { AppCommand } from '../packages/contracts/src/index';
 
 // Disposable desktop profile and sample provider; no model calls or user project changes.
@@ -52,9 +52,35 @@ try {
   await send({ type: 'cancelTask', commandId: randomUUID(), projectId: project.id, taskId: second.id });
   const card = page.locator(`[data-task-id="${first.id}"]`);
   const other = page.locator(`[data-task-id="${second.id}"]`);
-  await card.locator('.card-title').click();
+  const title = card.locator('.card-title');
+  const close = drawer.getByRole('button', { name: 'Close', exact: true });
+  const sharedGroups = (trigger: Locator) => trigger.evaluate(async element => {
+    (element as HTMLElement).click();
+    const transition = document.activeViewTransition;
+    if (!transition) return null;
+    await transition.ready;
+    const moving = ['task-surface', 'task-title'].filter(name =>
+      getComputedStyle(document.documentElement, `::view-transition-group(${name})`).animationName !== 'none');
+    await transition.finished;
+    return moving;
+  });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.deepEqual(await sharedGroups(title), ['task-surface', 'task-title']);
   await expect(drawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
-  await closeDrawer();
+  assert.deepEqual(await sharedGroups(close), ['task-surface', 'task-title']);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await sharedGroups(title), null);
+  await expect(drawer).toBeVisible();
+  assert.equal(await sharedGroups(close), null);
+  await noDialog();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await title.evaluate(async button => {
+    (button as HTMLElement).click();
+    const opening = document.activeViewTransition!;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await opening.finished;
+  });
+  await noDialog();
 
   for (const [width, height] of [[1440, 940], [1040, 700]]) {
     await desktopWindow.evaluate((win, size) => win.setSize(size.width, size.height), { width, height });
@@ -349,7 +375,7 @@ try {
   await reopenedCard.click();
   await expect(reopenedDrawer.getByRole('button', { name: 'Restore quick view', exact: true })).toBeVisible();
 
-  const report = { status: 'passed', directory, nativeClose, checks: ['Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained', 'Start an unrelated same-project task while an archive request is pending', 'Restore the task through the Archived panel', 'Archive tasks that need attention and stop and archive running tasks from the card menu'] };
+  const report = { status: 'passed', directory, nativeClose, checks: ['Card and title animate together when opening and closing', 'Immediate reduced-motion navigation and Escape during opening', 'Expanded task view by default', 'View choice retained across tasks and an app restart', 'Whole-card opening at two window sizes', 'Close button, Escape, and backdrop dismissal', 'Keyboard opening and focus restoration', 'Keyboard tab navigation with a single active panel and persistent completion actions', 'Menu dismissal outside, on Escape, on focus change, and on action', 'Switching menus and opening a task dismiss the previous menu', 'Approve and request changes without opening task details', 'Start a task with local edits and reach its result without a checkout question', 'Drag/drop completion without opening details', 'Restart cancelled tasks from card, details, and drag/drop', 'Archive cancelled tasks from card and details with records retained', 'Start an unrelated same-project task while an archive request is pending', 'Restore the task through the Archived panel', 'Archive tasks that need attention and stop and archive running tasks from the card menu'] };
   await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } catch (error) {

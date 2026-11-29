@@ -16,6 +16,62 @@
   box-shadow: 0 24px 80px var(--palette-shadow-23, #1723423b);
 }
 
+:root:active-view-transition-type(task-open, task-close) {
+  --task-transition-duration: 220ms;
+
+  .task-workspace,
+  [data-task-hero] {
+    view-transition-name: task-surface;
+  }
+
+  .studio-header h1,
+  [data-task-hero] .card-title {
+    width: fit-content;
+    view-transition-name: task-title;
+  }
+
+  &::view-transition {
+    pointer-events: none;
+  }
+
+  &::view-transition-group(*) {
+    animation-duration: var(--task-transition-duration);
+    animation-timing-function: var(--motion-ease);
+  }
+}
+
+:root:active-view-transition-type(task-close) {
+  --task-transition-duration: 160ms;
+}
+
+::view-transition-group(task-surface) {
+  overflow: clip;
+  border-radius: 12px;
+}
+
+::view-transition-old(task-surface),
+::view-transition-new(task-surface) {
+  height: 100%;
+  object-fit: none;
+  object-position: top left;
+  background: var(--surface);
+}
+
+::view-transition-old(task-title),
+::view-transition-new(task-title) {
+  height: 100%;
+  object-fit: contain;
+  object-position: top left;
+}
+
+/* Hand off the text early so both layouts stay legible as the surface moves. */
+::view-transition-old(task-title):not(:only-child),
+::view-transition-new(task-title):not(:only-child),
+::view-transition-old(task-surface):not(:only-child),
+::view-transition-new(task-surface):not(:only-child) {
+  animation-duration: 90ms;
+}
+
 .task-workspace .modal-heading {
   justify-content: flex-start;
   padding: 10px var(--task-gutter);
