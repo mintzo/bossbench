@@ -7,9 +7,9 @@
 Boss is your AI project manager. Tell it what you want to build. It plans the work, delegates independent tasks to coding agents in parallel, and tracks them on one board. You can see who’s working and who needs an answer without babysitting a row of terminals.
 
 <p align="center">
-  <strong>Download now for Mac</strong> ·
-  <a href="https://github.com/mintzo/bossbench/releases/latest/download/Bossbench-macOS-arm64.zip">Apple silicon</a> ·
-  <a href="https://github.com/mintzo/bossbench/releases/latest/download/Bossbench-macOS-x64.zip">Intel</a>
+  <a href="https://github.com/mintzo/bossbench/releases/latest/download/Bossbench-macOS-arm64.zip"><strong>Download for Apple silicon</strong></a> ·
+  <a href="https://github.com/mintzo/bossbench/releases/latest/download/Bossbench-macOS-x64.zip"><strong>Download for Intel Mac</strong></a> ·
+  <a href="https://github.com/mintzo/bossbench/releases">Release notes</a>
 </p>
 
 <p align="center">
@@ -41,11 +41,13 @@ https://github.com/user-attachments/assets/7b044284-382a-4363-bc6a-32319b1f9709
 
 The worker redesigned this newsletter signup. Drag the divider in **Review** to compare the two captures, pin feedback to the part you want changed, or approve the revision for your branch. [View the full review screen](docs/assets/readme/review.webp)
 
-## Run locally
+## Install on macOS
 
 To install a release, unzip the download for your Mac and drag Bossbench into Applications. These builds use free ad-hoc signing. macOS may ask you to approve the first launch in **System Settings → Privacy &amp; Security**. When a newer release is available, use the download link in the app, then quit Bossbench and replace the copy in Applications.
 
-For private releases, sign in to GitHub in your browser to download. Bossbench can check for private updates using an existing GitHub CLI login with repository access. You can also open **Help → View Bossbench releases**.
+To check the latest release manually, open **Help → View Bossbench releases**.
+
+## Run locally
 
 On macOS, install Git, npm 10 or newer, and a supported Node.js LTS version (22.13+ in the 22.x line, 24.x, or 26.x). The sample runs with a built-in demo agent and needs no model account.
 
@@ -82,4 +84,4 @@ The **Event stream** shows what just happened across the board. Open **View acti
 
 Trying Bossbench on a real project? Tell us what you delegated, when you had to step in, and whether the evidence was enough to approve the change. [Share workflow feedback](https://github.com/mintzo/bossbench/issues/new?template=workflow-feedback.md)
 
-Bossbench currently runs from source on macOS. See the [release readiness notes](docs/LOCAL_RELEASE.md) for installer and licensing plans, the [user guide](docs/GUIDE.md) for setup and recovery, and the [contributing guide](CONTRIBUTING.md) to work on the project.
+See the [release guide](docs/LOCAL_RELEASE.md) for packaging and publishing, the [user guide](docs/GUIDE.md) for setup and recovery, and the [contributing guide](CONTRIBUTING.md) to work on the project.
